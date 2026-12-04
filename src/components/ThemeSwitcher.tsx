@@ -1,6 +1,13 @@
 "use client";
 
-import { useLayoutEffect, useSyncExternalStore } from "react";
+import { useId, useLayoutEffect, useSyncExternalStore } from "react";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   DEFAULT_MODE,
   DEFAULT_THEME,
@@ -83,49 +90,59 @@ export function ThemeSwitcher() {
     if (isModeId(savedMode)) applyMode(savedMode);
   }, []);
 
-  const selectClass =
-    "rounded-md border border-line bg-surface px-2 py-1 text-sm text-ink focus:outline-2 focus:outline-accent";
+  const themeLabelId = useId();
+  const modeLabelId = useId();
 
   return (
     <div className="flex flex-wrap items-center gap-3 text-sm">
-      <label className="flex items-center gap-2">
-        <span className="text-muted">Theme</span>
-        <select
-          className={selectClass}
+      <div className="flex items-center gap-2">
+        <span id={themeLabelId} className="text-muted-foreground">
+          Theme
+        </span>
+        <Select
           value={theme}
-          onChange={(e) => {
-            const next = e.target.value;
+          onValueChange={(next) => {
             if (!isThemeId(next)) return;
             applyTheme(next);
             store(THEME_STORAGE_KEY, next);
           }}
         >
-          {THEMES.map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="flex items-center gap-2">
-        <span className="text-muted">Mode</span>
-        <select
-          className={selectClass}
+          <SelectTrigger aria-labelledby={themeLabelId} className="min-w-44">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {THEMES.map((t) => (
+              <SelectItem key={t.id} value={t.id}>
+                {t.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      <div className="flex items-center gap-2">
+        <span id={modeLabelId} className="text-muted-foreground">
+          Mode
+        </span>
+        <Select
           value={mode}
-          onChange={(e) => {
-            const next = e.target.value;
+          onValueChange={(next) => {
             if (!isModeId(next)) return;
             applyMode(next);
             store(MODE_STORAGE_KEY, next);
           }}
         >
-          {MODES.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.name}
-            </option>
-          ))}
-        </select>
-      </label>
+          <SelectTrigger aria-labelledby={modeLabelId} className="min-w-28">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {MODES.map((m) => (
+              <SelectItem key={m.id} value={m.id}>
+                {m.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
     </div>
   );
 }

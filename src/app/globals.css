@@ -1,16 +1,35 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
 
 /*
- * Dawn themes. Each theme sets the same tokens; every token is a
+ * Dark mode, for Tailwind's dark: variant (used inside shadcn components).
+ * Matches how the themes decide: data-mode="dark" forces dark, data-mode="light"
+ * forces light, and no data-mode follows the OS setting.
+ */
+@custom-variant dark {
+  &:where([data-mode="dark"], [data-mode="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:not([data-mode="light"], [data-mode="light"] *)) {
+      @slot;
+    }
+  }
+}
+
+/*
+ * Dawn themes. Each theme sets the same --dawn-* tokens; every token is a
  * light-dark() pair, so light and dark mode come from color-scheme:
  *   - no data-mode attribute: follow the OS (prefers-color-scheme)
  *   - data-mode="light" / "dark": force that mode
  * Themes can also be scoped to any element with data-theme, which the
- * theme previews use.
+ * theme previews use. See design/brand/README.md.
  */
 
 :root {
   color-scheme: light dark;
+  --radius: 0.625rem;
 
   /* Profit and loss colors are shared by every theme so they always mean the same thing. */
   --dawn-gain: light-dark(#15803d, #4ade80);
@@ -78,25 +97,111 @@
   --dawn-line: light-dark(#e8e1da, #22324d);
 }
 
-/* Expose the tokens to Tailwind: bg-canvas, bg-surface, text-ink, border-line, bg-accent, text-gain... */
+/*
+ * shadcn/ui variables, mapped onto the Dawn tokens. Declared on every element
+ * that sets a theme (not just :root) so a scoped data-theme re-resolves them.
+ */
+:root,
+[data-theme] {
+  --dawn-subtle: color-mix(in oklab, var(--dawn-line) 55%, var(--dawn-surface));
+
+  --background: var(--dawn-canvas);
+  --foreground: var(--dawn-ink);
+  --card: var(--dawn-surface);
+  --card-foreground: var(--dawn-ink);
+  --popover: var(--dawn-surface);
+  --popover-foreground: var(--dawn-ink);
+  --primary: var(--dawn-accent);
+  --primary-foreground: var(--dawn-on-accent);
+  --secondary: var(--dawn-subtle);
+  --secondary-foreground: var(--dawn-ink);
+  --muted: var(--dawn-subtle);
+  --muted-foreground: var(--dawn-muted);
+  --accent: var(--dawn-subtle);
+  --accent-foreground: var(--dawn-ink);
+  --destructive: var(--dawn-loss);
+  --border: var(--dawn-line);
+  --input: var(--dawn-line);
+  --ring: var(--dawn-sun);
+  --chart-1: var(--dawn-sun);
+  --chart-2: var(--dawn-ink);
+  --chart-3: var(--dawn-glow);
+  --chart-4: var(--dawn-muted);
+  --chart-5: var(--dawn-line);
+  --sidebar: var(--dawn-surface);
+  --sidebar-foreground: var(--dawn-ink);
+  --sidebar-primary: var(--dawn-accent);
+  --sidebar-primary-foreground: var(--dawn-on-accent);
+  --sidebar-accent: var(--dawn-subtle);
+  --sidebar-accent-foreground: var(--dawn-ink);
+  --sidebar-border: var(--dawn-line);
+  --sidebar-ring: var(--dawn-sun);
+}
+
+/*
+ * Tailwind color names. shadcn's names (bg-background, text-foreground,
+ * bg-card, text-muted-foreground, bg-primary, border-border...) plus Dawn's
+ * own: text-sun, text-glow, text-gain, text-loss.
+ */
 @theme inline {
   --color-sun: var(--dawn-sun);
   --color-glow: var(--dawn-glow);
-  --color-accent: var(--dawn-accent);
-  --color-on-accent: var(--dawn-on-accent);
-  --color-ink: var(--dawn-ink);
-  --color-muted: var(--dawn-muted);
-  --color-canvas: var(--dawn-canvas);
-  --color-surface: var(--dawn-surface);
-  --color-line: var(--dawn-line);
   --color-gain: var(--dawn-gain);
   --color-loss: var(--dawn-loss);
-  --font-sans: var(--font-geist-sans);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  --font-sans: var(--font-geist-sans), system-ui, sans-serif;
   --font-mono: var(--font-geist-mono);
+  --font-heading: var(--font-sans);
+
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-body {
-  background: var(--dawn-canvas);
-  color: var(--dawn-ink);
-  font-family: var(--font-geist-sans), system-ui, sans-serif;
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply font-sans;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
 }

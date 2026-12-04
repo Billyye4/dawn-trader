@@ -56,7 +56,7 @@ export function DawnMark({ size = 32 }: { size?: number }) {
 export function DawnLogo({ size = 40, wordmark = true, className = "" }: DawnLogoProps) {
   return (
     <span
-      className={`inline-flex items-center gap-2 text-ink ${className}`}
+      className={`inline-flex items-center gap-2 text-foreground ${className}`}
       role="img"
       aria-label="Dawn"
     >

@@ -40,7 +40,9 @@ Decided 2026-12-04, matching the original build.
 | App | Next.js (App Router): React UI plus API route handlers |
 | Database | SQLite via Prisma, WAL mode |
 | Background jobs | Separate Node worker process (`worker/`) sharing the Prisma client |
-| Charts | TradingView Lightweight Charts |
+| UI components | shadcn/ui on Radix primitives (component source copied into `src/components/ui`), colored by the Dawn theme tokens |
+| Tables | TanStack Table, added in phase 2 for the screener, inbox, and stats |
+| Charts | TradingView Lightweight Charts; Recharts only if the stats page needs chart types it lacks |
 | Validation | zod (agent output, API inputs) |
 | Tests | Vitest |
 | Agent engine | Claude CLI, headless |
@@ -301,7 +303,7 @@ Signing would prove a binary came from you and wasn't altered. Without it:
 - Dependabot for npm and GitHub Actions; `npm audit --audit-level=high` in CI.
 - GitHub Actions pinned to commit SHAs, not tags.
 - The Robinhood MCP server is pinned to an exact version and only updated deliberately, with its tool list re-checked against the allowlists.
-- Fewer dependencies is a security feature: indicators and the checklist are hand-written.
+- Fewer dependencies is a security feature: indicators and the checklist are hand-written. UI components come from shadcn/ui, which copies each component's source into the repo, so only the components actually used add code, and that code can be read and reviewed.
 
 ### Agent
 

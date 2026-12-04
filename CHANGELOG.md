@@ -9,6 +9,7 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 - Versioning rules (`docs/VERSIONING.md`), this changelog, and a CI check that keeps them in step with `package.json`.
 - Dawn logo, app icon, and favicon (`design/brand/`), and a `DawnLogo` component that takes its colors from the active theme.
 - Four color themes (Honey harbor, Marigold graphite, Peach and plum, Dusk salmon), each with light, dark, and system modes. The choice is saved in the browser and applied before first paint.
+- shadcn/ui components on Radix (Button, Card, Select), colored by the active Dawn theme; the theme switcher and sample card use them.
 
 ### Changed
 

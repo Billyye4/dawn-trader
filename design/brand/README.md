@@ -37,7 +37,20 @@ Shared by all themes: gain `#15803D` / `#4ADE80`, loss `#B91C1C` / `#F87171`.
 | `--dawn-canvas` / `--dawn-surface` / `--dawn-line` | Page background, cards, borders |
 | `--dawn-gain` / `--dawn-loss` | Profit and loss, shared by every theme |
 
-In Tailwind these are `bg-canvas`, `bg-surface`, `text-ink`, `text-muted`, `border-line`, `bg-accent`, `text-on-accent`, `text-gain`, `text-loss`, `text-sun` and `text-glow`.
+The app uses shadcn/ui, whose color variables (`--background`, `--primary`, `--muted-foreground` and so on) are mapped onto these tokens in `globals.css`. So in Tailwind, use shadcn's names:
+
+| Dawn token | Tailwind class |
+|---|---|
+| canvas | `bg-background` |
+| surface | `bg-card`, `bg-popover` |
+| ink | `text-foreground` |
+| muted | `text-muted-foreground` |
+| line | `border` (default border color) |
+| accent / on-accent | `bg-primary` / `text-primary-foreground` |
+| loss | `text-loss`, and `destructive` in shadcn components |
+| gain, sun, glow | `text-gain`, `text-sun`, `text-glow` |
+
+Focus rings use the sun color.
 
 ## Rules
 
