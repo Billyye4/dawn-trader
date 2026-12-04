@@ -1,0 +1,49 @@
+# StockDash
+
+A personal stock dashboard with an LLM agent that can trade a small, separately funded Robinhood account, where every decision to place an order is made by deterministic code rather than the model.
+
+- Watchlist, price charts, and portfolio in one local dashboard
+- Entries gated on evidence: a quant score computed before any model sees the data, plus a no-look-ahead backtest of the same rules
+- An agent (Claude CLI, headless) that proposes entries with written reasoning but holds no order tools
+- A checklist that returns either an approved order or the first rule that failed, your approval on every entry, and automatic stop/target exits
+- A full audit trail: every screened symbol, every proposal, every check
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and build plan.
+
+## Status
+
+Phase 0 (setup). Nothing connects to a brokerage yet.
+
+## Stack
+
+TypeScript, Next.js, Prisma with SQLite, Vitest, zod. Electron comes in the polish phase.
+
+## Getting started
+
+Requires Node 24 or later.
+
+```sh
+npm install
+cp .env.example .env
+npm run db:migrate
+npm run dev
+```
+
+The app runs at http://127.0.0.1:3000 and listens on localhost only.
+
+## Scripts
+
+| Script | What it does |
+|---|---|
+| `npm run dev` | Start the dev server |
+| `npm run build` | Production build |
+| `npm run lint` | ESLint |
+| `npm run typecheck` | TypeScript, no output |
+| `npm test` | Run tests once |
+| `npm run test:watch` | Run tests on every change |
+| `npm run db:migrate` | Apply schema changes and create a migration |
+| `npm run db:generate` | Regenerate the Prisma client |
+
+## Secrets
+
+Secrets go in `.env`, which Git ignores. `.env.example` lists every variable with no real values, and `src/lib/env.ts` validates them at startup.
