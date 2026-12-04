@@ -139,6 +139,43 @@
 }
 
 /*
+ * Logo colors. By default the logo follows the theme. A data-logo attribute on
+ * <html> paints the sun and glow in another palette. These rules come after
+ * the theme blocks, so on <html> data-logo wins; an element with its own
+ * data-theme (the theme previews) resets to that theme's logo.
+ */
+:root,
+[data-theme] {
+  --dawn-logo-sun: var(--dawn-sun);
+  --dawn-logo-glow: var(--dawn-glow);
+}
+
+[data-logo="honey"] {
+  --dawn-logo-sun: #ffb000;
+  --dawn-logo-glow: light-dark(#ffc94d, #ffd166);
+}
+
+[data-logo="marigold"] {
+  --dawn-logo-sun: #f6b93b;
+  --dawn-logo-glow: light-dark(#f2c55c, #f8d488);
+}
+
+[data-logo="peach"] {
+  --dawn-logo-sun: #ff9f68;
+  --dawn-logo-glow: light-dark(#f9a8c9, #ffc8dd);
+}
+
+[data-logo="salmon"] {
+  --dawn-logo-sun: #ff8a5b;
+  --dawn-logo-glow: #ffb4a2;
+}
+
+[data-logo="mono"] {
+  --dawn-logo-sun: var(--dawn-ink);
+  --dawn-logo-glow: var(--dawn-muted);
+}
+
+/*
  * Tailwind color names. shadcn's names (bg-background, text-foreground,
  * bg-card, text-muted-foreground, bg-primary, border-border...) plus Dawn's
  * own: text-sun, text-glow, text-gain, text-loss.

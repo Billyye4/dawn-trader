@@ -1,0 +1,172 @@
+# Dawn screen design
+
+Status: draft, 2026-12-04. Screens, navigation, key flows, and visual rules for the dashboard. The colors and logo are in [design/brand/README.md](../design/brand/README.md); what each screen does underneath is in [ARCHITECTURE.md](../ARCHITECTURE.md).
+
+## Principles
+
+- **The morning check-in takes under two minutes.** Open the app, see what changed overnight, answer any approvals, close it.
+- **Every number explains itself.** A score links to the rules behind it, a blocked proposal names the rule that blocked it, and a backtest number says it is in-sample.
+- **Safer is always one click.** The kill switch is on every screen and needs no PIN. Riskier actions (approving an entry, raising a limit, turning auto-trading on, turning the kill switch off) need a PIN, show exactly what will happen, and the last three wait for the next regular-session open.
+- **Calm, not a trading terminal.** No flashing prices, no streaming tickers. Data refreshes quietly and shows its age.
+
+## Layout
+
+No sidebar. The page uses the full width, with a slim header at the top and a floating dock at the bottom.
+
+**Header, on every screen:**
+
+- The Dawn logo, which goes to Today.
+- Session: "Regular hours, until 4:00 PM ET", or the extended or overnight session. Hours come from the broker.
+- Auto-trading status: off, on, or "on from" a time.
+- The kill switch, a small red power button on the right. When it's on, a banner across the top of every screen says "Entries stopped. Exits still running."
+
+**Dock:** a floating, rounded bar of icons centered at the bottom. The current screen shows its label; the others show a tooltip on hover. The dock slides away a couple of seconds after the pointer leaves it, and comes back when the pointer reaches the bottom edge or the keyboard focus moves into it. A small handle marks where it is while hidden. A dot on the Inbox icon means something is waiting.
+
+| Dock item | Screen |
+|---|---|
+| Today | Home: what changed and what needs you |
+| Inbox | Proposals waiting for approval |
+| Markets | Watchlist and charts |
+| Screener | Every symbol from the latest run, and why it passed or failed |
+| Positions | Open positions, their stops and targets, and orders |
+| Stats | Performance and tax estimates |
+| Agent | Agent picks against the baselines, runs, and spend |
+| Audit | Every approval, check, order, and limit change |
+| Settings | Appearance, auto-trading, trading hours, risk limits, notifications, backups |
+
+## Screens
+
+### Today
+
+- Account value and today's change; today's realized P/L.
+- **Needs you:** proposals waiting, each with time left before it expires.
+- **Since you last looked:** a timeline of screen runs (40 screened, 3 passed), agent runs (1 proposal, $0.21), fills, exits, and blocks.
+- Risk usage: today's loss and order count against their limits.
+- Health: last data refresh, agent run, backup, and broker connection.
+
+### Inbox
+
+A list of proposals on the left and the selected one on the right.
+
+- **Waiting**, **Blocked**, and **History** tabs.
+- The detail shows:
+  - a chart with entry, stop, and target lines;
+  - the agent's thesis and risks;
+  - the computed order: shares, limit price, stop, target, dollars at risk, share of equity;
+  - the checklist, every rule with a pass mark;
+  - warnings, such as a wash sale;
+  - the backtest: hit-rate range and sample count, labeled in-sample, next to the holdout result;
+  - time left before it expires.
+- **Approve** opens a confirm dialog that repeats the exact order and asks for the PIN. **Reject** takes an optional note.
+- A blocked proposal shows the failed rule and its detail, for example "Order value $612 is over the $500 maximum".
+
+### Markets
+
+- Watchlist table: symbol, last price, day change, score, and a small 30-day line.
+- Selecting a symbol shows its chart: candles, interval picker, stop and target lines for open positions, and markers where proposals and fills happened.
+
+### Screener
+
+- Run picker, defaulting to the latest.
+- Funnel: watchlist → passed screen → passed gate → proposed → approved.
+- Table: symbol, score, result (passed, or the first failed rule), hit-rate range, samples, and holdout result.
+- Selecting a row shows each rule's value against its threshold.
+
+### Positions
+
+- Open positions: shares, average cost, last price, unrealized P/L, stop, target, and a bar showing where the price sits between stop and target.
+- Orders: entries and exits with status (submitted, filled, cancelled, rejected).
+- Exit monitor status: last check time.
+
+### Stats
+
+Two tabs.
+
+- **Performance:**
+  - Account value against SPY over time.
+  - Totals: return, return against SPY, win rate, profit factor, maximum drawdown, AI cost, and P/L after AI cost.
+  - Breakdowns by month, symbol, and rule-set version.
+- **Taxes:**
+  - Realized short-term and long-term gains.
+  - Wash sales.
+  - The set-aside estimate, with the rate you enter.
+  - Lots.
+  - The year-end check against the 1099-B.
+  - A note at the top that these are estimates, not tax advice.
+
+### Agent
+
+- Runs: time, survivors in, proposals out, cost, status, and a link to the raw output.
+- This month's Claude spend against the budget.
+- Agent picks against the top-score and random baselines, at 1, 5, and 20 days.
+
+### Audit
+
+- One chronological list of approvals, rejections, blocks, orders, and limit changes, filterable by type and symbol.
+- Status of the hash chain: "Verified at startup, 1,204 entries".
+
+### Settings
+
+- **Appearance:** app theme, mode (system, light, dark), and logo colors, chosen separately from the theme (match theme, any theme palette, or monochrome), with a live preview.
+- **Auto-trading:** status, the track record it needs, its own limits, and when it switches itself off. Turning it on needs the PIN and starts at the next regular-session open; turning it off is immediate.
+- **Trading hours:** which sessions new entries may use. Regular hours are always on; extended and overnight are off by default. Exits run in every session.
+- **Risk limits:** each limit with its current value and usage over the last 24 hours.
+  - Lowering a limit is immediate.
+  - Raising one needs the PIN and shows as pending until the next regular-session open.
+- **Notifications:** which events notify; phone push off by default.
+- **Backups and security:** last backup, last restore check, the audit chain, and changing the PIN.
+
+## Key flows
+
+### Morning check-in
+
+1. A notification: "1 approval waiting".
+2. Today shows the proposal under Needs you, with 1 h 40 m left.
+3. Inbox: read the thesis, check the order and the checklist.
+4. Approve. The dialog repeats the order; enter the PIN.
+5. The checklist runs again with a fresh quote. If it still passes, the order is submitted. If not, the dialog shows which rule failed and nothing is sent.
+6. Positions shows the order as submitted, then filled.
+
+### An exit fires
+
+1. The exit monitor sees the stop crossed and sends the exit. No approval is needed.
+2. Notification: "Exit filled".
+3. Today's timeline and Positions show it; Stats updates.
+
+### Emergency stop
+
+1. Kill switch in the header. One confirm, no PIN.
+2. Agent runs, new entries, and auto-trading stop at once; exits keep running. The banner appears everywhere.
+3. "Halt everything" in the same menu also stops exits, with a warning that open positions are then unprotected.
+4. Turning the kill switch off needs the PIN.
+
+### Raise a limit
+
+1. Settings, Risk limits, edit the value.
+2. The PIN is required, and the limit shows as pending until the next regular-session open.
+3. The change is written to the audit log.
+
+### Turn on auto-trading
+
+1. Settings, Auto-trading. The section shows the track record it needs and its own limits.
+2. Turn on, then the PIN. It shows "On from" the next regular-session open, and can be cancelled until then without a PIN.
+3. From then on, entries that pass the checklist and the auto-trading limits are sent without approval. Each one sends a notification and shows as "Auto" in the Inbox history and the audit log.
+4. After the set number of losses in a row, or at the loss limit, it switches itself off and notifies you.
+
+### Why was this blocked?
+
+1. Inbox, Blocked tab: the failed rule and its detail.
+2. A link to the audit entry, and to the limit in Settings.
+
+## Visual rules
+
+- Modern and calm: no table grids or boxed sidebars. Cards are soft, rounded panels (about 22 px corners) a shade lighter than the background, with a hairline border at most. Buttons, tabs, and status chips are pill-shaped.
+- One big number per screen, in a light weight (account value, P/L, the selected price), with charts drawn as a line over a soft fade.
+- Lists are rows with spacing and a round symbol badge, not ruled tables. Real tables are kept for dense data, such as the screener in the app.
+- Numbers use tabular figures and are right-aligned in tables.
+- Green and red appear only for gains and losses, and the danger actions (kill switch, halt everything). Every other color comes from the active theme.
+- A gain or loss also shows its sign (+ or −), so color is never the only cue.
+- Primary buttons use the theme accent; focus rings use the sun color.
+- Times show the market's time zone (ET) when it matters, for example open, close, and expiry.
+- Every table has an empty state that says why it's empty and what fills it.
+- Demo mode shows a "Demo data" banner on every screen.

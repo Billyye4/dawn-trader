@@ -2,7 +2,7 @@
 
 Status: draft for the from-scratch rebuild. Last updated 2026-12-04.
 
-Dawn is a personal stock dashboard with an LLM agent that can spend real money in a small, separately funded Robinhood account. The central design question is where decision authority sits, and the answer is: **in code, not in the model.** Entries and exits are decided by a deterministic checklist. The agent screens nothing, sizes nothing, and can only propose; an order goes out only after the checklist approves it (and, for entries, after you do).
+Dawn is a personal stock dashboard with an LLM agent that can spend real money in a small, separately funded Robinhood account. The central design question is where decision authority sits, and the answer is: **in code, not in the model.** Entries and exits are decided by a deterministic checklist. The agent screens nothing, sizes nothing, and can only propose; an order goes out only after the checklist approves it, and an entry also needs your approval unless you have turned on auto-trading.
 
 The agent engine is the Claude CLI running headless. The Robinhood MCP server, Robinhood's official agentic interface, is the only path to the brokerage.
 
@@ -13,7 +13,10 @@ The agent engine is the Claude CLI running headless. The Robinhood MCP server, R
 - Let the agent propose entries with written reasoning, and log every proposal.
 - Decide every order with a deterministic checklist that returns either an approved order or the first rule that failed.
 - Make any run auditable after the fact: every screened symbol, the rule that passed it over, every proposal, every check.
+- Find out honestly whether the system works: does it beat holding SPY, and does the agent beat simply taking the top-scoring stock?
+- Track profit net of fees and AI cost, with tax estimates to plan around.
 - Be rebuildable: everything lives in a public Git repo, secrets never do.
+- Be easy to show: anyone who clones the repo can see every screen in demo mode, without a brokerage account.
 
 ## Non-goals
 
@@ -26,9 +29,11 @@ The agent engine is the Claude CLI running headless. The Robinhood MCP server, R
 
 | Original | Rebuild | Why |
 |---|---|---|
-| Checklist approval was enough to execute | Entries also need your approval; exits stay automatic | Extra check while trust is built; a stop that waits for a human is not a stop |
+| Checklist approval was enough to execute | Entries need your approval by default; auto-trading is an option you turn on. Exits stay automatic | Extra check while trust is built, removable once there is evidence; a stop that waits for a human is not a stop |
 | Paper-trading mode | Removed | Suggestion scoring covers judging the agent |
 | Electron from the start | Local web app first, Electron in the polish phase | Something visible sooner, less packaging early |
+| Backtest gate on the raw hit rate | Gate on the low end of the hit rate's confidence range, after costs, with a holdout period | 12 hits in 20 is consistent with a coin flip; small edges vanish once costs count |
+| Agent picks judged on their own | Every agent pick is scored next to a top-score pick and a random pick | Shows whether the agent adds anything beyond the screen |
 
 ## Stack
 
@@ -86,10 +91,10 @@ Each run moves symbols through stages that only narrow the set. Every symbol tha
 
 1. **Ingest:** quotes, daily bars, positions, balances.
 2. **Quant screen:** indicators and a score per symbol, computed before any model sees the data.
-3. **Backtest gate:** the same rules replayed over history; the symbol needs a minimum hit rate over at least 20 samples.
+3. **Backtest gate:** the same rules replayed over history, after costs; the low end of the symbol's hit-rate confidence range must clear a minimum.
 4. **Agent:** reads the survivors, proposes zero or more entries with a thesis.
 5. **Checklist:** decides each proposal; returns an order or the first failed rule.
-6. **Approval:** you approve or reject each approved entry.
+6. **Approval:** you approve or reject each approved entry. With auto-trading on, an entry within the auto-trading limits skips this step.
 7. **Execution:** the executor submits exactly the checked order, then the exit monitor watches it.
 
 ## Components
@@ -116,9 +121,16 @@ Pure functions over bars. No I/O, no model.
 Replays the rule set over each symbol's history to ask: when these rules fired before, how often did price reach the target before the stop?
 
 - **No look-ahead, by construction:** the signal at day *t* is computed from `bars.slice(0, t + 1)` only. The outcome is then read from later bars. A test truncates the future and asserts the signals don't change.
-- **Gate:** a symbol passes only with at least 20 historical signals and a hit rate at or above the minimum (a setting).
-- **Honest labeling:** this is an in-sample test of rules chosen while looking at the same history, so it is optimistic and not predictive. The dashboard says so next to every backtest number. Suggestion scoring (below) is the out-of-sample check.
-- Results are cached per `(symbol, ruleSetVersion)` and recomputed nightly.
+- **Realistic fills:** a signal on day *t*'s close enters at day *t + 1*'s open. If one day's bar touches both the stop and the target, it counts as a stop, since daily bars can't show which came first.
+- **Costs:** every simulated trade's return is net of an estimated round-trip cost (spread plus slippage, in basis points, a setting). Small edges often disappear once costs count.
+- **Gate:** a symbol passes only if all of these hold:
+  - at least 20 historical signals;
+  - the low end of the 95% confidence range for its hit rate (the Wilson lower bound) is at or above the minimum (a setting). With few samples the range is wide, so the bar is effectively higher: 12 hits in 20 is a 60% hit rate, but its range is about 39% to 78%, which includes a coin flip;
+  - the average return per signal, after costs, is above zero.
+- **Rule-set validation with a holdout:** a new rule-set version is tuned only on history before a cutoff date. It is then run once over the stretch after the cutoff, which it was never tuned on (walk-forward testing). Both numbers are stored and shown side by side, and a large gap between them means the rules are overfit. Before running the holdout, the pass criterion is written down in the version's research note (see Research); if it fails, the version is not adopted.
+- **Survivorship bias:** today's watchlist is made of stocks that did well enough to get noticed, which flatters any backtest over them. The holdout and suggestion scoring are the corrections; the screener notes this next to backtest numbers.
+- **Honest labeling:** the in-sample result is optimistic and not predictive. The dashboard says so next to every backtest number. Suggestion scoring (below) is the out-of-sample check on real days.
+- Results are cached per `(symbol, ruleSetVersion, period)` and recomputed nightly.
 
 ### 4. Agent runner
 
@@ -136,6 +148,8 @@ claude -p "<run prompt>" \
 - **Read-only by construction.** The allowlist names only read tools, and order tools are also listed under `permissions.deny` in `agent/.claude/settings.json`, so a prompt mistake cannot grant them.
 - **Narrow output.** The final JSON block must match the zod schema in `src/lib/agent/schema.ts`: symbol (must be a survivor), thesis, risks, and a confidence value. Confidence is logged for later analysis and never used to gate anything. Quantity, limit price, stop, and target come from code, not from this output.
 - **Invalid output** is logged as a failed run and nothing from it is applied.
+- **Baseline picks.** For each agent pick, the runner also records two comparison picks from the same survivors: the top-scoring symbol, and one chosen at random (seeded and logged, so it can be reproduced). They go through suggestion scoring only, never to the checklist or inbox. If the agent doesn't beat them, that's a real finding: the AI budget is better spent elsewhere.
+- **Skips empty runs.** If nothing passes the screen and the gate, the CLI is not started, so a quiet day costs nothing.
 - **Full audit trail.** The raw CLI JSON result, including session id and cost, is stored with each run.
 
 ### 5. Dawn MCP tool server
@@ -149,21 +163,45 @@ The only component that can approve an order. Pure function: it takes the propos
 **Entry rules, in order:**
 
 1. Kill switch is off.
-2. Market is open.
+2. The symbol can trade now, in a session you have enabled for entries (see Trading hours).
 3. Symbol is on the allowlist.
 4. Symbol passed this run's screen and the backtest gate.
-5. Quote is fresh (age under a set number of seconds).
+5. Quote is fresh (age under a set number of seconds), and the bid-ask spread is under its maximum, which is tighter outside regular hours.
 6. Stop and target re-verified against that quote: stop not already breached, reward-to-risk at or above the minimum.
 7. Size computed against real account equity fetched now: risk per trade as a share of equity, divided by the distance to the stop, rounded down to whole shares, at least 1.
 8. Order value within the per-order maximum and buying power.
 9. Concentration: the position after fill stays under the maximum share of equity.
 10. Open positions under the maximum.
-11. Daily realized loss and order count under their limits.
-12. Your approval exists and has not expired.
+11. Realized loss and order count over the last 24 hours under their limits.
+12. Your approval exists and has not expired, or auto-trading is on and the entry is within the auto-trading limits (below).
+
+**Entry warnings** are shown in the inbox but don't block the order:
+
+- **Wash sale:** the symbol was sold at a loss in the last 30 days. Buying it back now means that loss can't be deducted yet (see Stats and taxes).
 
 **Exit rules:** position is held, quantity does not exceed what is held, a fresh quote confirms the stop or target was crossed, and no exit order for it is already open.
 
 A failed rule blocks the order and is written to `RiskEvent`. There is no override path in code; changing a limit is done in the risk panel and is itself logged.
+
+**Auto-trading** is an option that lets checklist-approved entries go out without waiting for you. It removes your approval, not the checklist: the agent still has no order tool, and the executor still submits only what the checklist approved.
+
+- **Off by default.** Turning it on needs the PIN and takes effect at the next regular-session open. Turning it off is immediate and needs no PIN, and the kill switch turns it off too.
+- **Its own, tighter limits** on top of the normal ones: a maximum order value and a maximum number of entries per day for automatic entries.
+- **Needs a track record.** It can't be turned on until suggestion scoring has at least 30 scored agent picks (a setting), so it is switched on based on evidence, not hope.
+- **Switches itself off** after a set number of losing trades in a row, or when the daily loss limit is hit, and sends a notification. Turning it back on needs the PIN again.
+- **Visible.** Every automatic entry sends a notification and is marked "auto" in the inbox history and the audit log. The top bar shows when auto-trading is on.
+
+### Trading hours
+
+Robinhood offers trading outside regular hours, including an overnight market, so Dawn can't assume a market that opens at 9:30 and closes at 4:00.
+
+- **Sessions come from the broker.** Regular hours, extended hours, and the overnight market, with their exact times and which symbols trade in each, are read from the Robinhood MCP or a session calendar, never hard-coded. The MCP probe (see Research) confirms what is available.
+- **Entries only in sessions you enable.** Regular hours are always on. Extended and overnight sessions are off by default and turned on in Settings, because the backtest is built from regular-session bars and trading outside it has wider spreads and thinner volume. Entries outside regular hours must also pass a tighter spread limit.
+- **Exits in every session the broker allows.** A stop or target crossed overnight exits then, rather than waiting for the open. Protection still depends on this machine being on, which makes broker-side stop orders (open question 3) more valuable.
+- **Limits over a rolling 24 hours.** With trading around the clock, "today" has no natural end, so the loss and order-count limits count the last 24 hours.
+- **"Next session" means the next regular-session open.** Raising a limit or turning auto-trading on waits for it, so a riskier change never takes effect in the middle of a thin overnight session.
+- **Agent runs stay scheduled** (for example, before the regular open and midday). Overnight runs are possible but off by default, to keep the Claude budget predictable.
+- **All orders are limit orders**, which matters most outside regular hours, where brokers usually accept nothing else.
 
 ### 7. Order executor
 
@@ -177,7 +215,7 @@ Takes a checklist-approved order and submits exactly that.
 
 ### 8. Exit monitor
 
-Runs in the worker during market hours, every minute or so. For each open position it fetches a fresh quote, checks it against the stored stop and target, and sends an exit through the exit checklist and executor. Exits do not wait for your approval.
+Runs in the worker whenever any session that can trade a held position is open, every minute or so. For each open position it fetches a fresh quote, checks it against the stored stop and target, and sends an exit through the exit checklist and executor. Exits do not wait for your approval.
 
 Because it runs locally, it only protects positions while the machine is on. If the Robinhood MCP supports broker-side stop orders, place one with each entry as well, so protection does not depend on this process (see open questions).
 
@@ -189,7 +227,42 @@ Because it runs locally, it only protects positions while the machine is on. If 
 - **Screener:** every screened symbol for a run with its score, indicator values, backtest hit rate and sample count (labeled in-sample), and the exact rule that passed it over.
 - **Suggestions inbox:** each proposal with thesis, risks, the computed order, and the checklist result. Approve shows the exact order and asks for a second confirm.
 - **Agent log:** runs, cost, failures.
-- **Risk panel:** limits, today's usage against them, the log of limit changes, and the kill switch. The kill switch stops agent runs and new entries; exits keep running so open positions stay protected. A separate "halt everything" also stops exits.
+- **Risk panel:** limits, today's usage against them, the log of limit changes, the auto-trading switch, and the kill switch. The kill switch stops agent runs and new entries; exits keep running so open positions stay protected. A separate "halt everything" also stops exits.
+- **Stats and taxes:** see component 10.
+- **Health panel:** time of the last data refresh, agent run, and backup, and whether the broker connection is up. Anything stale is shown as a warning.
+
+### 10. Stats and taxes
+
+Profit tracking and tax estimates, computed from the order, fill, and cash-flow records. The tax numbers are planning estimates, not tax advice: the broker's 1099-B is the official record, and the real tax owed depends on your whole situation. The page says so.
+
+**Profit stats:**
+
+- Realized and unrealized P/L, net of fees.
+- Return against SPY over the same period.
+- Trade stats: win rate, average win against average loss, expected profit per trade, profit factor (total gains divided by total losses).
+- Maximum drawdown, the largest drop from a peak. This is the number to check before raising any limit.
+- P/L net of AI cost: the Claude spend already logged on every agent run, subtracted.
+- Breakdowns by month, symbol, and rule-set version.
+
+**Tax estimates:**
+
+- **Lots:** each buy is a lot with its own cost and date. Sells are matched oldest first (FIFO), as Robinhood does by default.
+- **Short and long term:** shares held a year or less give short-term gains, taxed as ordinary income. A swing-trading system will produce almost all short-term gains.
+- **Wash sales:** a loss on a sale is disallowed (deferred into the new lot's cost) when the same stock is bought within 30 days before or after. The page flags each one, and the checklist warns before an entry would cause one.
+- **Set-aside estimate:** short-term gains times a rate you enter yourself (bracket plus state), shown as "keep about this much aside". The app does not guess your rate.
+- **Year-end check:** a view that lines up the app's realized totals with the 1099-B, so any difference gets explained.
+
+**Reconciliation:** all broker activity is imported, not only Dawn's own orders, so a trade made by hand still counts. A daily check compares Dawn's positions and cost basis with the broker's and flags any mismatch. Deposits, withdrawals, dividends, and fees are recorded as cash flows; without them a deposit would look like profit.
+
+Lot matching and wash-sale detection are pure functions, tested against hand-worked examples.
+
+### 11. Operations
+
+- **Backups:** each night the worker copies the database with SQLite's `VACUUM INTO` to a dated file in a backup folder outside the repo, keeping the last 30. Once a week it opens the newest backup and runs `PRAGMA integrity_check` and the audit hash-chain check, because a backup that was never restored is not known to work.
+- **Notifications:** Windows desktop notifications from the worker for "approval waiting", "auto entry placed", "exit filled", "limit hit", "auto-trading switched off", and "system halted". Entry approvals expire, so an unseen suggestion is a lost trade. Notifications say only what needs attention, never amounts, symbols, or account details, and approving always happens in the app. Phone push is optional and off by default, because it sends data through an outside service.
+- **Replay:** `npm run replay -- --date <day> --rules <version>` reruns the pipeline for a past day from stored data: screen, gate, the recorded agent output (or a new run, if asked), and the checklist against that day's stored state. It writes to a separate replay database and has no executor, so it can never place an order. It reproduces bugs and shows how another rule-set version would have behaved.
+- **Demo mode:** `npm run demo` starts the app on a separate demo database seeded with a few months of generated data for fictional ticker symbols: watchlist, screens, suggestions, trades, stats. The agent and executor are disabled and a banner says "Demo data". This lets anyone who clones the public repo see every screen without a Robinhood account. The seed grows phase by phase.
+- **Cost limit:** a monthly Claude budget, enforced in code like the risk limits. Once it's spent, agent runs stop until the next month.
 
 ## Data model
 
@@ -204,16 +277,19 @@ Prisma models, in `prisma/schema.prisma`.
 | `Position` | `snapshotTs`, `symbol`, `quantity`, `avgCost`, `marketValue` |
 | `ScreenRun` | `id`, `ts`, `ruleSetVersion` |
 | `ScreenResult` | `screenRunId`, `symbol`, `score`, `indicators` (JSON), `passed`, `failedRule`, `stop`, `target` |
-| `BacktestResult` | `symbol`, `ruleSetVersion`, `samples`, `hits`, `hitRate`, `computedAt` |
+| `BacktestResult` | `symbol`, `ruleSetVersion`, `period` (in-sample or holdout), `samples`, `hits`, `hitRate`, `hitRateLow` (Wilson lower bound), `avgNetReturnPct`, `costBps`, `computedAt` |
 | `AgentRun` | `id`, `screenRunId`, `startedAt`, `finishedAt`, `status`, `sessionId`, `costUsd`, `rawResult` |
-| `Suggestion` | `id`, `agentRunId`, `symbol`, `thesis`, `risks`, `confidence`, `status`, `priceAtSuggestion`, `quantity`, `limitPrice`, `stop`, `target`, `checkResult` |
-| `Approval` | `suggestionId`, `decision`, `decidedAt`, `note` |
+| `Suggestion` | `id`, `agentRunId`, `source` (agent, top score, or random), `symbol`, `thesis`, `risks`, `confidence`, `status`, `priceAtSuggestion`, `quantity`, `limitPrice`, `stop`, `target`, `checkResult`, `warnings` |
+| `Approval` | `suggestionId`, `decision`, `decidedBy` (you or auto), `decidedAt`, `note` |
 | `Order` | `id`, `suggestionId`, `kind` (entry/exit), `idempotencyKey`, `brokerOrderId`, `status`, `submittedAt`, `filledQty`, `avgFillPrice` |
 | `RiskLimit` | `key`, `value`, `updatedAt` |
 | `RiskEvent` | `ts`, `suggestionId`, `rule`, `detail` |
 | `SuggestionScore` | `suggestionId`, `horizonDays`, `returnPct`, `benchmarkReturnPct` |
+| `Lot` | `id`, `symbol`, `acquiredAt`, `quantity`, `quantityRemaining`, `costPerShare`, `washSaleAdjustment` |
+| `RealizedGain` | `lotId`, `sellOrderId`, `quantity`, `proceeds`, `costBasis`, `gain`, `daysHeld`, `term` (short or long), `washSaleDisallowed` |
+| `CashFlow` | `ts`, `kind` (deposit, withdrawal, dividend, fee), `amount`, `symbol` |
 
-Suggestion status moves one way: `proposed` → `checked` or `blocked` → `approved`, `rejected`, or `expired` → `submitted` → `filled`, `cancelled`, or `failed`. Unanswered suggestions expire after a set window so a stale price is never executed.
+Baseline suggestions (`source` of top score or random) are only ever `proposed` and scored. Suggestion status moves one way: `proposed` → `checked` or `blocked` → `approved`, `rejected`, or `expired` → `submitted` → `filled`, `cancelled`, or `failed`. Unanswered suggestions expire after a set window so a stale price is never executed.
 
 SQLite has one writer at a time: the API and the worker write, the MCP tool server only reads, and WAL mode keeps reads from blocking.
 
@@ -247,6 +323,24 @@ Every suggestion, approved or not, records the price when it was made. A nightly
 
 This is the out-of-sample counterpart to the backtest: the backtest says how the rules did on history they were tuned on, and scoring says how proposals do on days that hadn't happened yet. Limits are raised only on this evidence.
 
+Agent picks are shown next to the two baseline picks (top score and random) scored the same way. That comparison answers the project's most interesting question: does the agent add anything beyond the quant screen?
+
+## Research
+
+The research that matters is whether the system works, so it is run like experiments, not tinkering.
+
+- **Hypothesis first.** Before an experiment runs, its pass criterion is written down, for example "rule set v2 beats v1 on the holdout by at least X, or it is dropped". Writing it first stops a pattern being found in noise.
+- **Research log.** One short note per question in `docs/research/`: the question, sources, what was tried, the result, and the decision. Decisions also get a line in this document.
+- **Repeatable.** Every result carries its rule-set or prompt version (see `docs/VERSIONING.md`), and replay can rerun any past day, so any number can be reproduced.
+
+| When | Research |
+|---|---|
+| Before phase 1 | Robinhood MCP probe: a script that lists the server's tools and calls only read tools. It places no orders. It answers open questions 1 to 4 and 7, and fills in the MCP tool inventory. |
+| Before phase 3 | Validation method: cost estimate, holdout cutoff, Wilson gate minimum |
+| During phase 3 | Rule-set experiments, each with its criterion written first |
+| During phase 4 | Agent against the baseline picks |
+| Before phase 5 | Starting risk limits, based on how often backtest trades hit their stops and how deep the drawdowns ran |
+
 ## Security
 
 Dawn is local-only and unsigned. "Local" does not mean "safe": any program on the machine, and any web page open in your browser, can try to reach a localhost server. The threats this section designs against, in order of likelihood:
@@ -268,8 +362,8 @@ Dawn is local-only and unsigned. "Local" does not mean "safe": any program on th
 
 ### Approvals and limits
 
-- Approving an entry, raising any risk limit, and turning the kill switch off require a local PIN, stored as a salted hash (argon2id) in the OS credential store.
-- Raising a limit takes effect at the next market session, not immediately. Lowering a limit, or turning the kill switch on, is immediate and needs no PIN. Making things safer is never slower than making them riskier.
+- Approving an entry, raising any risk limit, turning auto-trading on, and turning the kill switch off require a local PIN, stored as a salted hash (argon2id) in the OS credential store.
+- Raising a limit or turning auto-trading on takes effect at the next regular-session open, not immediately. Lowering a limit, turning auto-trading off, or turning the kill switch on is immediate and needs no PIN. Making things safer is never slower than making them riskier.
 - The approval, risk-event, and limit-change tables are append-only, and each row stores a hash of the previous row. A startup check verifies the chain, so after-the-fact edits to the audit trail are detectable.
 
 ### Secrets and data at rest
@@ -282,7 +376,7 @@ Dawn is local-only and unsigned. "Local" does not mean "safe": any program on th
 ### Electron (phase 6)
 
 - `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true` for every window.
-- A strict Content Security Policy: no remote scripts, no `eval`, connections only to the local server.
+- A strict Content Security Policy: no remote scripts, no `eval`, connections only to the local server. The one inline script, which applies the saved theme before first paint, is allowed by its SHA-256 hash (it never changes at runtime) or a per-request nonce; `'unsafe-inline'` is never used.
 - Navigation and `window.open` to anything other than the app's own origin are blocked.
 - The preload bridge exposes a small set of named functions and validates every argument with zod.
 - Electron fuses: `RunAsNode` and `NODE_OPTIONS` support off, ASAR integrity on, load app only from ASAR.
@@ -308,6 +402,7 @@ Signing would prove a binary came from you and wasn't altered. Without it:
 ### Agent
 
 - Text the agent reads is untrusted. It can sway a proposal, but it cannot place an order: the agent has no order tool, every order passes the checklist, and entries need your approval and PIN.
+- With auto-trading on, your approval no longer catches a swayed proposal. What remains is the checklist and the tighter auto-trading limits, which is why they exist and why auto-trading switches itself off after losses.
 - The agent gets no general web or shell tools. Its tools are the read-only Robinhood tools and the read-only Dawn tool server.
 
 ### Account
@@ -344,8 +439,15 @@ dawn-trader/
       agent/            # CLI runner, zod output schema
       checklist/        # entry and exit checklists
       execution/        # executor, status polling, exit monitor
-      scoring/          # suggestion scoring job
-  worker/               # scheduler process
+      scoring/          # suggestion scoring job, baseline picks
+      stats/            # P/L, drawdown, trade stats
+      tax/              # lot matching, wash sales, set-aside estimate
+      replay/           # rerun a past day from stored data
+  worker/               # scheduler process, backups, notifications
+  scripts/              # MCP probe, demo seed, changelog check
+  docs/
+    VERSIONING.md
+    research/           # one note per research question
   mcp-server/           # local read-only MCP tool server
   agent/
     prompts/            # run prompt, versioned
@@ -361,8 +463,11 @@ dawn-trader/
 ## Testing
 
 - **Checklist:** a test for every rule, including boundary values, and that the first failing rule is the one reported. This is the code that most needs to be right.
+- **Checklist properties:** property-based tests with fast-check generate thousands of random proposals and account states and assert that no approved order ever breaks a limit: never over the per-order maximum, buying power, concentration, or open-position count, never fractional, never on a symbol off the allowlist. This is a stronger guarantee than examples alone.
 - **Indicators:** known inputs against hand-checked values.
-- **Backtest:** the look-ahead test (truncating future bars leaves past signals unchanged), plus a small synthetic series with a known hit rate.
+- **Backtest:** the look-ahead test (truncating future bars leaves past signals unchanged), a small synthetic series with a known hit rate, the same-day stop-and-target case, and Wilson lower bounds against published values.
+- **Tax:** FIFO lot matching, short and long term at the one-year boundary, and wash sales (inside and just outside the 30-day window, partial quantities), all against hand-worked examples.
+- **Replay:** replaying a stored day twice gives identical results, and replay has no path to the executor.
 - **Ingest:** recorded MCP responses as fixtures; idempotent upserts and gaps.
 - **Agent runner:** fixture CLI outputs covering valid, malformed, empty, and "symbol not a survivor".
 - **Executor:** fake MCP server; a second submit for the same suggestion is refused and a parameter mismatch is rejected.
@@ -373,12 +478,12 @@ dawn-trader/
 | Phase | Deliverable | Done when |
 |---|---|---|
 | 0. Setup | Private repo, Next.js + Prisma scaffold, `.env.example`, CI skeleton | First push is clean and CI passes |
-| 1. Market data | Ingest, schema, worker, tests | Watchlist bars and portfolio snapshots refresh on schedule |
-| 2. Dashboard | Watchlist, chart, portfolio | You can open it each morning and trust the numbers |
-| 3. Screen and backtest | Indicators, rule set, backtest gate, screener view | Every watchlist symbol shows a score, a hit rate, and why it passed or failed |
-| 4. Agent, suggestions only | Runner, tool server, inbox, scoring | Suggestions accumulate with scores; nothing can execute |
-| 5. Live with guardrails | Checklist, approvals, executor, exit monitor, kill switch | One small approved entry and its exit go end to end and show on the chart |
-| 6. Polish | Electron shell, README, screenshots or demo video, full CI | Ready to show in an interview |
+| 1. Market data | MCP probe, ingest, schema, worker, nightly backups, tests | Watchlist bars and portfolio snapshots refresh on schedule, and a backup restores |
+| 2. Dashboard | Watchlist, chart, portfolio, health panel, first demo seed | You can open it each morning and trust the numbers |
+| 3. Screen and backtest | Indicators, rule set, backtest gate with costs and holdout, screener view, replay | Every watchlist symbol shows a score, a hit-rate range, and why it passed or failed |
+| 4. Agent, suggestions only | Runner, tool server, inbox, scoring, baseline picks, cost limit | Suggestions accumulate with scores next to the baselines; nothing can execute |
+| 5. Live with guardrails | Checklist with property tests, approvals, executor, exit monitor, kill switch, notifications, P/L stats, then auto-trading | One small approved entry and its exit go end to end and show on the chart and in the stats; auto-trading comes last in the phase, off by default |
+| 6. Polish | Electron shell, tax view, finished demo mode, README, screenshots or demo video, full CI | Ready to show in an interview |
 
 Phase 5 does not start until the checklist tests pass and a few weeks of phase 4 scores exist.
 
@@ -396,6 +501,9 @@ Fill this in from the Robinhood MCP server's actual tool list before phase 1. It
 1. Does the Robinhood MCP expose enough daily history for 20+ backtest samples per symbol? If not, pick a market data API for history.
 2. Can a non-Claude MCP client authenticate to the Robinhood MCP? This picks the preferred or fallback executor path.
 3. Does the Robinhood MCP support broker-side stop orders? If so, place one with each entry.
-4. Starting rule set, score threshold, minimum hit rate, and stop/target ATR multiples.
-5. How often should the agent run, and what monthly Claude spend is acceptable?
-6. Starting values for the risk limits: risk per trade, max order value, concentration, max open positions, daily loss, orders per day.
+4. Does the Robinhood MCP report all account activity (manual trades, dividends, deposits, fees)? If not, reconciliation needs Robinhood's CSV export.
+5. Starting rule set, score threshold, Wilson gate minimum, round-trip cost estimate, holdout cutoff, and stop/target ATR multiples.
+6. How often should the agent run, and what monthly Claude budget is acceptable?
+7. Which symbols and hours does Robinhood's extended and overnight trading cover through the MCP, and are stop orders accepted outside regular hours?
+8. Auto-trading defaults: its maximum order value and entries per day, the track record it needs, and how many losses in a row switch it off.
+9. Starting values for the risk limits: risk per trade, max order value, concentration, max open positions, daily loss, orders per day.

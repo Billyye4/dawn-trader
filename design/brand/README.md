@@ -36,6 +36,7 @@ Shared by all themes: gain `#15803D` / `#4ADE80`, loss `#B91C1C` / `#F87171`.
 | `--dawn-ink` / `--dawn-muted` | Main and secondary text; the horizon line |
 | `--dawn-canvas` / `--dawn-surface` / `--dawn-line` | Page background, cards, borders |
 | `--dawn-gain` / `--dawn-loss` | Profit and loss, shared by every theme |
+| `--dawn-logo-sun` / `--dawn-logo-glow` | The mark's sun and its halo and ripples. They follow the theme unless a separate logo palette is chosen |
 
 The app uses shadcn/ui, whose color variables (`--background`, `--primary`, `--muted-foreground` and so on) are mapped onto these tokens in `globals.css`. So in Tailwind, use shadcn's names:
 
@@ -51,6 +52,10 @@ The app uses shadcn/ui, whose color variables (`--background`, `--primary`, `--m
 | gain, sun, glow | `text-gain`, `text-sun`, `text-glow` |
 
 Focus rings use the sun color.
+
+## Logo colors
+
+The logo's colors can be chosen separately from the app theme, in the Logo setting: Match theme (the default), any of the four theme palettes, or Monochrome (ink and muted). The choice sets `data-logo` on `<html>`, which overrides `--dawn-logo-sun` and `--dawn-logo-glow`. The horizon always uses the theme's ink so it stays readable, and the theme previews always show each theme's own logo.
 
 ## Rules
 

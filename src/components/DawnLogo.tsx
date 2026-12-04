@@ -1,6 +1,7 @@
 // The Dawn mark: a sun two-thirds risen with a halo, above a solid horizon,
-// with ripples below. Colors come from the active theme's CSS tokens, so the
-// logo follows the theme and light/dark mode with no props.
+// with ripples below. Colors come from CSS tokens: the sun and glow use the
+// logo tokens (the theme's colors unless a separate logo palette is chosen),
+// and the horizon uses the theme's ink, so it follows light/dark mode too.
 //
 // Below 24px the halo becomes too thin to see, so the compact variant drops it.
 
@@ -30,11 +31,11 @@ export function DawnMark({ size = 32 }: { size?: number }) {
           <path
             d="M13.27,37 A20,20 0 1 1 50.73,37"
             fill="none"
-            stroke="var(--dawn-glow)"
+            stroke="var(--dawn-logo-glow)"
             strokeWidth={3}
           />
         )}
-        <path d="M19.88,37 A14,14 0 1 1 44.12,37 Z" fill="var(--dawn-sun)" />
+        <path d="M19.88,37 A14,14 0 1 1 44.12,37 Z" fill="var(--dawn-logo-sun)" />
         <line
           x1={5}
           y1={42}
@@ -44,7 +45,7 @@ export function DawnMark({ size = 32 }: { size?: number }) {
           strokeWidth={compact ? 6 : 5}
           strokeLinecap="round"
         />
-        <g stroke="var(--dawn-glow)" strokeWidth={compact ? 6 : 5} strokeLinecap="round">
+        <g stroke="var(--dawn-logo-glow)" strokeWidth={compact ? 6 : 5} strokeLinecap="round">
           <line x1={18} y1={51} x2={46} y2={51} />
           <line x1={26} y1={59} x2={38} y2={59} />
         </g>

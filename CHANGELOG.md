@@ -10,10 +10,15 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 - Dawn logo, app icon, and favicon (`design/brand/`), and a `DawnLogo` component that takes its colors from the active theme.
 - Four color themes (Honey harbor, Marigold graphite, Peach and plum, Dusk salmon), each with light, dark, and system modes. The choice is saved in the browser and applied before first paint.
 - shadcn/ui components on Radix (Button, Card, Select), colored by the active Dawn theme; the theme switcher and sample card use them.
+- Logo colors can be chosen separately from the app theme: match the theme, any of the four theme palettes, or monochrome. Saved in the browser and applied before first paint like the theme.
+- Screen design plan (`docs/DESIGN.md`).
 
 ### Changed
 
 - Project renamed from StockDash to Dawn; the repository is now `dawn-trader` and the local database file is `dawn.db`.
+- Architecture plan: the backtest gate now uses the low end of the hit rate's confidence range, after costs, with a holdout period; agent picks are scored against top-score and random baselines. Added a stats and tax page, nightly backups, notifications, replay, demo mode, a monthly Claude budget, property-based checklist tests, and a research process.
+- Architecture plan: optional auto-trading, off by default, lets checklist-approved entries go out without your approval, with its own tighter limits, a track-record requirement, and an automatic switch-off after losses.
+- Architecture plan: trading hours come from the broker. Entries only in sessions you enable (regular hours by default), exits in every session, and loss and order limits counted over a rolling 24 hours.
 
 ### Security
 
