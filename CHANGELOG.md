@@ -12,6 +12,7 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 - shadcn/ui components on Radix (Button, Card, Select), colored by the active Dawn theme; the theme switcher and sample card use them.
 - Logo colors can be chosen separately from the app theme: match the theme, any of the four theme palettes, or monochrome. Saved in the browser and applied before first paint like the theme.
 - Screen design plan (`docs/DESIGN.md`).
+- A short note in the README on why the app is called Dawn.
 - Market data tables: daily bars, quotes, portfolio snapshots with positions, and an ingest run log.
 - Market data ingest behind a provider interface, with validation of every row, idempotent writes, and a seeded fake provider for tests and demo mode.
 - CLI bridge to the Robinhood MCP through the local Claude CLI: hooks allow only the exact planned tool calls and record the raw results, so the model only relays.

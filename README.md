@@ -17,11 +17,24 @@ A personal stock dashboard with an LLM agent that can trade a small, separately 
 
 The app has four color themes, each with light and dark modes; see [design/brand](design/brand/README.md).
 
+<details>
+<summary><b>Why "Dawn"?</b></summary>
+
+<br>
+
+Because that's when it does its work. The agent runs before the market opens, so by the time you're up, its proposals are waiting with their reasons, their checks, and the rule that blocked any it couldn't send. The whole routine is a few minutes at sunrise: read, approve or reject, close the app.
+
+It's also a fresh start. Dawn is a from-scratch rebuild of an earlier dashboard, StockDash, with the lessons kept and the code left behind.
+
+And it's meant to be calm. Most trading apps are named to make you move fast; this one is built to slow the risky decisions down. The logo says the same thing: the sun is rising but never touches the horizon, and the horizon line is never broken.
+
+</details>
+
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and build plan, [CHANGELOG.md](CHANGELOG.md) for what changed in each version, and [docs/VERSIONING.md](docs/VERSIONING.md) for how versions are numbered.
 
 ## Status
 
-Phase 0 (setup). Nothing connects to a brokerage yet.
+Phase 1 (market data). Dawn reads bars, quotes, and the portfolio from Robinhood through the local Claude CLI, with read-only calls; nothing can place an order yet.
 
 ## Stack
 
@@ -53,6 +66,8 @@ The app runs at http://127.0.0.1:3000 and listens on localhost only.
 | `npm run db:migrate` | Apply schema changes and create a migration |
 | `npm run db:generate` | Regenerate the Prisma client |
 | `npm run check:changelog` | Check CHANGELOG.md matches the package version |
+| `npm run worker` | Refresh market data on a schedule |
+| `npm run probe:robinhood` | Check the Claude CLI and Robinhood setup with read-only calls |
 
 ## Secrets
 
