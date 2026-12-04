@@ -1,0 +1,361 @@
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { z } from "zod";
+import { isReadTool, mcpToolName, SERVER } from "./tools";
+
+// The bridge reaches the Robinhood MCP through the local Claude CLI, which holds
+// the Robinhood sign-in. Dawn never sees a Robinhood token.
+//
+// The model is only a relay. For each run Dawn writes a plan and a settings file
+// with two hooks:
+//   - agent/hooks/gate.mjs (PreToolUse) allows only the planned calls and denies
+//     everything else;
+//   - agent/hooks/record.mjs (PostToolUse) saves each raw tool result to a file.
+// Dawn reads those files and ignores whatever the model says. A result is
+// accepted only if the gate claimed it, so a call that got past the gate (for
+// example, if the hooks failed to load) is treated as a breach, not data.
+
+export interface BridgeCall {
+  /** Tool name without the mcp__ prefix, e.g. "get_equity_quotes". */
+  tool: string;
+  input: Record<string, unknown>;
+}
+
+export interface BridgeCallResult extends BridgeCall {
+  /** The raw tool_response from the CLI. Callers validate it with zod. */
+  response: unknown;
+}
+
+export interface BridgeRun {
+  results: BridgeCallResult[];
+  costUsd: number | null;
+}
+
+export interface BridgeOptions {
+  /** The command that runs the CLI. Defaults to DAWN_CLAUDE_BIN or "claude". */
+  command?: string[];
+  /** Model alias. Defaults to DAWN_BRIDGE_MODEL or "haiku": the model only relays. */
+  model?: string;
+  timeoutMs?: number;
+  /** Where gate.mjs and record.mjs live. Defaults to agent/hooks under the working directory. */
+  hooksDir?: string;
+  /** Keep the run directory for debugging. It may hold account data. */
+  keepRunDir?: boolean;
+}
+
+export class BridgeError extends Error {
+  constructor(
+    message: string,
+    readonly detail?: string,
+  ) {
+    super(message);
+    this.name = "BridgeError";
+  }
+}
+
+type Plan =
+  | { mode: "exact"; calls: { tool: string; input: Record<string, unknown> }[] }
+  | { mode: "explore"; tools: string[]; maxCalls: number };
+
+const recordSchema = z.object({
+  tool_use_id: z.string(),
+  tool_name: z.string(),
+  tool_input: z.record(z.string(), z.unknown()).optional(),
+  tool_response: z.unknown(),
+});
+
+const cliResultSchema = z.object({
+  type: z.literal("result"),
+  is_error: z.boolean().optional(),
+  subtype: z.string().optional(),
+  total_cost_usd: z.number().optional(),
+});
+
+function defaultCommand(): string[] {
+  return [process.env.DAWN_CLAUDE_BIN || "claude"];
+}
+
+function hookCommand(file: string): string {
+  // Forward slashes and double quotes work in cmd, PowerShell, and bash.
+  return `node "${file.replaceAll("\\", "/")}"`;
+}
+
+function settingsFor(hooksDir: string) {
+  return {
+    hooks: {
+      PreToolUse: [
+        {
+          matcher: "*",
+          hooks: [
+            {
+              type: "command",
+              command: hookCommand(path.join(hooksDir, "gate.mjs")),
+              timeout: 15,
+              onFailure: "block",
+            },
+          ],
+        },
+      ],
+      PostToolUse: [
+        {
+          matcher: `^mcp__${SERVER}__`,
+          hooks: [
+            { type: "command", command: hookCommand(path.join(hooksDir, "record.mjs")), timeout: 15 },
+          ],
+        },
+      ],
+    },
+  };
+}
+
+function exactPrompt(calls: BridgeCall[]): string {
+  const list = calls.map((c) => ({ tool: mcpToolName(c.tool), arguments: c.input }));
+  return [
+    "You are a relay for a program. Call each tool below exactly once, with exactly the arguments given.",
+    "Make the calls in parallel if you can. Do not call any other tool and do not change any argument.",
+    "Do not summarize the results. When every call has returned, reply with the single word DONE.",
+    "",
+    JSON.stringify(list, null, 2),
+  ].join("\n");
+}
+
+function runCli(
+  command: string[],
+  args: string[],
+  prompt: string,
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const [bin, ...pre] = command;
+    const child = spawn(bin, [...pre, ...args], { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new BridgeError(`Claude CLI timed out after ${timeoutMs} ms`));
+    }, timeoutMs);
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(
+        new BridgeError(
+          (err as NodeJS.ErrnoException).code === "ENOENT"
+            ? `Claude CLI not found ("${bin}"). Install it, or set DAWN_CLAUDE_BIN.`
+            : `Claude CLI failed to start: ${err.message}`,
+        ),
+      );
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code, stdout, stderr });
+    });
+    child.stdin.end(prompt);
+  });
+}
+
+function parseCost(stdout: string): { costUsd: number | null; isError: boolean } {
+  // With --output-format json the CLI prints one result object. Only the cost and
+  // the error flag are read; the model's text is ignored.
+  try {
+    const parsed = cliResultSchema.safeParse(JSON.parse(stdout.trim()));
+    if (parsed.success) {
+      return { costUsd: parsed.data.total_cost_usd ?? null, isError: parsed.data.is_error ?? false };
+    }
+  } catch {
+    // fall through
+  }
+  return { costUsd: null, isError: true };
+}
+
+interface Collected {
+  claims: Map<number, string>; // slot → tool_use_id
+  records: z.infer<typeof recordSchema>[];
+  gateRan: boolean;
+}
+
+function collect(dir: string): Collected {
+  const claims = new Map<number, string>();
+  const records: z.infer<typeof recordSchema>[] = [];
+  for (const name of readdirSync(dir)) {
+    const claim = /^claim-(\d+)$/.exec(name);
+    if (claim) claims.set(Number(claim[1]), readFileSync(path.join(dir, name), "utf8"));
+    if (/^result-.+\.json$/.test(name)) {
+      const parsed = recordSchema.safeParse(JSON.parse(readFileSync(path.join(dir, name), "utf8")));
+      if (!parsed.success) throw new BridgeError(`Unreadable result file ${name}`);
+      records.push(parsed.data);
+    }
+  }
+  return { claims, records, gateRan: existsSync(path.join(dir, "gate-ran")) };
+}
+
+async function run(plan: Plan, prompt: string, tools: string[], maxTurns: number, options: BridgeOptions) {
+  const hooksDir = options.hooksDir ?? path.resolve("agent/hooks");
+  for (const f of ["gate.mjs", "record.mjs"]) {
+    if (!existsSync(path.join(hooksDir, f))) throw new BridgeError(`Hook script missing: ${f}`);
+  }
+  const dir = mkdtempSync(path.join(tmpdir(), "dawn-bridge-"));
+  try {
+    writeFileSync(path.join(dir, "plan.json"), JSON.stringify(plan));
+    const settingsPath = path.join(dir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify(settingsFor(hooksDir)));
+
+    const args = [
+      "-p",
+      "--output-format",
+      "json",
+      "--model",
+      options.model ?? (process.env.DAWN_BRIDGE_MODEL || "haiku"),
+      "--settings",
+      settingsPath,
+      "--allowedTools",
+      tools.map(mcpToolName).join(","),
+      "--permission-mode",
+      "dontAsk",
+      "--max-turns",
+      String(maxTurns),
+    ];
+    const env = { ...process.env, DAWN_BRIDGE_DIR: dir };
+    const out = await runCli(options.command ?? defaultCommand(), args, prompt, env, options.timeoutMs ?? 120_000);
+    const { costUsd, isError } = parseCost(out.stdout);
+    const collected = collect(dir);
+
+    // Every recorded result must belong to a call the gate claimed.
+    const claimed = new Set(collected.claims.values());
+    const unclaimed = collected.records.filter((r) => !claimed.has(r.tool_use_id));
+    if (unclaimed.length > 0) {
+      throw new BridgeError(
+        "A tool ran without passing Dawn's gate. The hooks may not have loaded; nothing from this run is used.",
+        unclaimed.map((r) => r.tool_name).join(", "),
+      );
+    }
+    if (!collected.gateRan && collected.records.length === 0 && out.code !== 0) {
+      throw new BridgeError(`Claude CLI exited with code ${out.code}`, out.stderr.slice(0, 500));
+    }
+    return { collected, costUsd, isError, stderr: out.stderr };
+  } finally {
+    if (!options.keepRunDir) rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export interface ServerStatus {
+  /** The MCP server's status as the CLI reported it, e.g. "connected", "needs-auth", or "missing". */
+  status: string;
+  /** Tool names on the server, without the mcp__ prefix. */
+  tools: string[];
+  claudeVersion: string;
+}
+
+/**
+ * Asks the CLI which Robinhood tools it has, from the init event of a one-turn
+ * run. The gate denies every tool call, so the run can't do anything.
+ */
+export async function serverStatus(options: BridgeOptions = {}): Promise<ServerStatus> {
+  const command = options.command ?? defaultCommand();
+  const version = await runCli(command, ["--version"], "", process.env, 30_000);
+  const hooksDir = options.hooksDir ?? path.resolve("agent/hooks");
+  const dir = mkdtempSync(path.join(tmpdir(), "dawn-bridge-"));
+  try {
+    writeFileSync(path.join(dir, "plan.json"), JSON.stringify({ mode: "exact", calls: [] }));
+    const settingsPath = path.join(dir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify(settingsFor(hooksDir)));
+    const args = [
+      "-p",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--model",
+      options.model ?? (process.env.DAWN_BRIDGE_MODEL || "haiku"),
+      "--settings",
+      settingsPath,
+      "--permission-mode",
+      "dontAsk",
+      "--max-turns",
+      "1",
+    ];
+    const out = await runCli(command, args, "Reply with the word OK. Do not use any tools.", { ...process.env, DAWN_BRIDGE_DIR: dir }, options.timeoutMs ?? 120_000);
+    const init = out.stdout
+      .split("\n")
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .find((e) => e?.type === "system" && e?.subtype === "init");
+    if (!init) throw new BridgeError("The CLI printed no init event.", out.stderr.slice(0, 500));
+
+    const prefix = `mcp__${SERVER}__`;
+    const tools: string[] = (Array.isArray(init.tools) ? init.tools : [])
+      .filter((t: unknown): t is string => typeof t === "string" && t.startsWith(prefix))
+      .map((t: string) => t.slice(prefix.length))
+      .sort();
+    const servers: { name?: string; status?: string }[] = Array.isArray(init.mcp_servers) ? init.mcp_servers : [];
+    const server = servers.find((s) => s.name === SERVER);
+    return { status: server?.status ?? "missing", tools, claudeVersion: version.stdout.trim() };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Makes exactly these read calls and returns the raw results in the same order.
+ * Throws if any call is missing, so callers never get a partial set by accident.
+ */
+export async function bridgeRead(calls: BridgeCall[], options: BridgeOptions = {}): Promise<BridgeRun> {
+  if (calls.length === 0) return { results: [], costUsd: 0 };
+  const bad = calls.filter((c) => !isReadTool(c.tool));
+  if (bad.length > 0) {
+    throw new BridgeError(`Not a read tool Dawn allows: ${bad.map((c) => c.tool).join(", ")}`);
+  }
+  const plan: Plan = {
+    mode: "exact",
+    calls: calls.map((c) => ({ tool: mcpToolName(c.tool), input: c.input })),
+  };
+  const tools = [...new Set(calls.map((c) => c.tool))];
+  const { collected, costUsd } = await run(plan, exactPrompt(calls), tools, calls.length + 3, options);
+
+  const byUseId = new Map(collected.records.map((r) => [r.tool_use_id, r]));
+  const results: BridgeCallResult[] = [];
+  const missing: string[] = [];
+  calls.forEach((call, i) => {
+    const useId = collected.claims.get(i);
+    const record = useId ? byUseId.get(useId) : undefined;
+    if (!record) missing.push(call.tool);
+    else results.push({ ...call, response: record.tool_response });
+  });
+  if (missing.length > 0) {
+    throw new BridgeError(`No result for: ${missing.join(", ")}`, collected.gateRan ? undefined : "The gate hook never ran.");
+  }
+  return { results, costUsd };
+}
+
+/**
+ * Lets the model call any of the given read tools with arguments it chooses, up
+ * to maxCalls. For the probe only, to learn each tool's arguments and response
+ * shape; ingest always uses bridgeRead with exact calls.
+ */
+export async function bridgeExplore(
+  prompt: string,
+  tools: string[],
+  options: BridgeOptions & { maxCalls?: number } = {},
+): Promise<BridgeRun> {
+  const bad = tools.filter((t) => !isReadTool(t));
+  if (bad.length > 0) throw new BridgeError(`Not a read tool Dawn allows: ${bad.join(", ")}`);
+  const maxCalls = options.maxCalls ?? 6;
+  const plan: Plan = { mode: "explore", tools: tools.map(mcpToolName), maxCalls };
+  const { collected, costUsd } = await run(plan, prompt, tools, maxCalls + 3, options);
+  const prefix = `mcp__${SERVER}__`;
+  return {
+    costUsd,
+    results: collected.records.map((r) => ({
+      tool: r.tool_name.startsWith(prefix) ? r.tool_name.slice(prefix.length) : r.tool_name,
+      input: r.tool_input ?? {},
+      response: r.tool_response,
+    })),
+  };
+}

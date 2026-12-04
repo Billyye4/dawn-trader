@@ -1,0 +1,59 @@
+import type { PrismaClient } from "@/generated/prisma/client";
+import { ingestDailyBars, ingestPortfolio, ingestQuotes, type IngestResult } from "@/lib/ingest/ingest";
+import type { MarketDataProvider } from "@/lib/ingest/types";
+import { DEFAULT_SCHEDULE, dueJobs, type JobKind, type ScheduleConfig } from "./schedule";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** After a failed attempt, wait this long before trying the same job again. */
+export const RETRY_AFTER_MS = 5 * 60 * 1000;
+/** How far back the first bar fetch goes; the backtest gate needs years of history. */
+const BACKFILL_DAYS = 3 * 365;
+/** Later fetches re-read two weeks, which also repairs a missed day or a revised bar. */
+const REFRESH_DAYS = 14;
+
+async function lastSuccess(db: PrismaClient, kind: JobKind): Promise<Date | null> {
+  const run = await db.ingestRun.findFirst({
+    where: { kind, status: { in: ["ok", "partial"] } },
+    orderBy: { startedAt: "desc" },
+    select: { startedAt: true },
+  });
+  return run?.startedAt ?? null;
+}
+
+/**
+ * One pass of the worker: runs every job that is due, one after another.
+ * `attempts` remembers recent attempts across ticks so a failing job retries
+ * every few minutes instead of every tick.
+ */
+export async function tick(
+  db: PrismaClient,
+  provider: MarketDataProvider,
+  now: Date,
+  attempts: Map<JobKind, number>,
+  cfg: ScheduleConfig = DEFAULT_SCHEDULE,
+): Promise<IngestResult[]> {
+  const last = {
+    bars: await lastSuccess(db, "bars"),
+    quotes: await lastSuccess(db, "quotes"),
+    portfolio: await lastSuccess(db, "portfolio"),
+  };
+  const results: IngestResult[] = [];
+  for (const kind of dueJobs(now, last, cfg)) {
+    const tried = attempts.get(kind);
+    if (tried !== undefined && now.getTime() - tried < RETRY_AFTER_MS) continue;
+    attempts.set(kind, now.getTime());
+
+    if (kind === "bars") {
+      const haveBars = (await db.bar.count()) > 0;
+      const days = haveBars ? REFRESH_DAYS : BACKFILL_DAYS;
+      results.push(
+        await ingestDailyBars(db, { provider, now, range: { from: new Date(now.getTime() - days * DAY_MS), to: now } }),
+      );
+    } else if (kind === "quotes") {
+      results.push(await ingestQuotes(db, { provider, now }));
+    } else {
+      results.push(await ingestPortfolio(db, { provider, now }));
+    }
+  }
+  return results;
+}

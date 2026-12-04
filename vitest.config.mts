@@ -8,6 +8,8 @@ export default defineConfig({
   test: {
     include: ["tests/**/*.test.ts", "src/**/*.test.ts"],
     environment: "node",
+    // Builds a migrated template database once per run; see tests/helpers/db.ts.
+    globalSetup: ["tests/setup/global-setup.ts"],
     // Tests never touch the real database file.
     env: { DATABASE_URL: "file::memory:" },
   },

@@ -1,5 +1,9 @@
 // Dawn database schema. See ARCHITECTURE.md, "Data model".
-// Phase 0 has only Symbol; phase 1 adds the market data models.
+// Phase 1 adds market data: bars, quotes, portfolio snapshots, and ingest runs.
+//
+// Prices here are Float: they are market data feeding indicator math, which is
+// floating point anyway. Money Dawn itself decides on (order sizes, lots, gains)
+// arrives in phase 5 and is stored in integer cents.
 
 generator client {
   provider = "prisma-client"
@@ -14,4 +18,80 @@ model Symbol {
   symbol      String  @id
   name        String?
   onWatchlist Boolean @default(true)
+
+  bars   Bar[]
+  quotes Quote[]
+}
+
+// One price bar. `ts` is the start of the bar in UTC; a daily bar starts at
+// 00:00 UTC on its trading date. Re-ingesting the same bar overwrites it, so
+// reruns never duplicate and today's still-forming bar gets corrected.
+model Bar {
+  symbol    String
+  interval  String // "day" for now
+  ts        DateTime
+  open      Float
+  high      Float
+  low       Float
+  close     Float
+  volume    Float
+  fetchedAt DateTime
+
+  symbolRef Symbol @relation(fields: [symbol], references: [symbol], onDelete: Cascade)
+
+  @@id([symbol, interval, ts])
+}
+
+// A quote as the broker reported it. Kept as history so the exit monitor and
+// the checklist can both say how old the price they used was.
+model Quote {
+  symbol        String
+  ts            DateTime // the broker's timestamp, not when Dawn fetched it
+  last          Float
+  bid           Float?
+  ask           Float?
+  previousClose Float?
+  fetchedAt     DateTime
+
+  symbolRef Symbol @relation(fields: [symbol], references: [symbol], onDelete: Cascade)
+
+  @@id([symbol, ts])
+}
+
+// The trading account at a moment in time. Never stores account numbers.
+model PortfolioSnapshot {
+  id           Int      @id @default(autoincrement())
+  ts           DateTime @unique
+  accountValue Float
+  cash         Float
+  buyingPower  Float
+
+  positions Position[]
+}
+
+model Position {
+  snapshotId  Int
+  symbol      String
+  quantity    Float
+  avgCost     Float
+  marketValue Float
+
+  snapshot PortfolioSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+
+  @@id([snapshotId, symbol])
+}
+
+// One ingest job run, for the health panel and for finding gaps.
+model IngestRun {
+  id         Int       @id @default(autoincrement())
+  kind       String // "bars", "quotes", or "portfolio"
+  provider   String
+  startedAt  DateTime
+  finishedAt DateTime?
+  status     String // "running", "ok", "partial", or "failed"
+  written    Int       @default(0)
+  rejected   Int       @default(0)
+  detail     String? // first few rejection reasons or the error message, never raw broker output
+
+  @@index([kind, startedAt])
 }

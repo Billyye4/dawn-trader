@@ -8,6 +8,12 @@ export const envSchema = z.object({
     .string()
     .startsWith("file:", { message: "DATABASE_URL must be a SQLite file: URL" }),
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  // Where the worker gets market data. "fake" is for demo databases only.
+  DAWN_PROVIDER: z.enum(["robinhood", "fake"]).default("robinhood"),
+  // The Claude CLI command, if `claude` isn't on PATH.
+  DAWN_CLAUDE_BIN: z.string().min(1).optional(),
+  // Model alias for bridge runs. The model only relays tool calls, so the cheapest works.
+  DAWN_BRIDGE_MODEL: z.string().min(1).optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;

@@ -1,0 +1,82 @@
+import { z } from "zod";
+
+// The shapes every MarketDataProvider must return. A provider maps its own raw
+// responses into these; ingest validates them again before anything is written,
+// so a provider bug can't put a broken bar in the database.
+
+export const symbolSchema = z
+  .string()
+  .regex(/^[A-Z][A-Z0-9.]{0,9}$/, "not a ticker symbol");
+
+const price = z.number().finite().positive();
+
+export const barSchema = z
+  .object({
+    symbol: symbolSchema,
+    interval: z.literal("day"),
+    ts: z.date(),
+    open: price,
+    high: price,
+    low: price,
+    close: price,
+    volume: z.number().finite().nonnegative(),
+  })
+  .refine((b) => b.high >= Math.max(b.open, b.close, b.low), {
+    message: "high is below open, close, or low",
+  })
+  .refine((b) => b.low <= Math.min(b.open, b.close), {
+    message: "low is above open or close",
+  })
+  .refine((b) => b.ts.getUTCHours() === 0 && b.ts.getUTCMinutes() === 0, {
+    message: "daily bar must start at 00:00 UTC",
+  });
+
+export const quoteSchema = z
+  .object({
+    symbol: symbolSchema,
+    ts: z.date(),
+    last: price,
+    bid: price.nullable(),
+    ask: price.nullable(),
+    previousClose: price.nullable(),
+  })
+  .refine((q) => q.bid === null || q.ask === null || q.bid <= q.ask, {
+    message: "bid is above ask",
+  });
+
+export const positionSchema = z.object({
+  symbol: symbolSchema,
+  quantity: z.number().finite().positive(),
+  avgCost: z.number().finite().nonnegative(),
+  marketValue: z.number().finite().nonnegative(),
+});
+
+export const portfolioSchema = z.object({
+  ts: z.date(),
+  accountValue: z.number().finite().nonnegative(),
+  cash: z.number().finite(),
+  buyingPower: z.number().finite().nonnegative(),
+  positions: z.array(positionSchema),
+});
+
+export type BarInput = z.infer<typeof barSchema>;
+export type QuoteInput = z.infer<typeof quoteSchema>;
+export type PositionInput = z.infer<typeof positionSchema>;
+export type PortfolioInput = z.infer<typeof portfolioSchema>;
+
+export interface DateRange {
+  from: Date;
+  to: Date;
+}
+
+/**
+ * Where market data comes from. The Robinhood implementation goes through the
+ * local Claude CLI; the fake one is for tests and demo mode. A plain market data
+ * API could back up price history behind this same interface.
+ */
+export interface MarketDataProvider {
+  readonly name: string;
+  getDailyBars(symbols: string[], range: DateRange): Promise<BarInput[]>;
+  getQuotes(symbols: string[]): Promise<QuoteInput[]>;
+  getPortfolio(): Promise<PortfolioInput>;
+}

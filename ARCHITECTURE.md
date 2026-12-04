@@ -51,7 +51,7 @@ Decided 2026-12-04, matching the original build.
 | Validation | zod (agent output, API inputs) |
 | Tests | Vitest |
 | Agent engine | Claude CLI, headless |
-| MCP | `@modelcontextprotocol/sdk` for the local tool server and the brokerage client |
+| MCP | `@modelcontextprotocol/sdk` for the local tool server. Robinhood is reached through the Claude CLI (see "Broker access") |
 | Desktop shell | Electron, phase 6 |
 
 Still to confirm:
@@ -59,7 +59,6 @@ Still to confirm:
 | Area | Working assumption | Changes if |
 |---|---|---|
 | Price history | Robinhood MCP, behind a provider interface | It lacks enough daily history for the backtest gate |
-| Robinhood MCP tool names | Not listed here | Fill in "MCP tool inventory" from the server's real tool list |
 
 ## System overview
 
@@ -72,18 +71,37 @@ flowchart LR
     WORKER --> SCREEN[Quant screen<br/>+ backtest gate]
     WORKER --> RUNNER[Agent runner]
     WORKER --> EXITS[Exit monitor]
-    INGEST -->|read tools| RH[Robinhood MCP]
+    INGEST --> BRIDGE[CLI bridge<br/>gate + recorder hooks]
+    BRIDGE -->|exact read calls| CLI
     RUNNER -->|spawns| CLI[Claude CLI<br/>headless]
-    CLI -->|read tools only| RH
+    CLI -->|Robinhood sign-in| RH[Robinhood MCP]
     CLI -->|read-only queries| LOCAL[Dawn MCP<br/>tool server]
     LOCAL --> DB
     API --> CHECK[Checklist]
     EXITS --> CHECK
     CHECK -->|approved order only| EXEC[Order executor]
-    EXEC -->|order tool, exact params| RH
+    EXEC -->|one exact order call| BRIDGE
 ```
 
 The model sits on one side of the diagram and order placement on the other, with only the checklist between them. The agent process never holds an order tool.
+
+## Broker access
+
+Decided 2026-12-04: everything that touches Robinhood goes through the local Claude CLI, which holds the Robinhood sign-in. Dawn never sees a Robinhood token. Set it up once with `claude mcp add robinhood-trading --transport http https://agent.robinhood.com/mcp/trading`, then sign in through `/mcp` in `claude`.
+
+Ingest and the executor don't let a model decide anything. They use the **CLI bridge** (`src/lib/broker/cli-bridge.ts`), in which the model is only a relay:
+
+1. Dawn writes a plan: the exact tool calls it wants, names and arguments.
+2. It starts `claude -p` (Haiku, `--permission-mode dontAsk`, the planned tools in `--allowedTools`) with a settings file holding two hooks:
+   - `agent/hooks/gate.mjs`, a `PreToolUse` hook on every tool, allows a call only if it matches an unused planned call exactly, and denies everything else, including every non-Robinhood tool. It fails closed: any error blocks the call. Parallel calls claim plan slots with exclusive file creation, so no planned call can run twice.
+   - `agent/hooks/record.mjs`, a `PostToolUse` hook on Robinhood tools, saves each raw `tool_response` to its own file.
+3. Dawn reads those files, validates them with zod, and ignores the model's reply. A result is accepted only if the gate claimed its call. A result the gate never saw means the hooks didn't load, and the whole run is discarded.
+
+The bridge only accepts tools from the lists in `src/lib/broker/tools.ts`: read tools for ingest and the agent, and order tools for the phase 5 executor (refused until then). Each bridge run costs a little Claude usage, which counts against the monthly budget.
+
+The agent runner is different: there the model does choose its calls, but only among read-only tools (see component 4).
+
+The probe (`npm run probe:robinhood`) checks the setup, lists the server's tools against Dawn's lists, and makes a few read-only calls to learn each tool's arguments and response shape. It prints structure and date ranges only, and saves raw responses to the git-ignored `data/probe/`.
 
 ## Pipeline
 
@@ -103,9 +121,12 @@ Each run moves symbols through stages that only narrow the set. Every symbol tha
 
 Pulls quotes, daily bars, positions, and account balances on a schedule and writes them to SQLite. No LLM involved.
 
-- Talks to the Robinhood MCP as an MCP client, calling read tools only.
-- Sits behind a `MarketDataProvider` interface so a plain market data API can back it up for price history.
-- Idempotent upserts keyed on `(symbol, ts, interval)` so reruns never duplicate bars.
+- Reaches the Robinhood MCP through the CLI bridge, with exact read calls only.
+- Sits behind a `MarketDataProvider` interface (`src/lib/ingest/types.ts`) so a plain market data API can back it up for price history. A seeded fake provider serves tests and demo mode.
+- Validates every row before writing (prices positive, high and low consistent, no future timestamps, only requested symbols). A bad row is skipped and counted, never repaired.
+- Idempotent upserts keyed on `(symbol, interval, ts)` so reruns never duplicate bars, and a revised bar overwrites the old one.
+- Every job run is recorded in `IngestRun` with its status and counts, for the health panel.
+- The worker schedule (`src/lib/worker/schedule.ts`): quotes every 5 minutes and the portfolio every 15, from Sunday 8 PM ET to Friday 8 PM ET; daily bars once after 4:30 PM ET each weekday. The first bar fetch backfills three years; later ones re-read two weeks. A failed job retries after 5 minutes. These hours are placeholders until session times come from the broker.
 
 ### 2. Quant screen
 
@@ -139,13 +160,15 @@ Spawns the Claude CLI in headless mode on a schedule (for example, once before m
 ```
 claude -p "<run prompt>" \
   --output-format json \
-  --mcp-config agent/mcp.suggest.json \
+  --mcp-config agent/mcp.dawn.json \
+  --settings <run settings with the bridge gate> \
   --allowedTools "<read-only Robinhood tools>,mcp__dawn__*" \
+  --permission-mode dontAsk \
   --max-turns 25
 ```
 
 - **Only sees survivors.** The prompt and the Dawn tool server expose the symbols that passed the screen and the backtest gate, with their scores, stops, and targets.
-- **Read-only by construction.** The allowlist names only read tools, and order tools are also listed under `permissions.deny` in `agent/.claude/settings.json`, so a prompt mistake cannot grant them.
+- **Read-only by construction.** The Robinhood server comes from the CLI's own setup and the Dawn tool server from `agent/mcp.dawn.json`. The allowlist names only read tools, and the bridge gate runs in explore mode: any arguments, but only tools on the read list, so an order tool is denied even if a prompt mistake lists it.
 - **Narrow output.** The final JSON block must match the zod schema in `src/lib/agent/schema.ts`: symbol (must be a survivor), thesis, risks, and a confidence value. Confidence is logged for later analysis and never used to gate anything. Quantity, limit price, stop, and target come from code, not from this output.
 - **Invalid output** is logged as a failed run and nothing from it is applied.
 - **Baseline picks.** For each agent pick, the runner also records two comparison picks from the same survivors: the top-scoring symbol, and one chosen at random (seeded and logged, so it can be reproduced). They go through suggestion scoring only, never to the checklist or inbox. If the agent doesn't beat them, that's a real finding: the AI budget is better spent elsewhere.
@@ -207,8 +230,8 @@ Robinhood offers trading outside regular hours, including an overnight market, s
 
 Takes a checklist-approved order and submits exactly that.
 
-- **Preferred:** a deterministic MCP client call to the Robinhood order tool with the approved parameters. No LLM in the execution path.
-- **Fallback, if the MCP's auth only works through the Claude CLI:** a separate CLI invocation with `agent/mcp.execute.json`, an allowlist of the single order tool, and a `PreToolUse` hook that compares the tool input with the approved row in SQLite and rejects any mismatch.
+- Goes through the CLI bridge with a plan of exactly one order call, built from the approved row. The gate rejects any other tool and any changed argument, so the relaying model can't alter the order.
+- Before sending, it calls `review_equity_order` with the same parameters and checks the broker's preview against the approved row.
 - Limit orders only. Entries use the checked limit price; exits use a marketable limit just through the bid so a falling stock still fills.
 - Every submission carries an idempotency key derived from the suggestion id; the executor refuses a second submit.
 - After submission it polls order status until filled, cancelled, or rejected, writing each transition.
@@ -217,7 +240,7 @@ Takes a checklist-approved order and submits exactly that.
 
 Runs in the worker whenever any session that can trade a held position is open, every minute or so. For each open position it fetches a fresh quote, checks it against the stored stop and target, and sends an exit through the exit checklist and executor. Exits do not wait for your approval.
 
-Because it runs locally, it only protects positions while the machine is on. If the Robinhood MCP supports broker-side stop orders, place one with each entry as well, so protection does not depend on this process (see open questions).
+Because it runs locally, it only protects positions while the machine is on. The Robinhood MCP supports stop market and stop limit orders, so each entry also gets a broker-side stop, and protection doesn't depend on this process. Whether stops are accepted outside regular hours is still open.
 
 ### 9. Dashboard
 
@@ -271,10 +294,11 @@ Prisma models, in `prisma/schema.prisma`.
 | Model | Key fields |
 |---|---|
 | `Symbol` | `symbol`, `name`, `onWatchlist` |
-| `Bar` | `symbol`, `ts`, `interval`, `open`, `high`, `low`, `close`, `volume` |
-| `Quote` | `symbol`, `ts`, `last`, `bid`, `ask` |
+| `Bar` | `symbol`, `interval`, `ts`, `open`, `high`, `low`, `close`, `volume`, `fetchedAt` |
+| `Quote` | `symbol`, `ts`, `last`, `bid`, `ask`, `previousClose`, `fetchedAt` |
 | `PortfolioSnapshot` | `ts`, `accountValue`, `cash`, `buyingPower` |
-| `Position` | `snapshotTs`, `symbol`, `quantity`, `avgCost`, `marketValue` |
+| `Position` | `snapshotId`, `symbol`, `quantity`, `avgCost`, `marketValue` |
+| `IngestRun` | `kind` (bars, quotes, or portfolio), `provider`, `startedAt`, `finishedAt`, `status`, `written`, `rejected`, `detail` |
 | `ScreenRun` | `id`, `ts`, `ruleSetVersion` |
 | `ScreenResult` | `screenRunId`, `symbol`, `score`, `indicators` (JSON), `passed`, `failedRule`, `stop`, `target` |
 | `BacktestResult` | `symbol`, `ruleSetVersion`, `period` (in-sample or holdout), `samples`, `hits`, `hitRate`, `hitRateLow` (Wilson lower bound), `avgNetReturnPct`, `costBps`, `computedAt` |
@@ -335,7 +359,7 @@ The research that matters is whether the system works, so it is run like experim
 
 | When | Research |
 |---|---|
-| Before phase 1 | Robinhood MCP probe: a script that lists the server's tools and calls only read tools. It places no orders. It answers open questions 1 to 4 and 7, and fills in the MCP tool inventory. |
+| Phase 1 | Robinhood MCP probe (`npm run probe:robinhood`): lists the server's tools and makes read-only calls; orders are blocked. Robinhood's documentation already filled in the tool inventory and answered questions 2 and 3; the probe answers question 1 and the response shapes the provider mapping needs. |
 | Before phase 3 | Validation method: cost estimate, holdout cutoff, Wilson gate minimum |
 | During phase 3 | Rule-set experiments, each with its criterion written first |
 | During phase 4 | Agent against the baseline picks |
@@ -369,7 +393,7 @@ Dawn is local-only and unsigned. "Local" does not mean "safe": any program on th
 ### Secrets and data at rest
 
 - No secret is stored in plaintext by Dawn. The PIN hash and any token the app itself holds go in the OS credential store (Electron `safeStorage`, which uses Windows DPAPI). `.env` holds configuration only, never credentials.
-- Robinhood credentials stay with the MCP server's own auth flow; Claude credentials stay with the Claude CLI. Dawn never sees either.
+- Robinhood and Claude credentials both stay with the Claude CLI. Dawn never sees either.
 - The database and its backups contain your full trading history. They live on a disk with full-disk encryption (BitLocker) turned on. Any copy that leaves the machine is encrypted first.
 - Logs never contain tokens, PINs, or account numbers; the logger redacts known secret fields.
 
@@ -396,7 +420,7 @@ Signing would prove a binary came from you and wasn't altered. Without it:
 - `npm ci` from the lockfile only. Install scripts run only for packages listed in `package.json` `allowScripts`.
 - Dependabot for npm and GitHub Actions; `npm audit --audit-level=high` in CI.
 - GitHub Actions pinned to commit SHAs, not tags.
-- The Robinhood MCP server is pinned to an exact version and only updated deliberately, with its tool list re-checked against the allowlists.
+- The Robinhood MCP is a remote server, so it can't be pinned. The probe lists its tools and flags any that Dawn expects but no longer finds; re-run it after Robinhood announces changes.
 - Fewer dependencies is a security feature: indicators and the checklist are hand-written. UI components come from shadcn/ui, which copies each component's source into the repo, so only the components actually used add code, and that code can be read and reviewed.
 
 ### Agent
@@ -404,6 +428,8 @@ Signing would prove a binary came from you and wasn't altered. Without it:
 - Text the agent reads is untrusted. It can sway a proposal, but it cannot place an order: the agent has no order tool, every order passes the checklist, and entries need your approval and PIN.
 - With auto-trading on, your approval no longer catches a swayed proposal. What remains is the checklist and the tighter auto-trading limits, which is why they exist and why auto-trading switches itself off after losses.
 - The agent gets no general web or shell tools. Its tools are the read-only Robinhood tools and the read-only Dawn tool server.
+- Robinhood's MCP can read every account you hold, not only the agentic trading account, including account numbers. Dawn never stores or logs account numbers, the probe redacts them, and banking tools are on no list.
+- Bridge runs give the relaying model nothing to decide: the gate allows only the exact planned calls, and Dawn reads raw results from the recorder hook, not the model's text.
 
 ### Account
 
@@ -432,7 +458,9 @@ dawn-trader/
     components/         # React components
     lib/
       db.ts             # Prisma client
-      ingest/           # MarketDataProvider + Robinhood MCP client
+      broker/           # CLI bridge, tool lists, response shapes
+      ingest/           # MarketDataProvider, fake provider, ingest jobs
+      worker/           # schedule and one worker tick
       indicators/       # SMA, RSI, ATR: pure functions
       screen/           # rule set, score, stops and targets
       backtest/         # no-look-ahead backtest
@@ -451,10 +479,7 @@ dawn-trader/
   mcp-server/           # local read-only MCP tool server
   agent/
     prompts/            # run prompt, versioned
-    mcp.suggest.json    # read-only tool set
-    mcp.execute.json    # order tool only (fallback path)
-    .claude/settings.json
-    hooks/              # PreToolUse order validator
+    hooks/              # bridge gate (PreToolUse) and recorder (PostToolUse)
   electron/             # phase 6
   tests/
   .github/workflows/ci.yml
@@ -468,7 +493,9 @@ dawn-trader/
 - **Backtest:** the look-ahead test (truncating future bars leaves past signals unchanged), a small synthetic series with a known hit rate, the same-day stop-and-target case, and Wilson lower bounds against published values.
 - **Tax:** FIFO lot matching, short and long term at the one-year boundary, and wash sales (inside and just outside the 30-day window, partial quantities), all against hand-worked examples.
 - **Replay:** replaying a stored day twice gives identical results, and replay has no path to the executor.
-- **Ingest:** recorded MCP responses as fixtures; idempotent upserts and gaps.
+- **Ingest:** a migrated test database per file; idempotent upserts, revised bars, invalid rows skipped with reasons, failed runs recorded; recorded MCP responses as fixtures once the probe has run.
+- **CLI bridge:** the gate's decisions (exact match, once only, key order, string-for-number, unlisted tools), and end-to-end runs through a fake `claude` that executes the real hook scripts: an injected order call is blocked, a missing result fails the run, and a result that skipped the gate discards it.
+- **Worker schedule:** daylight saving, the refresh window edges, bar cutoffs over weekends, and retry backoff.
 - **Agent runner:** fixture CLI outputs covering valid, malformed, empty, and "symbol not a survivor".
 - **Executor:** fake MCP server; a second submit for the same suggestion is refused and a parameter mismatch is rejected.
 - **CI:** `tsc`, ESLint, Vitest, and gitleaks on every push.
@@ -489,19 +516,29 @@ Phase 5 does not start until the checklist tests pass and a few weeks of phase 4
 
 ## MCP tool inventory
 
-Fill this in from the Robinhood MCP server's actual tool list before phase 1. It decides the allowlists.
+From Robinhood's agentic trading documentation, 2026-12-04; the probe checks it against the live server. Tool names in the CLI are `mcp__robinhood-trading__<tool>`. The lists Dawn enforces are in `src/lib/broker/tools.ts`.
 
 | Tool | Read or write | Used by |
 |---|---|---|
-| _to fill_ | read | ingest, agent |
-| _to fill_ | write (orders) | executor only |
+| `get_accounts`, `get_portfolio`, `get_equity_positions` | read | ingest |
+| `get_equity_quotes` (up to 20 symbols), `get_equity_historicals` | read | ingest, agent |
+| `get_equity_tradability`, `get_equity_orders` | read | checklist, executor status polling |
+| `get_index_quotes`, `get_index_historicals` | read | stats (SPY benchmark) |
+| `review_equity_order` | read (simulates an order) | executor, before each order |
+| `place_equity_order`, `cancel_equity_order` | write (orders) | executor only, phase 5 |
+| Fundamentals, financials, earnings, analyst ratings, SEC filings | read | candidates for the agent; not on any list yet |
+| `get_equity_tax_lots`, `get_realized_pnl`, `get_pnl_trade_history` | read | candidates for the tax check; not on any list yet |
+| Options, crypto, advanced orders, watchlist and alert changes, scanner, trade approvals | read and write | not used |
+| Banking (`get_bank_accounts`, card and banking transactions) | read | never used |
+
+Order types: market (share or dollar amounts), limit, stop limit, and stop market, for long equities. Robinhood's own "Trade approvals" setting for the MCP account is off by default; Dawn's approvals don't depend on it.
 
 ## Open questions
 
-1. Does the Robinhood MCP expose enough daily history for 20+ backtest samples per symbol? If not, pick a market data API for history.
-2. Can a non-Claude MCP client authenticate to the Robinhood MCP? This picks the preferred or fallback executor path.
-3. Does the Robinhood MCP support broker-side stop orders? If so, place one with each entry.
-4. Does the Robinhood MCP report all account activity (manual trades, dividends, deposits, fees)? If not, reconciliation needs Robinhood's CSV export.
+1. How much daily history does `get_equity_historicals` return? The probe answers this. If it's too little for 20+ backtest samples per symbol, pick a market data API for history.
+2. ~~Can a non-Claude MCP client authenticate to the Robinhood MCP?~~ Settled: everything goes through the Claude CLI (see "Broker access"). The server does offer standard MCP OAuth with dynamic client registration, if that's ever needed.
+3. ~~Does the Robinhood MCP support broker-side stop orders?~~ Yes: stop market and stop limit orders. Each entry gets one.
+4. Does the Robinhood MCP report all account activity? Orders, tax lots, and realized P/L have tools; dividends, deposits, and fees appear only in banking tools, which Dawn doesn't use. Reconciliation will likely need Robinhood's CSV export for those.
 5. Starting rule set, score threshold, Wilson gate minimum, round-trip cost estimate, holdout cutoff, and stop/target ATR multiples.
 6. How often should the agent run, and what monthly Claude budget is acceptable?
 7. Which symbols and hours does Robinhood's extended and overnight trading cover through the MCP, and are stop orders accepted outside regular hours?

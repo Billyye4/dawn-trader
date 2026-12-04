@@ -1,0 +1,243 @@
+import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { FakeProvider } from "@/lib/ingest/fake-provider";
+import { ingestDailyBars, ingestPortfolio, ingestQuotes } from "@/lib/ingest/ingest";
+import type { BarInput, MarketDataProvider, PortfolioInput, QuoteInput } from "@/lib/ingest/types";
+import { testDb } from "./helpers/db";
+
+const { db, close } = testDb();
+afterAll(close);
+
+const NOW = new Date("2026-12-04T21:00:00Z"); // a Friday, after the close
+const RANGE = { from: new Date("2026-11-01T00:00:00Z"), to: NOW };
+
+beforeEach(async () => {
+  await db.bar.deleteMany();
+  await db.quote.deleteMany();
+  await db.portfolioSnapshot.deleteMany();
+  await db.ingestRun.deleteMany();
+  await db.symbol.deleteMany();
+  await db.symbol.createMany({
+    data: [
+      { symbol: "AAA", onWatchlist: true },
+      { symbol: "BBB", onWatchlist: true },
+      { symbol: "OFF", onWatchlist: false },
+    ],
+  });
+});
+
+/** A provider that returns exactly what a test hands it. */
+function stub(parts: {
+  bars?: BarInput[];
+  quotes?: QuoteInput[];
+  portfolio?: PortfolioInput;
+  fail?: string;
+}): MarketDataProvider {
+  const maybeFail = () => {
+    if (parts.fail) throw new Error(parts.fail);
+  };
+  return {
+    name: "stub",
+    getDailyBars: async () => (maybeFail(), parts.bars ?? []),
+    getQuotes: async () => (maybeFail(), parts.quotes ?? []),
+    getPortfolio: async () => {
+      maybeFail();
+      if (!parts.portfolio) throw new Error("no portfolio");
+      return parts.portfolio;
+    },
+  };
+}
+
+const bar = (over: Partial<BarInput> = {}): BarInput => ({
+  symbol: "AAA",
+  interval: "day",
+  ts: new Date("2026-12-03T00:00:00Z"),
+  open: 10,
+  high: 11,
+  low: 9,
+  close: 10.5,
+  volume: 1000,
+  ...over,
+});
+
+describe("ingestDailyBars", () => {
+  it("writes the watchlist's bars and skips symbols off the watchlist", async () => {
+    const provider = new FakeProvider({ seed: 7 });
+    const result = await ingestDailyBars(db, { provider, range: RANGE, now: NOW });
+
+    expect(result.status).toBe("ok");
+    expect(result.written).toBeGreaterThan(0);
+    const symbols = await db.bar.groupBy({ by: ["symbol"], _count: true });
+    expect(symbols.map((s) => s.symbol).sort()).toEqual(["AAA", "BBB"]);
+  });
+
+  it("is idempotent: a rerun leaves the same rows", async () => {
+    const provider = new FakeProvider({ seed: 7 });
+    await ingestDailyBars(db, { provider, range: RANGE, now: NOW });
+    const first = await db.bar.findMany({ orderBy: [{ symbol: "asc" }, { ts: "asc" }] });
+    await ingestDailyBars(db, { provider, range: RANGE, now: NOW });
+    const second = await db.bar.findMany({ orderBy: [{ symbol: "asc" }, { ts: "asc" }] });
+
+    expect(second).toEqual(first);
+  });
+
+  it("overwrites a bar when the provider revises it", async () => {
+    await ingestDailyBars(db, { provider: stub({ bars: [bar()] }), range: RANGE, now: NOW });
+    await ingestDailyBars(db, {
+      provider: stub({ bars: [bar({ close: 10.8, high: 11.2 })] }),
+      range: RANGE,
+      now: NOW,
+    });
+    const rows = await db.bar.findMany();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].close).toBe(10.8);
+  });
+
+  it("skips invalid bars, keeps the valid ones, and says why", async () => {
+    const provider = stub({
+      bars: [
+        bar(),
+        bar({ ts: new Date("2026-12-02T00:00:00Z"), high: 8 }), // high below low
+        bar({ ts: new Date("2026-12-01T00:00:00Z"), close: -1 }),
+        bar({ ts: new Date("2026-12-07T00:00:00Z") }), // after `now`
+        bar({ symbol: "ZZZ" }), // not requested
+      ],
+    });
+    const result = await ingestDailyBars(db, { provider, range: RANGE, now: NOW });
+
+    expect(result.status).toBe("partial");
+    expect(result.written).toBe(1);
+    expect(result.rejected.map((r) => r.reason)).toEqual([
+      expect.stringContaining("high is below"),
+      expect.stringContaining("expected number to be >0"),
+      "bar starts in the future",
+      "symbol was not requested",
+    ]);
+    expect(await db.bar.count()).toBe(1);
+    const run = await db.ingestRun.findUniqueOrThrow({ where: { id: result.runId } });
+    expect(run).toMatchObject({ status: "partial", written: 1, rejected: 4 });
+  });
+
+  it("records a failed run instead of throwing", async () => {
+    const result = await ingestDailyBars(db, {
+      provider: stub({ fail: "broker unreachable" }),
+      range: RANGE,
+      now: NOW,
+    });
+    expect(result).toMatchObject({ status: "failed", error: "broker unreachable" });
+    const run = await db.ingestRun.findUniqueOrThrow({ where: { id: result.runId } });
+    expect(run.status).toBe("failed");
+    expect(run.finishedAt).not.toBeNull();
+  });
+
+  it("does nothing on an empty watchlist", async () => {
+    await db.symbol.updateMany({ data: { onWatchlist: false } });
+    const result = await ingestDailyBars(db, {
+      provider: new FakeProvider(),
+      range: RANGE,
+      now: NOW,
+    });
+    expect(result).toMatchObject({ status: "ok", written: 0 });
+  });
+});
+
+describe("ingestQuotes", () => {
+  const quote = (over: Partial<QuoteInput> = {}): QuoteInput => ({
+    symbol: "AAA",
+    ts: new Date("2026-12-04T20:59:30Z"),
+    last: 10.5,
+    bid: 10.49,
+    ask: 10.51,
+    previousClose: 10.2,
+    ...over,
+  });
+
+  it("writes quotes and reports symbols with none", async () => {
+    const result = await ingestQuotes(db, { provider: stub({ quotes: [quote()] }), now: NOW });
+    expect(result.status).toBe("partial");
+    expect(result.rejected).toEqual([{ symbol: "BBB", reason: "no quote returned" }]);
+    expect(await db.quote.count()).toBe(1);
+  });
+
+  it("rejects a crossed market", async () => {
+    const result = await ingestQuotes(db, {
+      provider: stub({ quotes: [quote({ bid: 10.6, ask: 10.5 }), quote({ symbol: "BBB" })] }),
+      now: NOW,
+    });
+    expect(result.rejected).toEqual([{ symbol: "AAA", reason: "bid is above ask" }]);
+  });
+});
+
+describe("ingestPortfolio", () => {
+  const portfolio: PortfolioInput = {
+    ts: NOW,
+    accountValue: 1000,
+    cash: 400,
+    buyingPower: 400,
+    positions: [{ symbol: "AAA", quantity: 2, avgCost: 250, marketValue: 600 }],
+  };
+
+  it("writes a snapshot with its positions, once", async () => {
+    const provider = stub({ portfolio });
+    expect((await ingestPortfolio(db, { provider, now: NOW })).written).toBe(1);
+    expect((await ingestPortfolio(db, { provider, now: NOW })).written).toBe(0);
+
+    const snaps = await db.portfolioSnapshot.findMany({ include: { positions: true } });
+    expect(snaps).toHaveLength(1);
+    expect(snaps[0].positions).toEqual([
+      expect.objectContaining({ symbol: "AAA", quantity: 2 }),
+    ]);
+  });
+
+  it("writes nothing when any part is invalid", async () => {
+    const bad = { ...portfolio, positions: [...portfolio.positions, { ...portfolio.positions[0] }] };
+    const result = await ingestPortfolio(db, { provider: stub({ portfolio: bad }), now: NOW });
+    expect(result).toMatchObject({ status: "partial", written: 0 });
+    expect(await db.portfolioSnapshot.count()).toBe(0);
+  });
+});
+
+describe("FakeProvider", () => {
+  it("is deterministic and skips weekends", async () => {
+    const a = await new FakeProvider({ seed: 3 }).getDailyBars(["AAA"], RANGE);
+    const b = await new FakeProvider({ seed: 3 }).getDailyBars(["AAA"], RANGE);
+    expect(a).toEqual(b);
+    expect(a.every((x) => ![0, 6].includes(x.ts.getUTCDay()))).toBe(true);
+  });
+
+  it("gives a bar the same price whatever range is asked for", async () => {
+    const p = new FakeProvider({ seed: 3 });
+    const wide = await p.getDailyBars(["AAA"], RANGE);
+    const narrow = await p.getDailyBars(["AAA"], { from: new Date("2026-12-01T00:00:00Z"), to: NOW });
+    expect(narrow).toEqual(wide.filter((x) => x.ts >= new Date("2026-12-01T00:00:00Z")));
+  });
+});
+
+describe("worker tick", () => {
+  it("runs every job on a fresh database, then nothing until something is due", async () => {
+    const { tick } = await import("@/lib/worker/tick");
+    const provider = new FakeProvider({ seed: 1, now: () => NOW });
+    const attempts = new Map();
+
+    const first = await tick(db, provider, NOW, attempts);
+    expect(first.map((r) => [r.kind, r.status])).toEqual([
+      ["bars", "ok"],
+      ["quotes", "ok"],
+      ["portfolio", "ok"],
+    ]);
+    // The first bar fetch backfills years of history for the backtest gate.
+    const oldest = await db.bar.findFirstOrThrow({ orderBy: { ts: "asc" } });
+    expect(oldest.ts.getTime()).toBeLessThan(new Date("2024-01-01").getTime());
+
+    const later = new Date(NOW.getTime() + 60_000);
+    expect(await tick(db, provider, later, attempts)).toEqual([]);
+  });
+
+  it("waits before retrying a failed job", async () => {
+    const { tick, RETRY_AFTER_MS } = await import("@/lib/worker/tick");
+    const failing = stub({ fail: "down" });
+    const attempts = new Map();
+    expect((await tick(db, failing, NOW, attempts)).every((r) => r.status === "failed")).toBe(true);
+    expect(await tick(db, failing, new Date(NOW.getTime() + 60_000), attempts)).toEqual([]);
+    expect(await tick(db, failing, new Date(NOW.getTime() + RETRY_AFTER_MS), attempts)).toHaveLength(3);
+  });
+});

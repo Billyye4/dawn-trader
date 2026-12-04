@@ -1,0 +1,60 @@
+// @ts-check
+// A stand-in for `claude -p` in bridge tests. It reads the settings file the
+// bridge wrote and runs the real hook commands, the way the CLI does, for each
+// tool call in a scenario. No model, no network, no cost.
+//
+// Scenario (JSON file named by FAKE_CLAUDE_SCENARIO):
+//   { calls: [{ tool_name, tool_input, tool_response }], skipGate?: boolean, exitCode?: number }
+// Each decision is appended to FAKE_CLAUDE_LOG, if set.
+
+import { spawnSync } from "node:child_process";
+import { appendFileSync, readFileSync } from "node:fs";
+
+const args = process.argv.slice(2);
+const settingsPath = args[args.indexOf("--settings") + 1];
+const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+const scenario = JSON.parse(readFileSync(String(process.env.FAKE_CLAUDE_SCENARIO), "utf8"));
+
+/** @param {string} event @param {string} toolName */
+function hooksFor(event, toolName) {
+  return (settings.hooks?.[event] ?? [])
+    .filter((/** @type {{ matcher: string }} */ m) => m.matcher === "*" || new RegExp(m.matcher).test(toolName))
+    .flatMap((/** @type {{ hooks: { command: string }[] }} */ m) => m.hooks);
+}
+
+/** @param {string} command @param {object} input */
+function runHook(command, input) {
+  return spawnSync(command, { shell: true, input: JSON.stringify(input), env: process.env, encoding: "utf8" });
+}
+
+const log = (/** @type {object} */ entry) => {
+  if (process.env.FAKE_CLAUDE_LOG) appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify(entry) + "\n");
+};
+
+let n = 0;
+for (const call of scenario.calls) {
+  const tool_use_id = `toolu_fake_${++n}`;
+  const base = { session_id: "fake", hook_event_name: "PreToolUse", tool_name: call.tool_name, tool_input: call.tool_input, tool_use_id };
+
+  let allowed = true;
+  if (!scenario.skipGate) {
+    for (const hook of hooksFor("PreToolUse", call.tool_name)) {
+      const res = runHook(hook.command, base);
+      if (res.status === 2) {
+        allowed = false;
+        break;
+      }
+      const out = res.stdout.trim() ? JSON.parse(res.stdout) : {};
+      if (out.hookSpecificOutput?.permissionDecision === "deny") allowed = false;
+    }
+  }
+  log({ tool_name: call.tool_name, allowed });
+  if (!allowed) continue;
+
+  for (const hook of hooksFor("PostToolUse", call.tool_name)) {
+    runHook(hook.command, { ...base, hook_event_name: "PostToolUse", tool_response: call.tool_response });
+  }
+}
+
+process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, total_cost_usd: 0.0012, result: "DONE" }));
+process.exit(scenario.exitCode ?? 0);

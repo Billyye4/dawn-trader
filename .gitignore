@@ -59,3 +59,6 @@ next-env.d.ts
 # Electron build output (phase 6)
 /dist/
 /release/
+
+# local data: probe output (contains account data), backups, demo database
+/data/

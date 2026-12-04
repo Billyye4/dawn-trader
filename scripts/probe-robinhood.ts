@@ -1,0 +1,85 @@
+// Probe the Robinhood MCP through the local Claude CLI.
+//
+//   npm run probe:robinhood
+//
+// 1. Checks the CLI is installed and the robinhood-trading server is signed in.
+// 2. Lists the server's tools and compares them with Dawn's allowlists.
+// 3. Lets the model make a few read-only calls (history and a quote for SPY,
+//    the portfolio, positions) so Dawn can learn each tool's arguments and
+//    response shape. The gate blocks everything else, including orders.
+//
+// It prints shapes and date ranges only, never balances or account numbers.
+// Raw responses go to data/probe/ (git-ignored) for writing the provider mapping;
+// they contain account data, so don't commit or share them.
+//
+// Cost: two short Claude runs on Haiku, usually a few cents.
+
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { bridgeExplore, BridgeError, serverStatus } from "../src/lib/broker/cli-bridge";
+import { dateSpans, redactInput, shapeOf } from "../src/lib/broker/shape";
+import { ORDER_TOOLS, READ_TOOLS } from "../src/lib/broker/tools";
+
+const PROBE_TOOLS = [
+  "get_equity_historicals",
+  "get_equity_quotes",
+  "get_accounts",
+  "get_portfolio",
+  "get_equity_positions",
+];
+
+const PROMPT = `You are helping a program learn the Robinhood MCP tools. Using only the tools available:
+1. Get daily price history for SPY covering as many years as the tool allows.
+2. Get the current quote for SPY.
+3. Find the agentic trading account, then get its portfolio and its equity positions.
+Do not place, review, or cancel any order. When done, reply with the single word DONE.`;
+
+async function main() {
+  console.log("Checking the Claude CLI and the robinhood-trading server…");
+  const status = await serverStatus();
+  console.log(`  Claude CLI: ${status.claudeVersion}`);
+  console.log(`  Server status: ${status.status}`);
+  if (status.status !== "connected") {
+    console.log(
+      "\nThe server isn't connected. In a terminal, run:\n" +
+        "  claude mcp add robinhood-trading --transport http https://agent.robinhood.com/mcp/trading\n" +
+        "then start `claude`, type /mcp, and sign in to Robinhood there.",
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  console.log(`\n${status.tools.length} tools on the server.`);
+  const known = new Set<string>([...READ_TOOLS, ...ORDER_TOOLS]);
+  const missing = [...known].filter((t) => !status.tools.includes(t));
+  if (missing.length > 0) console.log(`  Missing tools Dawn expects: ${missing.join(", ")}`);
+  console.log(`  ${status.tools.join(", ")}`);
+
+  console.log("\nRunning read-only calls (orders are blocked)…");
+  const run = await bridgeExplore(PROMPT, PROBE_TOOLS, { maxCalls: 8 });
+  console.log(`  ${run.results.length} calls, cost ${run.costUsd === null ? "unknown" : `$${run.costUsd.toFixed(4)}`}`);
+
+  for (const r of run.results) {
+    console.log(`\n── ${r.tool}`);
+    console.log(`   arguments: ${JSON.stringify(redactInput(r.input))}`);
+    for (const span of dateSpans(r.response)) {
+      console.log(`   dates: ${span.count} rows at ${span.path}, ${span.first} → ${span.last}`);
+    }
+    console.log(`   shape: ${JSON.stringify(shapeOf(r.response), null, 2).replaceAll("\n", "\n   ")}`);
+  }
+
+  const dir = path.resolve("data/probe");
+  mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `probe-${new Date().toISOString().replaceAll(":", "-")}.json`);
+  writeFileSync(file, JSON.stringify({ status, results: run.results }, null, 2));
+  console.log(`\nRaw responses saved to ${path.relative(process.cwd(), file)} (git-ignored, contains account data).`);
+}
+
+main().catch((err) => {
+  if (err instanceof BridgeError) {
+    console.error(`\n${err.message}${err.detail ? `\n${err.detail}` : ""}`);
+  } else {
+    console.error(err);
+  }
+  process.exitCode = 1;
+});

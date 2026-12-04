@@ -1,0 +1,111 @@
+// Dawn's background worker: refreshes market data on a schedule.
+//
+//   npm run worker
+//
+// One instance at a time (a lock file in data/). Ctrl+C stops it cleanly.
+// It logs one line per job: what ran and how it went, never prices or balances.
+
+import "dotenv/config";
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { db } from "@/lib/db";
+import { env } from "@/lib/env";
+import { FakeProvider } from "@/lib/ingest/fake-provider";
+import type { MarketDataProvider } from "@/lib/ingest/types";
+import type { JobKind } from "@/lib/worker/schedule";
+import { tick } from "@/lib/worker/tick";
+
+const TICK_MS = 30_000;
+const LOCK = path.resolve("data/worker.lock");
+
+function makeProvider(): MarketDataProvider {
+  if (env.DAWN_PROVIDER === "fake") {
+    // Generated prices must never mix with real ones.
+    if (!/demo/i.test(env.DATABASE_URL)) {
+      throw new Error('DAWN_PROVIDER="fake" is only allowed with a demo database (DATABASE_URL containing "demo").');
+    }
+    return new FakeProvider();
+  }
+  throw new Error(
+    "The Robinhood provider isn't wired up yet: its response mapping is written from the probe's output.\n" +
+      "Run `npm run probe:robinhood` first. To try the worker now, use a demo database with DAWN_PROVIDER=fake.",
+  );
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Takes the single-instance lock, clearing it if the process that held it is gone. */
+function lock(): void {
+  mkdirSync(path.dirname(LOCK), { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = openSync(LOCK, "wx");
+      writeFileSync(fd, String(process.pid));
+      closeSync(fd);
+      return;
+    } catch {
+      const pid = Number(readFileSync(LOCK, "utf8"));
+      if (Number.isInteger(pid) && pid > 0 && isAlive(pid)) {
+        throw new Error(`Another worker is running (pid ${pid}).`);
+      }
+      rmSync(LOCK, { force: true });
+    }
+  }
+  throw new Error("Couldn't take the worker lock.");
+}
+
+function log(message: string) {
+  console.log(`${new Date().toISOString()}  ${message}`);
+}
+
+async function main() {
+  const provider = makeProvider();
+  lock();
+  let stopping = false;
+  let wake: (() => void) | null = null;
+  const stop = () => {
+    stopping = true;
+    wake?.();
+  };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+
+  log(`worker started, provider ${provider.name}`);
+  const attempts = new Map<JobKind, number>();
+  try {
+    while (!stopping) {
+      try {
+        for (const r of await tick(db, provider, new Date(), attempts)) {
+          const extra = r.error ? `, ${r.error}` : r.rejected.length ? `, ${r.rejected.length} rejected` : "";
+          log(`${r.kind}: ${r.status}, ${r.written} written${extra}`);
+        }
+      } catch (err) {
+        // A database error shouldn't kill the worker; the next tick tries again.
+        log(`tick failed: ${err instanceof Error ? err.message : err}`);
+      }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, TICK_MS);
+        wake = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+    }
+  } finally {
+    rmSync(LOCK, { force: true });
+    await db.$disconnect();
+    log("worker stopped");
+  }
+}
+
+main().catch((err) => {
+  console.error(err instanceof Error ? err.message : err);
+  process.exitCode = 1;
+});
