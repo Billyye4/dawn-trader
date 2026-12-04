@@ -17,7 +17,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { bridgeExplore, BridgeError, serverStatus } from "../src/lib/broker/cli-bridge";
-import { dateSpans, redactInput, shapeOf } from "../src/lib/broker/shape";
+import { dateSpans, parsedOrRaw, redactInput, shapeOf } from "../src/lib/broker/shape";
 import { ORDER_TOOLS, READ_TOOLS } from "../src/lib/broker/tools";
 
 const PROBE_TOOLS = [
@@ -62,10 +62,12 @@ async function main() {
   for (const r of run.results) {
     console.log(`\n── ${r.tool}`);
     console.log(`   arguments: ${JSON.stringify(redactInput(r.input))}`);
-    for (const span of dateSpans(r.response)) {
+    const value = parsedOrRaw(r.response);
+    if (typeof value === "string") console.log(`   text: ${value.slice(0, 160).replace(/\d/g, "#")}`);
+    for (const span of dateSpans(value)) {
       console.log(`   dates: ${span.count} rows at ${span.path}, ${span.first} → ${span.last}`);
     }
-    console.log(`   shape: ${JSON.stringify(shapeOf(r.response), null, 2).replaceAll("\n", "\n   ")}`);
+    console.log(`   shape: ${JSON.stringify(shapeOf(value), null, 2).replaceAll("\n", "\n   ")}`);
   }
 
   const dir = path.resolve("data/probe");

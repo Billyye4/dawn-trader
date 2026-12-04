@@ -5,15 +5,24 @@
 //
 // Scenario (JSON file named by FAKE_CLAUDE_SCENARIO):
 //   { calls: [{ tool_name, tool_input, tool_response }], skipGate?: boolean, exitCode?: number }
+//   or { runs: [scenario, …] } for one scenario per invocation.
 // Each decision is appended to FAKE_CLAUDE_LOG, if set.
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const args = process.argv.slice(2);
 const settingsPath = args[args.indexOf("--settings") + 1];
 const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
-const scenario = JSON.parse(readFileSync(String(process.env.FAKE_CLAUDE_SCENARIO), "utf8"));
+const scenarioFile = String(process.env.FAKE_CLAUDE_SCENARIO);
+let scenario = JSON.parse(readFileSync(scenarioFile, "utf8"));
+// { runs: [scenario, scenario, …] } gives each invocation its own scenario.
+if (Array.isArray(scenario.runs)) {
+  const counter = scenarioFile + ".count";
+  const n = existsSync(counter) ? Number(readFileSync(counter, "utf8")) : 0;
+  writeFileSync(counter, String(n + 1));
+  scenario = scenario.runs[Math.min(n, scenario.runs.length - 1)];
+}
 
 /** @param {string} event @param {string} toolName */
 function hooksFor(event, toolName) {

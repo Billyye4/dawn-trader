@@ -1,8 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { decide, jsonEqual, safeId } from "../agent/hooks/core.mjs";
+import { decide, jsonEqual, safeId, spillPath } from "../agent/hooks/core.mjs";
 import { bridgeExplore, bridgeRead, BridgeError } from "@/lib/broker/cli-bridge";
 
 const Q = "mcp__robinhood-trading__get_equity_quotes";
@@ -153,5 +153,73 @@ describe("bridge, with a fake CLI running the real hooks", () => {
     });
     const run = await bridgeExplore("probe", ["get_equity_historicals"], { command: fake });
     expect(run.results).toEqual([{ tool: "get_equity_historicals", input: { symbol: "SPY", span: "5year" }, response: { ok: 1 } }]);
+  });
+});
+
+describe("large results saved to a file", () => {
+  const root = path.resolve("/home/me/.claude");
+  const note = (file: string) =>
+    `Error: result (220,463 characters) exceeds maximum allowed tokens. Output has been saved to ${file}.\nFormat: JSON`;
+  const good = path.join(root, "projects", "p", "s", "tool-results", "mcp-robinhood-trading-get_equity_historicals-17964-h8en2r.txt");
+
+  it("accepts only the CLI's own file for this tool", () => {
+    expect(spillPath(note(good), H, root, path, false)).toBe(good);
+    expect(spillPath("normal JSON text", H, root, path, false)).toBeNull();
+    expect(spillPath({ not: "text" }, H, root, path, false)).toBeNull();
+    // Outside the config folder, through "..", wrong folder, or another tool's name.
+    expect(spillPath(note(path.resolve("/etc/tool-results/mcp-robinhood-trading-get_equity_historicals-1.txt")), H, root, path, false)).toBeNull();
+    expect(spillPath(note(path.join(root, "..", "x", "tool-results", "mcp-robinhood-trading-get_equity_historicals-1.txt")), H, root, path, false)).toBeNull();
+    expect(spillPath(note(path.join(root, "projects", "mcp-robinhood-trading-get_equity_historicals-1.txt")), H, root, path, false)).toBeNull();
+    expect(spillPath(note(good), Q, root, path, false)).toBeNull();
+  });
+
+  describe("end to end", () => {
+    let dir: string;
+    const fake = [process.execPath, path.resolve("tests/fixtures/fake-claude.mjs")];
+    beforeEach(() => {
+      dir = mkdtempSync(path.join(tmpdir(), "dawn-spill-test-"));
+      process.env.CLAUDE_CONFIG_DIR = path.join(dir, "claude");
+    });
+    afterEach(() => {
+      delete process.env.CLAUDE_CONFIG_DIR;
+      delete process.env.FAKE_CLAUDE_SCENARIO;
+      rmSync(dir, { recursive: true, force: true });
+    });
+    function scenario(s: object) {
+      const file = path.join(dir, "scenario.json");
+      writeFileSync(file, JSON.stringify(s));
+      process.env.FAKE_CLAUDE_SCENARIO = file;
+    }
+    function saved(where: string) {
+      const folder = path.join(dir, where, "tool-results");
+      mkdirSync(folder, { recursive: true });
+      const file = path.join(folder, "mcp-robinhood-trading-get_equity_historicals-1-abc.txt");
+      writeFileSync(file, '{"data":{"results":[]}}');
+      return file;
+    }
+    const call = { tool: "get_equity_historicals", input: { symbol: "SPY" } };
+
+    it("returns the saved file's contents instead of the note", async () => {
+      const file = saved("claude/projects/s");
+      scenario({ calls: [{ tool_name: H, tool_input: { symbol: "SPY" }, tool_response: note(file) }] });
+      const run = await bridgeRead([call], { command: fake });
+      expect(run.results[0].response).toBe('{"data":{"results":[]}}');
+    });
+
+    it("leaves a note naming a file elsewhere unread", async () => {
+      const file = saved("elsewhere");
+      scenario({ calls: [{ tool_name: H, tool_input: { symbol: "SPY" }, tool_response: note(file) }] });
+      const run = await bridgeRead([call], { command: fake });
+      expect(run.results[0].response).toBe(note(file));
+    });
+
+    it("retries calls the model skipped, once", async () => {
+      scenario({
+        runs: [{ calls: [] }, { calls: [{ tool_name: H, tool_input: { symbol: "SPY" }, tool_response: "ok" }] }],
+      });
+      const run = await bridgeRead([call], { command: fake });
+      expect(run.results[0].response).toBe("ok");
+      expect(run.costUsd).toBeCloseTo(0.0024);
+    });
   });
 });

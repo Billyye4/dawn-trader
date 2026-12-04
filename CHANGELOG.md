@@ -17,18 +17,23 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 - CLI bridge to the Robinhood MCP through the local Claude CLI: hooks allow only the exact planned tool calls and record the raw results, so the model only relays.
 - Robinhood probe (`npm run probe:robinhood`): checks the CLI setup, lists the server's tools, and learns response shapes from read-only calls.
 - Background worker (`npm run worker`) that refreshes quotes, the portfolio, and daily bars on a schedule, one instance at a time.
+- Robinhood market data provider: parses accounts, portfolio, positions, quotes, and daily history from the probe's recorded shapes, and finds the agentic account by Robinhood's own flag. The worker now uses it by default.
+- Each ingest run records its Claude cost.
 
 ### Changed
 
 - Project renamed from StockDash to Dawn; the repository is now `dawn-trader` and the local database file is `dawn.db`.
 - Architecture plan: the backtest gate now uses the low end of the hit rate's confidence range, after costs, with a holdout period; agent picks are scored against top-score and random baselines. Added a stats and tax page, nightly backups, notifications, replay, demo mode, a monthly Claude budget, property-based checklist tests, and a research process.
 - Architecture plan: optional auto-trading, off by default, lets checklist-approved entries go out without your approval, with its own tighter limits, a track-record requirement, and an automatic switch-off after losses.
+- Quotes and the portfolio refresh less often outside regular hours (every 30 and 60 minutes), since each refresh costs Claude usage.
+- Bridge runs keep results out of the model's context by having the CLI save them to files, which the recorder reads; a call the model skips is retried once.
 - Architecture plan: all Robinhood access goes through the local Claude CLI; the MCP tool inventory is filled in from Robinhood's documentation, and open questions 2 and 3 are settled.
 - Architecture plan: trading hours come from the broker. Entries only in sessions you enable (regular hours by default), exits in every session, and loss and order limits counted over a rolling 24 hours.
 
 ### Security
 
 - Bridge runs fail closed: a tool call the gate didn't approve discards the whole run, order tools are refused until the phase 5 executor exists, and banking tools are on no list.
+- Bridge runs turn off every built-in CLI tool and don't save transcripts. The recorder reads a saved result only if it is the CLI's own file for that tool inside the Claude config folder.
 - The probe prints only response shapes and date ranges, redacts account fields, and saves raw responses to the git-ignored `data/` folder.
 - Security plan for a local-only, unsigned app in `ARCHITECTURE.md`: localhost request checks, PIN-protected approvals and limit raises, a tamper-evident audit trail, secrets in the OS credential store, Electron hardening, and signed release tags in place of code signing.
 

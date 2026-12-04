@@ -11,6 +11,7 @@ import path from "node:path";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { FakeProvider } from "@/lib/ingest/fake-provider";
+import { RobinhoodProvider } from "@/lib/ingest/robinhood-provider";
 import type { MarketDataProvider } from "@/lib/ingest/types";
 import type { JobKind } from "@/lib/worker/schedule";
 import { tick } from "@/lib/worker/tick";
@@ -26,10 +27,10 @@ function makeProvider(): MarketDataProvider {
     }
     return new FakeProvider();
   }
-  throw new Error(
-    "The Robinhood provider isn't wired up yet: its response mapping is written from the probe's output.\n" +
-      "Run `npm run probe:robinhood` first. To try the worker now, use a demo database with DAWN_PROVIDER=fake.",
-  );
+  return new RobinhoodProvider({
+    command: env.DAWN_CLAUDE_BIN ? [env.DAWN_CLAUDE_BIN] : undefined,
+    model: env.DAWN_BRIDGE_MODEL,
+  });
 }
 
 function isAlive(pid: number): boolean {
@@ -84,7 +85,8 @@ async function main() {
       try {
         for (const r of await tick(db, provider, new Date(), attempts)) {
           const extra = r.error ? `, ${r.error}` : r.rejected.length ? `, ${r.rejected.length} rejected` : "";
-          log(`${r.kind}: ${r.status}, ${r.written} written${extra}`);
+          const cost = typeof r.costUsd === "number" ? ` ($${r.costUsd.toFixed(4)})` : "";
+          log(`${r.kind}: ${r.status}, ${r.written} written${extra}${cost}`);
         }
       } catch (err) {
         // A database error shouldn't kill the worker; the next tick tries again.

@@ -92,12 +92,22 @@ Decided 2026-12-04: everything that touches Robinhood goes through the local Cla
 Ingest and the executor don't let a model decide anything. They use the **CLI bridge** (`src/lib/broker/cli-bridge.ts`), in which the model is only a relay:
 
 1. Dawn writes a plan: the exact tool calls it wants, names and arguments.
-2. It starts `claude -p` (Haiku, `--permission-mode dontAsk`, the planned tools in `--allowedTools`) with a settings file holding two hooks:
-   - `agent/hooks/gate.mjs`, a `PreToolUse` hook on every tool, allows a call only if it matches an unused planned call exactly, and denies everything else, including every non-Robinhood tool. It fails closed: any error blocks the call. Parallel calls claim plan slots with exclusive file creation, so no planned call can run twice.
-   - `agent/hooks/record.mjs`, a `PostToolUse` hook on Robinhood tools, saves each raw `tool_response` to its own file.
+2. It starts `claude -p` on Haiku with:
+   - `--permission-mode dontAsk` and the planned tools in `--allowedTools`;
+   - `--tools ""`, so no built-in tool (shell, files, web) exists in the run at all;
+   - `--no-session-persistence`, so no transcript with account data is written to disk;
+   - `MAX_MCP_OUTPUT_TOKENS=100`, so almost every result goes to a file instead of the model's context, which keeps runs cheap;
+   - a settings file holding two hooks:
+     - `agent/hooks/gate.mjs`, a `PreToolUse` hook on every tool, allows a call only if it matches an unused planned call exactly, and denies everything else, including every non-Robinhood tool. It fails closed: any error blocks the call. Parallel calls claim plan slots with exclusive file creation, so no planned call can run twice.
+     - `agent/hooks/record.mjs`, a `PostToolUse` hook on Robinhood tools, saves each raw `tool_response` to its own file. When the CLI has saved a large result to a file (it deletes these when the run ends), the recorder reads that file straight away, but only if it is the CLI's own file for that tool inside the Claude config folder.
 3. Dawn reads those files, validates them with zod, and ignores the model's reply. A result is accepted only if the gate claimed its call. A result the gate never saw means the hooks didn't load, and the whole run is discarded.
+4. If the model skipped a planned call, the missing calls get one more run on their own; anything still missing is an error.
 
-The bridge only accepts tools from the lists in `src/lib/broker/tools.ts`: read tools for ingest and the agent, and order tools for the phase 5 executor (refused until then). Each bridge run costs a little Claude usage, which counts against the monthly budget.
+The bridge only accepts tools from the lists in `src/lib/broker/tools.ts`: read tools for ingest and the agent, and order tools for the phase 5 executor (refused until then).
+
+**Cost.** Each bridge run costs about $0.0025 to $0.003 of Claude usage whatever its size (measured 2026-12-04), stored per ingest run in `IngestRun.costUsd`. At the default schedule that is roughly $9 a month for market data. If the CLI is signed in with a Claude subscription, this usage counts against the plan's limits rather than being billed.
+
+**Robinhood's responses** (`src/lib/broker/robinhood.ts`) are JSON text shaped `{ data, guide }`, with numbers as strings. `guide` is advice for the model and is ignored. Dawn selects the one account with `agentic_allowed`, never by nickname, and uses its number only as a tool argument. Positions carry no price, so the portfolio job values them at fresh quotes. Gap-fill bars (`interpolated`) are skipped. A changed shape fails the job instead of writing wrong numbers.
 
 The agent runner is different: there the model does choose its calls, but only among read-only tools (see component 4).
 
@@ -125,8 +135,9 @@ Pulls quotes, daily bars, positions, and account balances on a schedule and writ
 - Sits behind a `MarketDataProvider` interface (`src/lib/ingest/types.ts`) so a plain market data API can back it up for price history. A seeded fake provider serves tests and demo mode.
 - Validates every row before writing (prices positive, high and low consistent, no future timestamps, only requested symbols). A bad row is skipped and counted, never repaired.
 - Idempotent upserts keyed on `(symbol, interval, ts)` so reruns never duplicate bars, and a revised bar overwrites the old one.
-- Every job run is recorded in `IngestRun` with its status and counts, for the health panel.
-- The worker schedule (`src/lib/worker/schedule.ts`): quotes every 5 minutes and the portfolio every 15, from Sunday 8 PM ET to Friday 8 PM ET; daily bars once after 4:30 PM ET each weekday. The first bar fetch backfills three years; later ones re-read two weeks. A failed job retries after 5 minutes. These hours are placeholders until session times come from the broker.
+- Every job run is recorded in `IngestRun` with its status, counts, and Claude cost, for the health panel and the budget.
+- The worker schedule (`src/lib/worker/schedule.ts`), from Sunday 8 PM ET to Friday 8 PM ET: quotes every 5 minutes and the portfolio every 15 in regular hours, every 30 and 60 minutes outside them; daily bars once after 4:30 PM ET each weekday. The first bar fetch backfills three years; later ones re-read two weeks. A failed job retries after 5 minutes. These hours are placeholders until session times come from the broker.
+- Robinhood's daily history reaches back five years (1,254 SPY bars on 2026-12-04). At 6:40 PM ET that day, the newest bar was still the day before, so the day's bar may only arrive the next time bars refresh (see open questions).
 
 ### 2. Quant screen
 
@@ -297,8 +308,8 @@ Prisma models, in `prisma/schema.prisma`.
 | `Bar` | `symbol`, `interval`, `ts`, `open`, `high`, `low`, `close`, `volume`, `fetchedAt` |
 | `Quote` | `symbol`, `ts`, `last`, `bid`, `ask`, `previousClose`, `fetchedAt` |
 | `PortfolioSnapshot` | `ts`, `accountValue`, `cash`, `buyingPower` |
-| `Position` | `snapshotId`, `symbol`, `quantity`, `avgCost`, `marketValue` |
-| `IngestRun` | `kind` (bars, quotes, or portfolio), `provider`, `startedAt`, `finishedAt`, `status`, `written`, `rejected`, `detail` |
+| `Position` | `snapshotId`, `symbol`, `quantity`, `avgCost` (empty while Robinhood is still reconciling), `marketValue` |
+| `IngestRun` | `kind` (bars, quotes, or portfolio), `provider`, `startedAt`, `finishedAt`, `status`, `written`, `rejected`, `costUsd`, `detail` |
 | `ScreenRun` | `id`, `ts`, `ruleSetVersion` |
 | `ScreenResult` | `screenRunId`, `symbol`, `score`, `indicators` (JSON), `passed`, `failedRule`, `stop`, `target` |
 | `BacktestResult` | `symbol`, `ruleSetVersion`, `period` (in-sample or holdout), `samples`, `hits`, `hitRate`, `hitRateLow` (Wilson lower bound), `avgNetReturnPct`, `costBps`, `computedAt` |
@@ -359,7 +370,7 @@ The research that matters is whether the system works, so it is run like experim
 
 | When | Research |
 |---|---|
-| Phase 1 | Robinhood MCP probe (`npm run probe:robinhood`): lists the server's tools and makes read-only calls; orders are blocked. Robinhood's documentation already filled in the tool inventory and answered questions 2 and 3; the probe answers question 1 and the response shapes the provider mapping needs. |
+| Phase 1 | Robinhood MCP probe (`npm run probe:robinhood`): lists the server's tools and makes read-only calls; orders are blocked. Robinhood's documentation already filled in the tool inventory and answered questions 2 and 3; the probe answered question 1 (five years of daily bars) and recorded the response shapes the provider mapping is built on. |
 | Before phase 3 | Validation method: cost estimate, holdout cutoff, Wilson gate minimum |
 | During phase 3 | Rule-set experiments, each with its criterion written first |
 | During phase 4 | Agent against the baseline picks |
@@ -535,7 +546,7 @@ Order types: market (share or dollar amounts), limit, stop limit, and stop marke
 
 ## Open questions
 
-1. How much daily history does `get_equity_historicals` return? The probe answers this. If it's too little for 20+ backtest samples per symbol, pick a market data API for history.
+1. ~~How much daily history does `get_equity_historicals` return?~~ Five years (span `5year`), enough for the backtest gate. No separate market data API needed.
 2. ~~Can a non-Claude MCP client authenticate to the Robinhood MCP?~~ Settled: everything goes through the Claude CLI (see "Broker access"). The server does offer standard MCP OAuth with dynamic client registration, if that's ever needed.
 3. ~~Does the Robinhood MCP support broker-side stop orders?~~ Yes: stop market and stop limit orders. Each entry gets one.
 4. Does the Robinhood MCP report all account activity? Orders, tax lots, and realized P/L have tools; dividends, deposits, and fees appear only in banking tools, which Dawn doesn't use. Reconciliation will likely need Robinhood's CSV export for those.
@@ -544,3 +555,5 @@ Order types: market (share or dollar amounts), limit, stop limit, and stop marke
 7. Which symbols and hours does Robinhood's extended and overnight trading cover through the MCP, and are stop orders accepted outside regular hours?
 8. Auto-trading defaults: its maximum order value and entries per day, the track record it needs, and how many losses in a row switch it off.
 9. Starting values for the risk limits: risk per trade, max order value, concentration, max open positions, daily loss, orders per day.
+10. When does a day's daily bar appear in `get_equity_historicals`? If only the next morning, add a morning bar refresh so the pre-open screen sees yesterday's close.
+11. The first real position: check its fields against the parser, which was written from Robinhood's guide text because the probe's account held nothing.

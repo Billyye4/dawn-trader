@@ -58,3 +58,18 @@ describe("dueJobs", () => {
     expect(dueJobs(at("2026-12-08T21:31:00Z"), { ...last, quotes: at("2026-12-08T21:30:00Z"), portfolio: at("2026-12-08T21:30:00Z") })).toEqual(["bars"]);
   });
 });
+
+describe("off-hours refresh", () => {
+  it("refreshes less often outside regular hours", async () => {
+    const { inRegularHours } = await import("@/lib/worker/schedule");
+    const evening = at("2026-12-09T23:00:00Z"); // Wed 6 PM ET
+    expect(inRegularHours(evening)).toBe(false);
+    expect(inRegularHours(at("2026-12-09T14:30:00Z"))).toBe(true); // Wed 9:30 AM ET
+    expect(inRegularHours(at("2026-12-09T21:00:00Z"))).toBe(false); // Wed 4:00 PM ET
+
+    const recent = (min: number) => new Date(evening.getTime() - min * 60_000);
+    const bars = at("2026-12-09T21:31:00Z");
+    expect(dueJobs(evening, { bars, quotes: recent(10), portfolio: recent(30) })).toEqual([]);
+    expect(dueJobs(evening, { bars, quotes: recent(30), portfolio: recent(60) })).toEqual(["quotes", "portfolio"]);
+  });
+});

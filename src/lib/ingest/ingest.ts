@@ -26,6 +26,8 @@ export interface IngestResult {
   written: number;
   rejected: Rejection[];
   error?: string;
+  /** Claude usage for this run, if the provider reports it. */
+  costUsd?: number | null;
 }
 
 /** Allowed clock difference between the broker and this machine. */
@@ -74,8 +76,11 @@ async function recorded(
   const run = await db.ingestRun.create({
     data: { kind, provider: provider.name, startedAt: now, status: "running" },
   });
+  provider.drainCost?.(); // start this run's cost from zero
+  const cost = () => (provider.drainCost ? provider.drainCost() : null);
   try {
     const { written, rejected } = await work();
+    const costUsd = cost();
     const status: IngestStatus = rejected.length === 0 ? "ok" : "partial";
     await db.ingestRun.update({
       where: { id: run.id },
@@ -84,17 +89,19 @@ async function recorded(
         status,
         written,
         rejected: rejected.length,
+        costUsd,
         detail: summarize(rejected),
       },
     });
-    return { runId: run.id, kind, status, written, rejected };
+    return { runId: run.id, kind, status, written, rejected, costUsd };
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
+    const costUsd = cost();
     await db.ingestRun.update({
       where: { id: run.id },
-      data: { finishedAt: new Date(), status: "failed", detail: error.slice(0, 500) },
+      data: { finishedAt: new Date(), status: "failed", costUsd, detail: error.slice(0, 500) },
     });
-    return { runId: run.id, kind, status: "failed", written: 0, rejected: [], error };
+    return { runId: run.id, kind, status: "failed", written: 0, rejected: [], error, costUsd };
   }
 }
 

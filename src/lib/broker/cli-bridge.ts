@@ -43,6 +43,8 @@ export interface BridgeOptions {
   hooksDir?: string;
   /** Keep the run directory for debugging. It may hold account data. */
   keepRunDir?: boolean;
+  /** Results larger than this many tokens are saved to a file instead of shown to the model. */
+  inlineTokens?: number;
 }
 
 export class BridgeError extends Error {
@@ -217,8 +219,19 @@ async function run(plan: Plan, prompt: string, tools: string[], maxTurns: number
       "dontAsk",
       "--max-turns",
       String(maxTurns),
+      // No built-in tools (shell, files, web): only MCP tools exist in the run.
+      "--tools",
+      "",
+      // No transcript on disk; tool results can hold account data.
+      "--no-session-persistence",
     ];
-    const env = { ...process.env, DAWN_BRIDGE_DIR: dir };
+    const env = {
+      ...process.env,
+      DAWN_BRIDGE_DIR: dir,
+      // Large results go to a file instead of the model's context, which keeps
+      // runs cheap; Dawn reads the file (see readSpilled).
+      MAX_MCP_OUTPUT_TOKENS: String(options.inlineTokens ?? 100),
+    };
     const out = await runCli(options.command ?? defaultCommand(), args, prompt, env, options.timeoutMs ?? 120_000);
     const { costUsd, isError } = parseCost(out.stdout);
     const collected = collect(dir);
@@ -306,32 +319,47 @@ export async function serverStatus(options: BridgeOptions = {}): Promise<ServerS
  * Makes exactly these read calls and returns the raw results in the same order.
  * Throws if any call is missing, so callers never get a partial set by accident.
  */
-export async function bridgeRead(calls: BridgeCall[], options: BridgeOptions = {}): Promise<BridgeRun> {
+export async function bridgeRead(
+  calls: BridgeCall[],
+  options: BridgeOptions & { attempts?: number } = {},
+): Promise<BridgeRun> {
   if (calls.length === 0) return { results: [], costUsd: 0 };
   const bad = calls.filter((c) => !isReadTool(c.tool));
   if (bad.length > 0) {
     throw new BridgeError(`Not a read tool Dawn allows: ${bad.map((c) => c.tool).join(", ")}`);
   }
-  const plan: Plan = {
-    mode: "exact",
-    calls: calls.map((c) => ({ tool: mcpToolName(c.tool), input: c.input })),
-  };
-  const tools = [...new Set(calls.map((c) => c.tool))];
-  const { collected, costUsd } = await run(plan, exactPrompt(calls), tools, calls.length + 3, options);
 
-  const byUseId = new Map(collected.records.map((r) => [r.tool_use_id, r]));
-  const results: BridgeCallResult[] = [];
-  const missing: string[] = [];
-  calls.forEach((call, i) => {
-    const useId = collected.claims.get(i);
-    const record = useId ? byUseId.get(useId) : undefined;
-    if (!record) missing.push(call.tool);
-    else results.push({ ...call, response: record.tool_response });
-  });
-  if (missing.length > 0) {
-    throw new BridgeError(`No result for: ${missing.join(", ")}`, collected.gateRan ? undefined : "The gate hook never ran.");
+  // The relaying model sometimes skips a call. Calls still missing after a run
+  // go into one more run on their own; anything missing after that is an error.
+  const responses = new Map<number, unknown>();
+  let costUsd: number | null = 0;
+  let gateRan = false;
+  const attempts = options.attempts ?? 2;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const pending = calls.map((c, i) => ({ c, i })).filter(({ i }) => !responses.has(i));
+    if (pending.length === 0) break;
+    const plan: Plan = {
+      mode: "exact",
+      calls: pending.map(({ c }) => ({ tool: mcpToolName(c.tool), input: c.input })),
+    };
+    const tools = [...new Set(pending.map(({ c }) => c.tool))];
+    const out = await run(plan, exactPrompt(pending.map(({ c }) => c)), tools, pending.length + 3, options);
+    costUsd = costUsd === null || out.costUsd === null ? null : costUsd + out.costUsd;
+    gateRan ||= out.collected.gateRan;
+
+    const byUseId = new Map(out.collected.records.map((r) => [r.tool_use_id, r]));
+    pending.forEach(({ i }, slot) => {
+      const useId = out.collected.claims.get(slot);
+      const record = useId ? byUseId.get(useId) : undefined;
+      if (record) responses.set(i, record.tool_response);
+    });
   }
-  return { results, costUsd };
+
+  const missing = calls.filter((_, i) => !responses.has(i)).map((c) => c.tool);
+  if (missing.length > 0) {
+    throw new BridgeError(`No result for: ${missing.join(", ")}`, gateRan ? undefined : "The gate hook never ran.");
+  }
+  return { results: calls.map((c, i) => ({ ...c, response: responses.get(i) })), costUsd };
 }
 
 /**

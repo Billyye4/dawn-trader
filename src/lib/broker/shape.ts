@@ -4,6 +4,16 @@
 const SENSITIVE_KEY = /account|acct|number|token|secret|email|phone|address|ssn|tax_?id|name/i;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}([T ][\d:.]+(Z|[+-]\d{2}:?\d{2})?)?$/;
 
+/** Tool results arrive as JSON text; returns the parsed value, or the input if it isn't JSON. */
+export function parsedOrRaw(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
 /** The structure of a JSON value: object keys and value types, array lengths, no values. */
 export function shapeOf(value: unknown, depth = 0): unknown {
   if (depth > 6) return "…";

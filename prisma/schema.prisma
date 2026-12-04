@@ -73,7 +73,7 @@ model Position {
   snapshotId  Int
   symbol      String
   quantity    Float
-  avgCost     Float
+  avgCost     Float? // Robinhood omits it while a position is still reconciling
   marketValue Float
 
   snapshot PortfolioSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
@@ -91,6 +91,7 @@ model IngestRun {
   status     String // "running", "ok", "partial", or "failed"
   written    Int       @default(0)
   rejected   Int       @default(0)
+  costUsd    Float? // Claude usage for this run, when the provider goes through the CLI
   detail     String? // first few rejection reasons or the error message, never raw broker output
 
   @@index([kind, startedAt])

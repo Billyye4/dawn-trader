@@ -47,7 +47,7 @@ export const quoteSchema = z
 export const positionSchema = z.object({
   symbol: symbolSchema,
   quantity: z.number().finite().positive(),
-  avgCost: z.number().finite().nonnegative(),
+  avgCost: z.number().finite().nonnegative().nullable(),
   marketValue: z.number().finite().nonnegative(),
 });
 
@@ -79,4 +79,6 @@ export interface MarketDataProvider {
   getDailyBars(symbols: string[], range: DateRange): Promise<BarInput[]>;
   getQuotes(symbols: string[]): Promise<QuoteInput[]>;
   getPortfolio(): Promise<PortfolioInput>;
+  /** Claude usage since the last call, in dollars, for providers that use the CLI. */
+  drainCost?(): number | null;
 }

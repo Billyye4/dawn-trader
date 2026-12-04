@@ -97,6 +97,42 @@ export function safeId(id) {
   return cleaned || "unknown";
 }
 
+/**
+ * When a tool result is too large, the CLI saves it to a file and hands the
+ * model a short note with the path instead. The file is deleted when the run
+ * ends, so the recorder reads it straight away.
+ *
+ * Returns the file's path only if the note names a file the CLI itself would
+ * write for this exact tool: inside the Claude config folder, in a
+ * tool-results folder, named after the tool. Anything else returns null, so a
+ * crafted response can't make the recorder read an arbitrary file.
+ *
+ * @param {unknown} response the tool_response
+ * @param {string} toolName e.g. mcp__robinhood-trading__get_equity_historicals
+ * @param {string} configRoot the Claude config folder (~/.claude)
+ * @param {{ resolve: (p: string) => string, sep: string, basename: (p: string) => string, dirname: (p: string) => string }} paths node:path
+ * @param {boolean} caseInsensitive true on Windows
+ * @returns {string | null}
+ */
+export function spillPath(response, toolName, configRoot, paths, caseInsensitive) {
+  if (typeof response !== "string") return null;
+  const firstLine = response.split("\n", 1)[0];
+  const match = /exceeds maximum allowed tokens\. Output has been saved to (.+\.txt)\.?$/.exec(firstLine);
+  if (!match) return null;
+
+  const file = paths.resolve(match[1]);
+  const root = paths.resolve(configRoot) + paths.sep;
+  const norm = (/** @type {string} */ s) => (caseInsensitive ? s.toLowerCase() : s);
+  if (!norm(file).startsWith(norm(root))) return null;
+  if (paths.basename(paths.dirname(file)) !== "tool-results") return null;
+
+  // mcp__robinhood-trading__get_x is saved as mcp-robinhood-trading-get_x-<id>.txt
+  const prefix = toolName.replace(/^mcp__/, "mcp-").replace("__", "-") + "-";
+  const name = paths.basename(file);
+  if (!name.startsWith(prefix) || !/^[A-Za-z0-9_.-]+$/.test(name)) return null;
+  return file;
+}
+
 /** Reads all of stdin as text. */
 export async function readStdin() {
   const chunks = [];

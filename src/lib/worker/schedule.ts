@@ -4,14 +4,19 @@
 // Placeholder hours until session times come from the broker (ARCHITECTURE.md,
 // "Trading hours"): quotes and the portfolio refresh from Sunday 8 PM ET to
 // Friday 8 PM ET, which covers Robinhood's overnight, pre-market, regular, and
-// after-hours sessions. Daily bars refresh once after each weekday's close.
+// after-hours sessions; more often in regular hours, less often outside them.
+// Daily bars refresh once after each weekday's close.
 // Holidays aren't modeled; a run on a holiday is harmless.
 
 export type JobKind = "bars" | "quotes" | "portfolio";
 
 export interface ScheduleConfig {
+  /** Refresh intervals during regular hours (9:30 AM to 4 PM ET, weekdays). */
   quotesEveryMin: number;
   portfolioEveryMin: number;
+  /** Refresh intervals in the extended and overnight sessions. Each refresh costs a little Claude usage. */
+  quotesOffHoursEveryMin: number;
+  portfolioOffHoursEveryMin: number;
   /** ET wall time after which the day's bar is final, in minutes after midnight. */
   barsAfterEtMin: number;
 }
@@ -19,8 +24,16 @@ export interface ScheduleConfig {
 export const DEFAULT_SCHEDULE: ScheduleConfig = {
   quotesEveryMin: 5,
   portfolioEveryMin: 15,
+  quotesOffHoursEveryMin: 30,
+  portfolioOffHoursEveryMin: 60,
   barsAfterEtMin: 16 * 60 + 30,
 };
+
+/** Whether this moment is in the regular session (holidays aren't modeled). */
+export function inRegularHours(now: Date): boolean {
+  const { weekday, minutes } = etParts(now);
+  return weekday >= 1 && weekday <= 5 && minutes >= 9 * 60 + 30 && minutes < 16 * 60;
+}
 
 const ET = "America/New_York";
 const MIN = 60_000;
@@ -95,8 +108,11 @@ export function dueJobs(
 
   if (lastSuccess.bars === null || lastSuccess.bars < lastBarCutoff(now, cfg)) due.push("bars");
   const open = inRefreshWindow(now);
-  if ((open && older(lastSuccess.quotes, cfg.quotesEveryMin)) || lastSuccess.quotes === null) due.push("quotes");
-  if ((open && older(lastSuccess.portfolio, cfg.portfolioEveryMin)) || lastSuccess.portfolio === null) {
+  const regular = inRegularHours(now);
+  const quotesEvery = regular ? cfg.quotesEveryMin : cfg.quotesOffHoursEveryMin;
+  const portfolioEvery = regular ? cfg.portfolioEveryMin : cfg.portfolioOffHoursEveryMin;
+  if ((open && older(lastSuccess.quotes, quotesEvery)) || lastSuccess.quotes === null) due.push("quotes");
+  if ((open && older(lastSuccess.portfolio, portfolioEvery)) || lastSuccess.portfolio === null) {
     due.push("portfolio");
   }
   return due;
