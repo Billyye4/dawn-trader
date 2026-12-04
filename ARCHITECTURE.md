@@ -20,6 +20,7 @@ The agent engine is the Claude CLI running headless. The Robinhood MCP server, R
 - Paper trading. Suggestion scoring judges the agent against real prices instead.
 - Letting the model decide sizing, stops, targets, or whether an order is allowed.
 - Multi-user, cloud hosting, or high-frequency anything. This runs on one machine.
+- Code signing and distributing installers. The app is built from source and run locally; see Security for what replaces the guarantees signing would give.
 
 ## Changes from the original build
 
@@ -246,12 +247,76 @@ This is the out-of-sample counterpart to the backtest: the backtest says how the
 
 ## Security
 
-- Secrets live in `.env`, which is in `.gitignore` from the first commit. `.env.example` lists the variable names with no values.
-- Robinhood credentials are handled by the MCP server's own auth flow. StockDash never stores a brokerage password.
+StockDash is local-only and unsigned. "Local" does not mean "safe": any program on the machine, and any web page open in your browser, can try to reach a localhost server. The threats this section designs against, in order of likelihood:
+
+1. A malicious web page sending requests to `127.0.0.1` (cross-site requests, DNS rebinding) to approve an order or raise a limit.
+2. A compromised npm package or MCP server.
+3. Prompt injection through text the agent reads.
+4. Someone or something on the machine reading financial data or tokens.
+5. A tampered build, since there is no signature to check.
+
+### Local server
+
+- Listens on `127.0.0.1` only, never `0.0.0.0`.
+- Rejects any request whose `Host` header isn't `127.0.0.1:<port>` or `localhost:<port>`, which defeats DNS rebinding.
+- Every state-changing route (approve, reject, limits, kill switch, watchlist) requires:
+  - an `Origin` header matching the app's own origin;
+  - a random session token generated at startup and held only by the app's own UI (in Electron, passed through the preload bridge, never in a URL).
+- No CORS headers are ever sent, so other origins can't read responses.
+
+### Approvals and limits
+
+- Approving an entry, raising any risk limit, and turning the kill switch off require a local PIN, stored as a salted hash (argon2id) in the OS credential store.
+- Raising a limit takes effect at the next market session, not immediately. Lowering a limit, or turning the kill switch on, is immediate and needs no PIN. Making things safer is never slower than making them riskier.
+- The approval, risk-event, and limit-change tables are append-only, and each row stores a hash of the previous row. A startup check verifies the chain, so after-the-fact edits to the audit trail are detectable.
+
+### Secrets and data at rest
+
+- No secret is stored in plaintext by StockDash. The PIN hash and any token the app itself holds go in the OS credential store (Electron `safeStorage`, which uses Windows DPAPI). `.env` holds configuration only, never credentials.
+- Robinhood credentials stay with the MCP server's own auth flow; Claude credentials stay with the Claude CLI. StockDash never sees either.
+- The database and its backups contain your full trading history. They live on a disk with full-disk encryption (BitLocker) turned on. Any copy that leaves the machine is encrypted first.
+- Logs never contain tokens, PINs, or account numbers; the logger redacts known secret fields.
+
+### Electron (phase 6)
+
+- `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true` for every window.
+- A strict Content Security Policy: no remote scripts, no `eval`, connections only to the local server.
+- Navigation and `window.open` to anything other than the app's own origin are blocked.
+- The preload bridge exposes a small set of named functions and validates every argument with zod.
+- Electron fuses: `RunAsNode` and `NODE_OPTIONS` support off, ASAR integrity on, load app only from ASAR.
+- No auto-updater. Updating means pulling the repo and rebuilding.
+
+### Unsigned builds
+
+Signing would prove a binary came from you and wasn't altered. Without it:
+
+- Never download a StockDash binary. Always build from a known commit of your own repo.
+- Release tags are signed with your Git SSH key (`git tag -s`), which GitHub shows as "Verified", so a tag proves which commit a build came from.
+- The build writes a SHA-256 checksum next to the executable. The app shows its own commit hash and version in the footer.
+- Windows SmartScreen will warn on first launch of an unsigned app. That's expected for your own build, and a reason never to click through the same warning for a copy from anywhere else.
+
+### Supply chain
+
+- `npm ci` from the lockfile only. Install scripts run only for packages listed in `package.json` `allowScripts`.
+- Dependabot for npm and GitHub Actions; `npm audit --audit-level=high` in CI.
+- GitHub Actions pinned to commit SHAs, not tags.
+- The Robinhood MCP server is pinned to an exact version and only updated deliberately, with its tool list re-checked against the allowlists.
+- Fewer dependencies is a security feature: indicators and the checklist are hand-written.
+
+### Agent
+
+- Text the agent reads is untrusted. It can sway a proposal, but it cannot place an order: the agent has no order tool, every order passes the checklist, and entries need your approval and PIN.
+- The agent gets no general web or shell tools. Its tools are the read-only Robinhood tools and the read-only StockDash tool server.
+
+### Account
+
 - The trading account is small and separately funded. Its balance is the outermost loss limit.
-- The Next.js server listens on `127.0.0.1` only.
-- Text the agent reads (news, filings, anything fetched) is untrusted. It can sway a proposal, but it cannot place an order: the agent has no order tool, every order passes the checklist, and entries need your approval.
-- A pre-commit secret scan (gitleaks) runs locally and in CI.
+- The app runs as a normal user, never as administrator.
+
+### Repository
+
+- Secrets live outside the repo. `.gitignore` covers `.env` and database files from the first commit, and `.env.example` lists variable names with no values.
+- gitleaks runs in CI on every push and as a local pre-commit hook.
 
 ## Repository layout
 

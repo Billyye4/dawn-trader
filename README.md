@@ -8,7 +8,7 @@ A personal stock dashboard with an LLM agent that can trade a small, separately 
 - A checklist that returns either an approved order or the first rule that failed, your approval on every entry, and automatic stop/target exits
 - A full audit trail: every screened symbol, every proposal, every check
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and build plan.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and build plan, [CHANGELOG.md](CHANGELOG.md) for what changed in each version, and [docs/VERSIONING.md](docs/VERSIONING.md) for how versions are numbered.
 
 ## Status
 
@@ -43,6 +43,7 @@ The app runs at http://127.0.0.1:3000 and listens on localhost only.
 | `npm run test:watch` | Run tests on every change |
 | `npm run db:migrate` | Apply schema changes and create a migration |
 | `npm run db:generate` | Regenerate the Prisma client |
+| `npm run check:changelog` | Check CHANGELOG.md matches the package version |
 
 ## Secrets
 

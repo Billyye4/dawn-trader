@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to StockDash are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow the rules in [docs/VERSIONING.md](docs/VERSIONING.md).
+
+## [Unreleased]
+
+### Added
+
+- Versioning rules (`docs/VERSIONING.md`), this changelog, and a CI check that keeps them in step with `package.json`.
+
+### Security
+
+- Security plan for a local-only, unsigned app in `ARCHITECTURE.md`: localhost request checks, PIN-protected approvals and limit raises, a tamper-evident audit trail, secrets in the OS credential store, Electron hardening, and signed release tags in place of code signing.
+
+## [0.1.0] - 2026-12-04
+
+Phase 0: setup.
+
+### Added
+
+- Next.js 16 and TypeScript app scaffold, listening on localhost only.
+- Prisma 7 with SQLite, an initial migration, and a `Symbol` table.
+- Startup validation of environment variables with zod, with tests.
+- Vitest test runner.
+- CI on every push: typecheck, lint, tests, production build, and a gitleaks secret scan.
+- `ARCHITECTURE.md` describing the design and build plan.
+
+[Unreleased]: https://github.com/Billyye4/StockDash/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Billyye4/StockDash/releases/tag/v0.1.0
