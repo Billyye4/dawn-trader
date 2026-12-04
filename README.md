@@ -1,4 +1,11 @@
-# Dawn
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="design/brand/dawn-logo-dark.svg">
+    <img src="design/brand/dawn-logo.svg" alt="Dawn" height="64">
+  </picture>
+</h1>
+
+*Proposals at dawn, decisions in code.*
 
 A personal stock dashboard with an LLM agent that can trade a small, separately funded Robinhood account, where every decision to place an order is made by deterministic code rather than the model.
 
@@ -7,6 +14,8 @@ A personal stock dashboard with an LLM agent that can trade a small, separately 
 - An agent (Claude CLI, headless) that proposes entries with written reasoning but holds no order tools
 - A checklist that returns either an approved order or the first rule that failed, your approval on every entry, and automatic stop/target exits
 - A full audit trail: every screened symbol, every proposal, every check
+
+The app has four color themes, each with light and dark modes; see [design/brand](design/brand/README.md).
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and build plan, [CHANGELOG.md](CHANGELOG.md) for what changed in each version, and [docs/VERSIONING.md](docs/VERSIONING.md) for how versions are numbered.
 

@@ -1,26 +1,102 @@
 @import "tailwindcss";
 
+/*
+ * Dawn themes. Each theme sets the same tokens; every token is a
+ * light-dark() pair, so light and dark mode come from color-scheme:
+ *   - no data-mode attribute: follow the OS (prefers-color-scheme)
+ *   - data-mode="light" / "dark": force that mode
+ * Themes can also be scoped to any element with data-theme, which the
+ * theme previews use.
+ */
+
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: light dark;
+
+  /* Profit and loss colors are shared by every theme so they always mean the same thing. */
+  --dawn-gain: light-dark(#15803d, #4ade80);
+  --dawn-loss: light-dark(#b91c1c, #f87171);
 }
 
+[data-mode="light"] {
+  color-scheme: light;
+}
+
+[data-mode="dark"] {
+  color-scheme: dark;
+}
+
+/* Honey harbor (default) */
+:root,
+[data-theme="honey"] {
+  --dawn-sun: #ffb000;
+  --dawn-glow: light-dark(#ffc94d, #ffd166);
+  --dawn-accent: #ffb000;
+  --dawn-on-accent: #06141f;
+  --dawn-ink: light-dark(#0b3954, #e1eef7);
+  --dawn-muted: light-dark(#4a6478, #9db3c4);
+  --dawn-canvas: light-dark(#f8fafc, #06141f);
+  --dawn-surface: light-dark(#ffffff, #0e2030);
+  --dawn-line: light-dark(#dfe5ec, #1c3347);
+}
+
+/* Marigold graphite */
+[data-theme="marigold"] {
+  --dawn-sun: #f6b93b;
+  --dawn-glow: light-dark(#f2c55c, #f8d488);
+  --dawn-accent: #f6b93b;
+  --dawn-on-accent: #121418;
+  --dawn-ink: light-dark(#2f3542, #eceff4);
+  --dawn-muted: light-dark(#5f6672, #a3aab6);
+  --dawn-canvas: light-dark(#f8f9fa, #121418);
+  --dawn-surface: light-dark(#ffffff, #1c1f25);
+  --dawn-line: light-dark(#e2e5e9, #2a2e36);
+}
+
+/* Peach and plum. The button uses a deeper peach in light mode so it reads as the primary action. */
+[data-theme="peach"] {
+  --dawn-sun: #ff9f68;
+  --dawn-glow: light-dark(#f9a8c9, #ffc8dd);
+  --dawn-accent: light-dark(#f2844a, #ff9f68);
+  --dawn-on-accent: #1a0e22;
+  --dawn-ink: light-dark(#3d1a4e, #f5e6f8);
+  --dawn-muted: light-dark(#6e5479, #c7afcf);
+  --dawn-canvas: light-dark(#fff8fb, #1a0e22);
+  --dawn-surface: light-dark(#ffffff, #26162f);
+  --dawn-line: light-dark(#f0dde8, #3a2545);
+}
+
+/* Dusk salmon */
+[data-theme="salmon"] {
+  --dawn-sun: #ff8a5b;
+  --dawn-glow: #ffb4a2;
+  --dawn-accent: #ff8a5b;
+  --dawn-on-accent: #0c1626;
+  --dawn-ink: light-dark(#1d3557, #e8eef6);
+  --dawn-muted: light-dark(#52657f, #9fb0c7);
+  --dawn-canvas: light-dark(#faf8f6, #0c1626);
+  --dawn-surface: light-dark(#ffffff, #152238);
+  --dawn-line: light-dark(#e8e1da, #22324d);
+}
+
+/* Expose the tokens to Tailwind: bg-canvas, bg-surface, text-ink, border-line, bg-accent, text-gain... */
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
+  --color-sun: var(--dawn-sun);
+  --color-glow: var(--dawn-glow);
+  --color-accent: var(--dawn-accent);
+  --color-on-accent: var(--dawn-on-accent);
+  --color-ink: var(--dawn-ink);
+  --color-muted: var(--dawn-muted);
+  --color-canvas: var(--dawn-canvas);
+  --color-surface: var(--dawn-surface);
+  --color-line: var(--dawn-line);
+  --color-gain: var(--dawn-gain);
+  --color-loss: var(--dawn-loss);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--dawn-canvas);
+  color: var(--dawn-ink);
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
 }
