@@ -1,4 +1,4 @@
-# StockDash
+# Dawn
 
 A personal stock dashboard with an LLM agent that can trade a small, separately funded Robinhood account, where every decision to place an order is made by deterministic code rather than the model.
 

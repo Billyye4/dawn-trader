@@ -3,8 +3,8 @@ import { parseEnv } from "@/lib/env";
 
 describe("parseEnv", () => {
   it("accepts a SQLite file URL and defaults NODE_ENV", () => {
-    const env = parseEnv({ DATABASE_URL: "file:./stockdash.db" });
-    expect(env.DATABASE_URL).toBe("file:./stockdash.db");
+    const env = parseEnv({ DATABASE_URL: "file:./dawn.db" });
+    expect(env.DATABASE_URL).toBe("file:./dawn.db");
     expect(env.NODE_ENV).toBe("development");
   });
 

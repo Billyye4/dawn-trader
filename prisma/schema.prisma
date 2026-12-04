@@ -1,4 +1,4 @@
-// StockDash database schema. See ARCHITECTURE.md, "Data model".
+// Dawn database schema. See ARCHITECTURE.md, "Data model".
 // Phase 0 has only Symbol; phase 1 adds the market data models.
 
 generator client {

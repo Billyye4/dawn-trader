@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "StockDash",
+  title: "Dawn",
   description: "Personal stock dashboard with a checklist-gated trading agent",
 };
 

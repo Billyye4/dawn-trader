@@ -1,6 +1,6 @@
 # Versioning and changelog rules
 
-StockDash tracks three kinds of versions. Each answers a different question, and each is recorded so any number on the dashboard can be traced back to what produced it.
+Dawn tracks three kinds of versions. Each answers a different question, and each is recorded so any number on the dashboard can be traced back to what produced it.
 
 | Version | Where it lives | Answers |
 |---|---|---|

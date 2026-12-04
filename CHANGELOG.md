@@ -1,12 +1,16 @@
 # Changelog
 
-All notable changes to StockDash are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow the rules in [docs/VERSIONING.md](docs/VERSIONING.md).
+All notable changes to Dawn are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow the rules in [docs/VERSIONING.md](docs/VERSIONING.md).
 
 ## [Unreleased]
 
 ### Added
 
 - Versioning rules (`docs/VERSIONING.md`), this changelog, and a CI check that keeps them in step with `package.json`.
+
+### Changed
+
+- Project renamed from StockDash to Dawn; the repository is now `dawn-trader` and the local database file is `dawn.db`.
 
 ### Security
 
@@ -25,5 +29,5 @@ Phase 0: setup.
 - CI on every push: typecheck, lint, tests, production build, and a gitleaks secret scan.
 - `ARCHITECTURE.md` describing the design and build plan.
 
-[Unreleased]: https://github.com/Billyye4/StockDash/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/Billyye4/StockDash/releases/tag/v0.1.0
+[Unreleased]: https://github.com/Billyye4/dawn-trader/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Billyye4/dawn-trader/releases/tag/v0.1.0

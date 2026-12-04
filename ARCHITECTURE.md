@@ -1,8 +1,8 @@
-# StockDash Architecture
+# Dawn Architecture
 
 Status: draft for the from-scratch rebuild. Last updated 2026-12-04.
 
-StockDash is a personal stock dashboard with an LLM agent that can spend real money in a small, separately funded Robinhood account. The central design question is where decision authority sits, and the answer is: **in code, not in the model.** Entries and exits are decided by a deterministic checklist. The agent screens nothing, sizes nothing, and can only propose; an order goes out only after the checklist approves it (and, for entries, after you do).
+Dawn is a personal stock dashboard with an LLM agent that can spend real money in a small, separately funded Robinhood account. The central design question is where decision authority sits, and the answer is: **in code, not in the model.** Entries and exits are decided by a deterministic checklist. The agent screens nothing, sizes nothing, and can only propose; an order goes out only after the checklist approves it (and, for entries, after you do).
 
 The agent engine is the Claude CLI running headless. The Robinhood MCP server, Robinhood's official agentic interface, is the only path to the brokerage.
 
@@ -68,7 +68,7 @@ flowchart LR
     INGEST -->|read tools| RH[Robinhood MCP]
     RUNNER -->|spawns| CLI[Claude CLI<br/>headless]
     CLI -->|read tools only| RH
-    CLI -->|read-only queries| LOCAL[StockDash MCP<br/>tool server]
+    CLI -->|read-only queries| LOCAL[Dawn MCP<br/>tool server]
     LOCAL --> DB
     API --> CHECK[Checklist]
     EXITS --> CHECK
@@ -126,17 +126,17 @@ Spawns the Claude CLI in headless mode on a schedule (for example, once before m
 claude -p "<run prompt>" \
   --output-format json \
   --mcp-config agent/mcp.suggest.json \
-  --allowedTools "<read-only Robinhood tools>,mcp__stockdash__*" \
+  --allowedTools "<read-only Robinhood tools>,mcp__dawn__*" \
   --max-turns 25
 ```
 
-- **Only sees survivors.** The prompt and the StockDash tool server expose the symbols that passed the screen and the backtest gate, with their scores, stops, and targets.
+- **Only sees survivors.** The prompt and the Dawn tool server expose the symbols that passed the screen and the backtest gate, with their scores, stops, and targets.
 - **Read-only by construction.** The allowlist names only read tools, and order tools are also listed under `permissions.deny` in `agent/.claude/settings.json`, so a prompt mistake cannot grant them.
 - **Narrow output.** The final JSON block must match the zod schema in `src/lib/agent/schema.ts`: symbol (must be a survivor), thesis, risks, and a confidence value. Confidence is logged for later analysis and never used to gate anything. Quantity, limit price, stop, and target come from code, not from this output.
 - **Invalid output** is logged as a failed run and nothing from it is applied.
 - **Full audit trail.** The raw CLI JSON result, including session id and cost, is stored with each run.
 
-### 5. StockDash MCP tool server
+### 5. Dawn MCP tool server
 
 A small local MCP server (`mcp-server/`) giving the agent read-only queries over SQLite: price history, screen results, backtest results, past suggestions and how they scored, current positions and limits. It opens the database read-only, so it has no way to write.
 
@@ -247,7 +247,7 @@ This is the out-of-sample counterpart to the backtest: the backtest says how the
 
 ## Security
 
-StockDash is local-only and unsigned. "Local" does not mean "safe": any program on the machine, and any web page open in your browser, can try to reach a localhost server. The threats this section designs against, in order of likelihood:
+Dawn is local-only and unsigned. "Local" does not mean "safe": any program on the machine, and any web page open in your browser, can try to reach a localhost server. The threats this section designs against, in order of likelihood:
 
 1. A malicious web page sending requests to `127.0.0.1` (cross-site requests, DNS rebinding) to approve an order or raise a limit.
 2. A compromised npm package or MCP server.
@@ -272,8 +272,8 @@ StockDash is local-only and unsigned. "Local" does not mean "safe": any program 
 
 ### Secrets and data at rest
 
-- No secret is stored in plaintext by StockDash. The PIN hash and any token the app itself holds go in the OS credential store (Electron `safeStorage`, which uses Windows DPAPI). `.env` holds configuration only, never credentials.
-- Robinhood credentials stay with the MCP server's own auth flow; Claude credentials stay with the Claude CLI. StockDash never sees either.
+- No secret is stored in plaintext by Dawn. The PIN hash and any token the app itself holds go in the OS credential store (Electron `safeStorage`, which uses Windows DPAPI). `.env` holds configuration only, never credentials.
+- Robinhood credentials stay with the MCP server's own auth flow; Claude credentials stay with the Claude CLI. Dawn never sees either.
 - The database and its backups contain your full trading history. They live on a disk with full-disk encryption (BitLocker) turned on. Any copy that leaves the machine is encrypted first.
 - Logs never contain tokens, PINs, or account numbers; the logger redacts known secret fields.
 
@@ -290,7 +290,7 @@ StockDash is local-only and unsigned. "Local" does not mean "safe": any program 
 
 Signing would prove a binary came from you and wasn't altered. Without it:
 
-- Never download a StockDash binary. Always build from a known commit of your own repo.
+- Never download a Dawn binary. Always build from a known commit of your own repo.
 - Release tags are signed with your Git SSH key (`git tag -s`), which GitHub shows as "Verified", so a tag proves which commit a build came from.
 - The build writes a SHA-256 checksum next to the executable. The app shows its own commit hash and version in the footer.
 - Windows SmartScreen will warn on first launch of an unsigned app. That's expected for your own build, and a reason never to click through the same warning for a copy from anywhere else.
@@ -306,7 +306,7 @@ Signing would prove a binary came from you and wasn't altered. Without it:
 ### Agent
 
 - Text the agent reads is untrusted. It can sway a proposal, but it cannot place an order: the agent has no order tool, every order passes the checklist, and entries need your approval and PIN.
-- The agent gets no general web or shell tools. Its tools are the read-only Robinhood tools and the read-only StockDash tool server.
+- The agent gets no general web or shell tools. Its tools are the read-only Robinhood tools and the read-only Dawn tool server.
 
 ### Account
 
@@ -321,7 +321,7 @@ Signing would prove a binary came from you and wasn't altered. Without it:
 ## Repository layout
 
 ```
-stockdash/
+dawn-trader/
   ARCHITECTURE.md
   README.md
   .env.example
