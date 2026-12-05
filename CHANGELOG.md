@@ -4,6 +4,10 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-04
+
+Phase 2: the dashboard. Today, Markets, and Positions read the data phase 1 collects, every other screen has its place, and a demo mode shows it all without a broker account. Also local request checks for the app and a sensitive-content check on every commit and push.
+
 ### Added
 
 - App shell: a header with the logo, the market session, auto-trading status, and the kill switch's place, and a floating dock that hides itself after a moment and comes back at the bottom edge or on keyboard focus. Every screen has a route; screens later phases fill say which phase.
@@ -73,6 +77,7 @@ Phase 0: setup.
 - CI on every push: typecheck, lint, tests, production build, and a gitleaks secret scan.
 - `ARCHITECTURE.md` describing the design and build plan.
 
-[Unreleased]: https://github.com/Billyye4/dawn-trader/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Billyye4/dawn-trader/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Billyye4/dawn-trader/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Billyye4/dawn-trader/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Billyye4/dawn-trader/releases/tag/v0.1.0
