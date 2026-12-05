@@ -4,6 +4,10 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-05
+
+Phase 4: a read-only research agent that suggests up to three ideas from the symbols that passed the screen, scored at 1, 5 and 20 sessions against top-score and random baselines. Off by default, budget-capped, and unable to place orders.
+
 ### Added
 
 - Phase 4 research agent: versioned strict output, eligible-candidate validation, audited runs, atomic suggestion/baseline groups, reproducible random seeds, and abstention.
@@ -117,7 +121,9 @@ Phase 0: setup.
 - CI on every push: typecheck, lint, tests, production build, and a gitleaks secret scan.
 - `ARCHITECTURE.md` describing the design and build plan.
 
-[Unreleased]: https://github.com/Billyye4/dawn-trader/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Billyye4/dawn-trader/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Billyye4/dawn-trader/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/Billyye4/dawn-trader/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Billyye4/dawn-trader/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Billyye4/dawn-trader/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Billyye4/dawn-trader/releases/tag/v0.1.0
