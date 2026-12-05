@@ -4,6 +4,10 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-05
+
+Phase 3: deterministic screening and backtesting, with stored research snapshots, replay, and a Screener validated through automated tests and manual demo testing.
+
 ### Added
 
 - Phase 3 screen and backtest: versioned SMA, Wilder RSI, ATR and prior-volume rules, shared ATR stops and targets, next-open entries, gap-aware exits, conservative stop-first daily bars, holding limits, and estimated round-trip costs.
@@ -17,13 +21,11 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 - The first Screener uses a semantic HTML table. TanStack Table is deferred until interactive sorting and filtering need it.
 
-
 ### Fixed
 
 - Screener now tracks the active live snapshot separately from creation order, so restoring an earlier watchlist or bar revision selects its cached result and the worker stops repeating the same run. Replay stays separate.
 - Run screen opens the exact returned run even when launched while viewing history; the stored-run dropdown resets to match the displayed result.
 - Added an additive ScreenState migration that preserves the existing live selection on upgrade; research snapshots remain deduplicated.
-
 
 - Windows test databases are created before Prisma's migration probe, with normalized SQLite URL separators.
 - CI: the demo seed test no longer times out on GitHub's runners, which failed the checks for the 0.3.0 release commit and tag. The released code was unaffected.

@@ -34,7 +34,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and build plan, [CHANGELOG
 
 ## Status
 
-Version 0.3.0. Phase 2 (dashboard) is built: Today shows the account, a health panel, and recent activity; Markets has the watchlist and candle charts; Positions shows the latest portfolio. Data comes from Robinhood through the local Claude CLI with read-only calls, and the app backs itself up nightly. Nothing can place an order yet. The last check for phase 2 is a few mornings on real data (`npm run worker` fills the database). Phase 3 is implemented on the task branch (Unreleased): versioned indicators, a screen and backtest gate, stored runs, a Screener view, and replay. The live database still needs market history before meaningful results exist. See the build order in [ARCHITECTURE.md](ARCHITECTURE.md#build-order).
+Version 0.4.0. Market data, dashboard, and phase 3 screening/backtesting are built. Screener shows versioned scores, rule failures, in-sample and retrospective holdout results, stored runs, and replay. Automated tests and manual demo checks pass, including the follow-up run-selection fixes. Data comes from Robinhood through read-only Claude CLI calls; nothing can place an order yet. Real-data validation and rule adoption remain pending. Next is phase 4: the suggestions agent, inbox, scoring, and baselines. See the build order in [ARCHITECTURE.md](ARCHITECTURE.md#build-order).
 
 To look around without a Robinhood account, run `npm run demo`: it builds a separate database of made-up companies with generated prices and opens the app at http://127.0.0.1:3001, with a "Demo data" banner on every screen.
 
