@@ -42,11 +42,11 @@ Decided 2026-12-04, matching the original build.
 | Area | Choice |
 |---|---|
 | Language | TypeScript throughout |
-| App | Next.js (App Router): React UI plus API route handlers |
+| App | Next.js (App Router): React UI, Server Actions for changes |
 | Database | SQLite via Prisma, WAL mode |
 | Background jobs | Separate Node worker process (`worker/`) sharing the Prisma client |
 | UI components | shadcn/ui on Radix primitives (component source copied into `src/components/ui`), colored by the Dawn theme tokens |
-| Tables | TanStack Table, added in phase 2 for the screener, inbox, and stats |
+| Tables | TanStack Table, added with the screener in phase 3 (phase 2 screens are lists, not tables) |
 | Charts | TradingView Lightweight Charts; Recharts only if the stats page needs chart types it lacks |
 | Validation | zod (agent output, API inputs) |
 | Tests | Vitest |
@@ -265,6 +265,8 @@ Because it runs locally, it only protects positions while the machine is on. The
 - **Stats and taxes:** see component 10.
 - **Health panel:** time of the last data refresh, agent run, and backup, and whether the broker connection is up. Anything stale is shown as a warning.
 
+Phase 2 built the shell (header, dock, every route), Today (account value, health panel, activity, Claude spend), Markets (watchlist with 30-day lines, candle chart with TradingView Lightweight Charts, add and remove), Positions, and Settings > Appearance. The other screens say which phase fills them. Screens read the database per request (`await connection()` inside `<Suspense>`), so the static shell never holds account data. The queries are in `src/lib/dashboard/`.
+
 ### 10. Stats and taxes
 
 Profit tracking and tax estimates, computed from the order, fill, and cash-flow records. The tax numbers are planning estimates, not tax advice: the broker's 1099-B is the official record, and the real tax owed depends on your whole situation. The page says so.
@@ -395,11 +397,12 @@ Dawn is local-only and unsigned. "Local" does not mean "safe": any program on th
 ### Local server
 
 - Listens on `127.0.0.1` only, never `0.0.0.0`.
-- Rejects any request whose `Host` header isn't `127.0.0.1:<port>` or `localhost:<port>`, which defeats DNS rebinding.
-- Every state-changing route (approve, reject, limits, kill switch, watchlist) requires:
-  - an `Origin` header matching the app's own origin;
-  - a random session token generated at startup and held only by the app's own UI (in Electron, passed through the preload bridge, never in a URL).
-- No CORS headers are ever sent, so other origins can't read responses.
+- Rejects any request whose `Host` header isn't `127.0.0.1`, `localhost`, or `[::1]` (any port), which defeats DNS rebinding.
+- Every state-changing request (POST and the other unsafe methods, which covers every Server Action: approve, reject, limits, kill switch, watchlist) requires:
+  - an `Origin` header matching the `Host`, and `Sec-Fetch-Site: same-origin` when the browser sends it;
+  - a random session token generated at startup and held only by the app's own UI. In the browser it's an HttpOnly, SameSite=Strict cookie named by port (`dawn_session_<port>`), set on page loads; in Electron it will come through the preload bridge, never in a URL.
+- `src/proxy.ts` applies these checks (rules in `src/lib/security/request-check.ts`, with tests), and every Server Action checks the session again itself and validates its input with zod, because Server Actions are public endpoints.
+- No CORS headers are ever sent, so other origins can't read responses. Pages can't be framed (`X-Frame-Options: DENY`, `frame-ancestors 'none'`), and the referrer stays same-origin. Not `no-referrer`: that makes browsers send `Origin: null` on POSTs, which would fail the origin check.
 
 ### Approvals and limits
 
@@ -471,10 +474,14 @@ dawn-trader/
     schema.prisma
     migrations/
   src/
-    app/                # Next.js pages and /api route handlers
-    components/         # React components
+    app/                # Next.js pages and Server Actions
+    components/         # React components; shell/ has the header and dock
+    proxy.ts            # localhost request checks before every page and action
     lib/
       db.ts             # Prisma client
+      dashboard/        # what each screen reads
+      security/         # request checks, session token, action guard
+      demo/             # demo seed: made-up symbols through the real ingest
       broker/           # CLI bridge, tool lists, response shapes
       ingest/           # MarketDataProvider, fake provider, ingest jobs
       worker/           # schedule and one worker tick
@@ -567,3 +574,4 @@ Order types: market (share or dollar amounts), limit, stop limit, and stop marke
 9. Starting values for the risk limits: risk per trade, max order value, concentration, max open positions, daily loss, orders per day.
 10. ~~When does a day's daily bar appear in `get_equity_historicals`?~~ Not by 7 PM ET the same day. Bars now refresh again at 8 AM ET the next morning. Worth confirming over the first week that the morning run always has it.
 11. The first real position: check its fields against the parser, which was written from Robinhood's guide text because the probe's account held nothing.
+12. Market hours and holidays: the header's session pill works from the clock (regular hours and weekends only), so on a market holiday it says regular hours are open. It should come from the broker once there's a tool for it, along with early closes.

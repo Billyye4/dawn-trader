@@ -32,3 +32,11 @@ export function parseEnv(source: Record<string, string | undefined>): Env {
 }
 
 export const env = parseEnv(process.env);
+
+/**
+ * Demo databases hold generated prices (`npm run demo`). Anything that shows or
+ * mixes prices checks this, so generated data can't pass for real data.
+ */
+export function isDemoDatabase(databaseUrl: string): boolean {
+  return /demo/i.test(databaseUrl);
+}

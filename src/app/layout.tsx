@@ -1,5 +1,9 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { Suspense } from "react";
+import { DemoBanner } from "@/components/shell/DemoBanner";
+import { Dock } from "@/components/shell/Dock";
+import { Header } from "@/components/shell/Header";
 import { DEFAULT_THEME, themeScript } from "@/lib/themes";
 import "./globals.css";
 
@@ -31,7 +35,14 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
-      <body className="min-h-full flex flex-col">{children}</body>
+      <body className="flex min-h-full flex-col tabular-nums">
+        <Suspense fallback={null}>
+          <DemoBanner />
+        </Suspense>
+        <Header />
+        <main className="mx-auto flex w-full max-w-[1120px] flex-1 flex-col px-5 pt-7 pb-32 sm:px-8">{children}</main>
+        <Dock />
+      </body>
     </html>
   );
 }

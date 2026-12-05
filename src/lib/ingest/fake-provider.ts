@@ -42,7 +42,7 @@ export interface FakeProviderOptions {
 }
 
 export class FakeProvider implements MarketDataProvider {
-  readonly name = "fake";
+  readonly name: string = "fake";
   private readonly seed: number;
   private readonly now: () => Date;
 

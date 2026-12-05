@@ -34,7 +34,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and build plan, [CHANGELOG
 
 ## Status
 
-Phase 1 (market data) is done: Dawn reads bars, quotes, and the portfolio from Robinhood through the local Claude CLI with read-only calls, and backs itself up nightly. Nothing can place an order yet. Next is phase 2, the dashboard.
+Phase 2 (dashboard) is done: Today shows the account, a health panel, and recent activity; Markets has the watchlist and candle charts; Positions shows the latest portfolio. Data comes from Robinhood through the local Claude CLI with read-only calls, and the app backs itself up nightly. Nothing can place an order yet. Next is phase 3, the screen and backtest.
+
+To look around without a Robinhood account, run `npm run demo`: it builds a separate database of made-up companies with generated prices and opens the app at http://127.0.0.1:3001, with a "Demo data" banner on every screen.
 
 ## Stack
 
@@ -69,6 +71,7 @@ The app runs at http://127.0.0.1:3000 and listens on localhost only.
 | `npm run worker` | Refresh market data on a schedule, back up nightly, check a backup weekly |
 | `npm run watchlist` | List the watchlist; `-- add SPY QQQ` or `-- remove QQQ` to change it |
 | `npm run backup` | Back up now; `-- verify` checks the newest backup restores, `-- list` lists them |
+| `npm run demo` | Rebuild the demo database and start the app on it at port 3001; `-- --seed-only` just rebuilds it |
 | `npm run probe:robinhood` | Check the Claude CLI and Robinhood setup with read-only calls |
 
 ## Secrets

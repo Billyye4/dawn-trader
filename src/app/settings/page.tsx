@@ -1,0 +1,43 @@
+import type { Metadata } from "next";
+import { Panel } from "@/components/screen";
+import { ThemeSwitcher } from "@/components/ThemeSwitcher";
+
+export const metadata: Metadata = { title: "Settings · Dawn" };
+
+const LATER = [
+  { name: "Auto-trading", phase: "phase 5", what: "Off by default, with its own limits and track-record requirement." },
+  { name: "Trading hours", phase: "phase 5", what: "Which sessions new entries may use. Exits run in every session." },
+  { name: "Risk limits", phase: "phase 5", what: "Each limit with its value and its use over the last 24 hours." },
+  { name: "Notifications", phase: "phase 5", what: "Which events notify you." },
+];
+
+export default function SettingsPage() {
+  return (
+    <div className="flex flex-col gap-6">
+      <h1 className="text-[40px] leading-none font-light tracking-tight">Settings</h1>
+      <Panel title="Appearance" labelledBy="appearance">
+        <p className="text-sm text-muted-foreground">
+          Saved in this browser and applied before the page paints.
+        </p>
+        <ThemeSwitcher />
+      </Panel>
+      <Panel title="Backups" labelledBy="backups">
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          The worker backs up the database each night and checks once a week that a backup restores. Today&apos;s
+          health panel shows when each last ran. To back up or check by hand, run <code>npm run backup</code>.
+        </p>
+      </Panel>
+      <Panel title="Coming later" labelledBy="later">
+        <ul className="flex flex-col gap-3 text-sm">
+          {LATER.map((s) => (
+            <li key={s.name} className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <strong className="font-medium">{s.name}</strong>
+              <span className="text-muted-foreground">{s.what}</span>
+              <span className="ml-auto rounded-full bg-accent px-2.5 py-0.5 text-xs">{s.phase}</span>
+            </li>
+          ))}
+        </ul>
+      </Panel>
+    </div>
+  );
+}

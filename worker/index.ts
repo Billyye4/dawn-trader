@@ -10,7 +10,7 @@ import "dotenv/config";
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { db } from "@/lib/db";
-import { env } from "@/lib/env";
+import { env, isDemoDatabase } from "@/lib/env";
 import { FakeProvider } from "@/lib/ingest/fake-provider";
 import { RobinhoodProvider } from "@/lib/ingest/robinhood-provider";
 import type { MarketDataProvider } from "@/lib/ingest/types";
@@ -24,7 +24,7 @@ const LOCK = path.resolve("data/worker.lock");
 function makeProvider(): MarketDataProvider {
   if (env.DAWN_PROVIDER === "fake") {
     // Generated prices must never mix with real ones.
-    if (!/demo/i.test(env.DATABASE_URL)) {
+    if (!isDemoDatabase(env.DATABASE_URL)) {
       throw new Error('DAWN_PROVIDER="fake" is only allowed with a demo database (DATABASE_URL containing "demo").');
     }
     return new FakeProvider();

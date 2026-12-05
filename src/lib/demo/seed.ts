@@ -1,0 +1,116 @@
+import type { PrismaClient } from "@/generated/prisma/client";
+import { FakeProvider } from "@/lib/ingest/fake-provider";
+import { ingestDailyBars, ingestPortfolio, ingestQuotes } from "@/lib/ingest/ingest";
+import type { PortfolioInput } from "@/lib/ingest/types";
+import { etParts, etToUtc } from "@/lib/worker/schedule";
+
+// Demo data for `npm run demo`: made-up companies with generated prices, run
+// through the real ingest code so every screen has something to show.
+//
+// The symbols are six letters on purpose. US tickers are at most five, so
+// none of these can be mistaken for a real stock.
+
+export const DEMO_SYMBOLS = [
+  { symbol: "AURORA", name: "Aurora Glassworks (demo)" },
+  { symbol: "HALCYN", name: "Halcyon Robotics (demo)" },
+  { symbol: "KESTRL", name: "Kestrel Aero (demo)" },
+  { symbol: "LANTRN", name: "Lantern Grid (demo)" },
+  { symbol: "MERIDN", name: "Meridian Seed Co. (demo)" },
+  { symbol: "ZENITH", name: "Zenith Orchards (demo)" },
+] as const;
+
+const HOLDINGS = [
+  { symbol: "AURORA", quantity: 12 },
+  { symbol: "LANTRN", quantity: 6 },
+  { symbol: "ZENITH", quantity: 3 },
+];
+const CASH = 4_000;
+/** Roughly what a real bridge run costs, so the spend panel has something to add up. */
+const RUN_COST_USD = 0.0028;
+
+const DAY_MS = 86_400_000;
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** Fake prices plus a portfolio valued at those prices, and a typical run cost. */
+export class DemoProvider extends FakeProvider {
+  override readonly name = "demo";
+  // Shared with the base class, so quotes and the portfolio use the same moment.
+  private readonly clock: { now: Date };
+
+  constructor(seed = 7) {
+    const clock = { now: new Date() };
+    super({ seed, now: () => clock.now });
+    this.clock = clock;
+  }
+
+  /** Sets the moment the next calls answer for. */
+  at(now: Date): this {
+    this.clock.now = now;
+    return this;
+  }
+
+  drainCost(): number | null {
+    return RUN_COST_USD;
+  }
+
+  override async getPortfolio(): Promise<PortfolioInput> {
+    const now = this.clock.now;
+    const symbols = HOLDINGS.map((h) => h.symbol);
+    const recent = await this.getDailyBars(symbols, { from: new Date(now.getTime() - 7 * DAY_MS), to: now });
+    // Cost basis: the close about three months before today, fixed per symbol.
+    const anchor = new Date(Date.UTC(2026, 8, 1));
+    const old = await this.getDailyBars(symbols, { from: anchor, to: new Date(anchor.getTime() + 5 * DAY_MS) });
+    const positions = HOLDINGS.map(({ symbol, quantity }) => {
+      const last = recent.filter((b) => b.symbol === symbol).at(-1)!;
+      const basis = old.find((b) => b.symbol === symbol)!;
+      return { symbol, quantity, avgCost: basis.close, marketValue: round2(last.close * quantity) };
+    });
+    const invested = positions.reduce((n, p) => n + p.marketValue, 0);
+    return { ts: now, accountValue: round2(CASH + invested), cash: CASH, buyingPower: CASH, positions };
+  }
+}
+
+/** Weekday ET dates from `days` ago up to today, oldest first. */
+function recentWeekdays(now: Date, days: number): string[] {
+  const out: string[] = [];
+  for (let back = days; back >= 0; back--) {
+    const { date, weekday } = etParts(new Date(now.getTime() - back * DAY_MS));
+    if (weekday >= 1 && weekday <= 5 && !out.includes(date)) out.push(date);
+  }
+  return out;
+}
+
+/** Fills an empty, migrated database with demo data as of `now`. */
+export async function seedDemo(db: PrismaClient, now: Date): Promise<{ bars: number; snapshots: number }> {
+  for (const { symbol, name } of DEMO_SYMBOLS) {
+    await db.symbol.upsert({ where: { symbol }, create: { symbol, name, onWatchlist: true }, update: { name, onWatchlist: true } });
+  }
+  const provider = new DemoProvider();
+  const days = recentWeekdays(now, 30);
+
+  // The first worker run backfills three years of bars.
+  const first = etToUtc(days[0], 16 * 60 + 30);
+  await ingestDailyBars(db, { provider: provider.at(first), now: first, range: { from: new Date(first.getTime() - 3 * 365 * DAY_MS), to: first } });
+
+  // Then each weekday: bars after the close, and the portfolio a few times.
+  for (const date of days) {
+    for (const minutes of [10 * 60, 13 * 60, 16 * 60 + 15]) {
+      const at = etToUtc(date, minutes);
+      if (at > now) break;
+      await ingestPortfolio(db, { provider: provider.at(at), now: at });
+    }
+    const close = etToUtc(date, 16 * 60 + 30);
+    if (close <= now && date !== days[0]) {
+      await ingestDailyBars(db, { provider: provider.at(close), now: close, range: { from: new Date(close.getTime() - 14 * DAY_MS), to: close } });
+    }
+  }
+
+  // The last few hours of quotes, every 30 minutes.
+  for (let back = 6; back >= 0; back--) {
+    const at = new Date(now.getTime() - back * 30 * 60_000);
+    await ingestQuotes(db, { provider: provider.at(at), now: at });
+  }
+  await ingestPortfolio(db, { provider: provider.at(now), now });
+
+  return { bars: await db.bar.count(), snapshots: await db.portfolioSnapshot.count() };
+}

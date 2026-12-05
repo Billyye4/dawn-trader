@@ -4,6 +4,20 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Added
+
+- App shell: a header with the logo, the market session, auto-trading status, and the kill switch's place, and a floating dock that hides itself after a moment and comes back at the bottom edge or on keyboard focus. Every screen has a route; screens later phases fill say which phase.
+- Today: account value with today's change and a 30-day line, a health panel (prices, broker, backup, restore check), this month's Claude spend, open positions, and recent activity with repeated refreshes grouped.
+- Markets: the watchlist with price, day change, and a 30-day line per symbol, a candle chart with volume (TradingView Lightweight Charts) that follows the theme, and adding and removing symbols.
+- Positions: the latest portfolio with price, weight, and unrealized P/L for each position.
+- Settings: appearance (theme, mode, and logo colors); the other sections say which phase adds them.
+- Demo mode (`npm run demo`): a separate database of made-up companies with generated prices, run through the real ingest, backup, and restore check, served on port 3001 with a "Demo data" banner on every screen.
+
+### Security
+
+- Local request checks before every page and Server Action (`src/proxy.ts`): the Host must be this computer, and changes need a matching Origin, a same-origin fetch, and a per-process session cookie (HttpOnly, SameSite=Strict). Each Server Action checks the session again and validates its input.
+- Pages can't be framed, aren't MIME-sniffed, and send no referrer to other sites.
+
 ## [0.2.0] - 2026-12-04
 
 Phase 1: market data, read from Robinhood through the local Claude CLI, with nightly backups. Also the Dawn name, logo, and themes, and the plans for the screens, auto-trading, and trading hours.

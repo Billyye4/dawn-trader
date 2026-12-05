@@ -1,99 +1,202 @@
-import { DawnLogo } from "@/components/DawnLogo";
-import { ThemeSwitcher } from "@/components/ThemeSwitcher";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
-import { THEMES } from "@/lib/themes";
+import Link from "next/link";
+import { connection } from "next/server";
+import { Suspense } from "react";
+import { ChartCandlestick, CircleAlert, CircleCheck, DatabaseBackup, Layers, RefreshCw, ShieldCheck } from "lucide-react";
+import { AreaLine } from "@/components/charts/AreaLine";
+import { Empty, Panel, pnlClass } from "@/components/screen";
+import { db } from "@/lib/db";
+import { accountSummary, health, latestPositions, recentActivity, type ActivityItem } from "@/lib/dashboard/today";
+import { ago, cost, etLongDate, etWhen, money, signedMoney, signedPercent } from "@/lib/format";
+import { etParts } from "@/lib/worker/schedule";
 
-// Phase 0 home page: brand and theme preview. Real data arrives in phases 1 and 2.
+// Today: what changed and whether to trust it (docs/DESIGN.md, "Today").
+// Proposals and risk usage join in phases 4 and 5.
 
-const SAMPLE_ROWS = [
-  { symbol: "NVDA", change: 2.4 },
-  { symbol: "TSLA", change: -1.1 },
-  { symbol: "MSFT", change: 0.6 },
-];
-
-function formatChange(change: number) {
-  const sign = change > 0 ? "+" : change < 0 ? "−" : "";
-  return `${sign}${Math.abs(change).toFixed(1)}%`;
-}
-
-function SampleCard() {
+export default function TodayPage() {
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Watchlist</CardTitle>
-        <CardDescription>Sample data</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <ul className="space-y-2">
-          {SAMPLE_ROWS.map((row) => (
-            <li key={row.symbol} className="flex justify-between text-sm">
-              <span className="font-medium">{row.symbol}</span>
-              <span className={row.change >= 0 ? "text-gain" : "text-loss"}>
-                {formatChange(row.change)}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </CardContent>
-      <CardFooter className="gap-2">
-        <Button className="flex-1" disabled>
-          Approve
-        </Button>
-        <Button variant="outline" className="flex-1" disabled>
-          Reject
-        </Button>
-      </CardFooter>
-    </Card>
+    <Suspense fallback={<TodaySkeleton />}>
+      <Today />
+    </Suspense>
   );
 }
 
-export default function Home() {
+function greeting(now: Date): string {
+  const hour = Math.floor(etParts(now).minutes / 60);
+  if (hour < 12) return "Good morning";
+  if (hour < 18) return "Good afternoon";
+  return "Good evening";
+}
+
+async function Today() {
+  // Read the database on every request, not once at build time.
+  await connection();
+  const now = new Date();
+  const [summary, activity, status, positions] = await Promise.all([
+    accountSummary(db, now),
+    recentActivity(db, now),
+    health(db, now),
+    latestPositions(db, now),
+  ]);
+
   return (
-    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-10 px-4 py-10">
-      <header className="flex flex-wrap items-center justify-between gap-4">
-        <DawnLogo size={40} />
-        <ThemeSwitcher />
-      </header>
-
-      <section className="grid gap-6 md:grid-cols-[1fr_280px]">
-        <div className="space-y-3">
-          <h1 className="text-2xl font-medium">Proposals at dawn, decisions in code.</h1>
-          <p className="text-muted-foreground">
-            Phase 0 scaffold. The watchlist, charts, and portfolio arrive in phases 1 and 2.
-            The card shows how the active theme handles gains, losses, and actions. Approvals
-            are disabled until phase 5.
-          </p>
-        </div>
-        <SampleCard />
-      </section>
-
-      <section aria-labelledby="themes-heading" className="space-y-4">
-        <h2 id="themes-heading" className="text-lg font-medium">
-          Themes
-        </h2>
-        <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {THEMES.map((t) => (
-            <li
-              key={t.id}
-              data-theme={t.id}
-              className="flex flex-col gap-3 rounded-xl border bg-background p-4 text-foreground"
-            >
-              <DawnLogo size={32} />
-              <span className="text-sm text-muted-foreground">{t.name}</span>
-              <div className="flex gap-1.5" aria-hidden="true">
-                {["sun", "glow", "ink", "surface"].map((token) => (
+    <div className="flex flex-col gap-7">
+      <section aria-label="Account" className="flex flex-col gap-4">
+        <span className="text-muted-foreground">
+          {greeting(now)} · {etLongDate(now)}
+        </span>
+        {summary ? (
+          <>
+            <div className="flex flex-col gap-2.5">
+              <h1 className="text-[56px] leading-none font-light tracking-[-0.03em]">
+                <span className="sr-only">Account value </span>
+                {money(summary.value).split(".")[0]}
+                <span className="text-muted-foreground">.{money(summary.value).split(".")[1]}</span>
+              </h1>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">
+                {summary.change && (
                   <span
-                    key={token}
-                    className="h-5 w-5 rounded-full border"
-                    style={{ background: `var(--dawn-${token})` }}
-                  />
-                ))}
+                    className={`rounded-full px-2.5 py-1 font-medium ${pnlClass(summary.change.amount)} ${
+                      summary.change.amount > 0 ? "bg-gain/12" : summary.change.amount < 0 ? "bg-loss/12" : "bg-accent"
+                    }`}
+                  >
+                    {signedMoney(summary.change.amount)} · {signedPercent(summary.change.fraction)} today
+                  </span>
+                )}
+                <span className="text-muted-foreground">
+                  Cash {money(summary.cash)} · as of {ago(summary.ts, now)}
+                </span>
               </div>
-            </li>
-          ))}
-        </ul>
+            </div>
+            <AreaLine
+              values={summary.history.map((p) => p.value)}
+              label={`Account value over the last 30 days, from ${money(summary.history[0]?.value ?? 0)} to ${money(summary.value)}`}
+            />
+          </>
+        ) : (
+          <>
+            <h1 className="text-[56px] leading-none font-light tracking-[-0.03em] text-muted-foreground">$—</h1>
+            <Empty title="No portfolio yet">
+              The worker reads the account on its first run. Start it with <code>npm run worker</code>.
+            </Empty>
+          </>
+        )}
       </section>
-    </main>
+
+      <div className="flex flex-wrap items-stretch gap-5">
+        <Panel title={status.ok ? "All systems normal" : "Needs a look"} labelledBy="health" className="flex-[2_1_440px]">
+          <ul className="flex flex-col">
+            {status.checks.map((c) => (
+              <li key={c.name} className="flex items-start gap-3 py-2.5">
+                {c.ok ? (
+                  <CircleCheck aria-hidden="true" className="mt-0.5 size-[18px] shrink-0 text-glow" />
+                ) : (
+                  <CircleAlert aria-hidden="true" className="mt-0.5 size-[18px] shrink-0 text-loss" />
+                )}
+                <div className="flex flex-1 flex-col gap-0.5">
+                  <span>
+                    <span className="font-medium">{c.name}</span>
+                    <span className="sr-only">{c.ok ? ": OK" : ": problem"}</span>
+                  </span>
+                  <span className="text-sm text-muted-foreground">{c.text}</span>
+                </div>
+                <span className="shrink-0 text-sm text-muted-foreground">{c.at ? ago(c.at, now) : "never"}</span>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+
+        <div className="flex flex-[1_1_260px] flex-col gap-5">
+          <Panel
+            title="Open positions"
+            labelledBy="positions"
+            action={
+              <Link href="/positions" className="text-sm text-glow hover:underline">
+                {positions ? `${positions.positions.length} open` : "None"}
+              </Link>
+            }
+          >
+            {positions && positions.positions.length > 0 ? (
+              <ul className="flex flex-col gap-2 text-sm">
+                {positions.positions.slice(0, 4).map((p) => (
+                  <li key={p.symbol} className="flex justify-between gap-3">
+                    <span>
+                      {p.symbol} <span className="text-muted-foreground">· {money(p.marketValue)}</span>
+                    </span>
+                    {p.pnl === null ? (
+                      <span className="text-muted-foreground">cost pending</span>
+                    ) : (
+                      <span className={pnlClass(p.pnl)}>{signedMoney(p.pnl)}</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {positions ? "No open positions." : "Appears after the first portfolio refresh."}
+              </p>
+            )}
+          </Panel>
+          <Panel title="Claude this month" labelledBy="spend">
+            <p className="text-[28px] leading-none font-light">{cost(status.spend.monthUsd)}</p>
+            <p className="text-sm text-muted-foreground">
+              {status.spend.runs} market data {status.spend.runs === 1 ? "run" : "runs"}. Agent runs join in phase 4.
+            </p>
+          </Panel>
+        </div>
+      </div>
+
+      <section aria-labelledby="activity" className="flex flex-col gap-1">
+        <h2 id="activity" className="mb-2 text-lg font-medium">
+          Activity
+        </h2>
+        {activity.length === 0 ? (
+          <Empty title="Nothing yet">The worker&apos;s refreshes, backups, and restore checks show here as they happen.</Empty>
+        ) : (
+          <ul className="flex flex-col">
+            {activity.map((a) => (
+              <ActivityRow key={`${a.kind}-${a.at.getTime()}`} item={a} now={now} />
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
+
+const ICONS = { quotes: RefreshCw, portfolio: Layers, bars: ChartCandlestick, backup: DatabaseBackup, verify: ShieldCheck };
+
+function ActivityRow({ item, now }: { item: ActivityItem; now: Date }) {
+  const failed = item.status === "failed";
+  const Icon = failed ? CircleAlert : ICONS[item.kind];
+  return (
+    <li className="flex items-center gap-3.5 py-2.5">
+      <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-full bg-card">
+        <Icon className={`size-[18px] ${failed ? "text-loss" : "text-glow"}`} strokeWidth={2} />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className={failed ? "text-loss" : ""}>{item.title}</span>
+        {(item.detail || item.costUsd > 0) && (
+          <span className="text-muted-foreground">
+            {item.detail ? ` · ${item.detail}` : ""}
+            {item.costUsd > 0 ? ` · ${cost(item.costUsd)}` : ""}
+          </span>
+        )}
+      </span>
+      <span className="shrink-0 text-sm text-muted-foreground">{etWhen(item.at, now)}</span>
+    </li>
+  );
+}
+
+function TodaySkeleton() {
+  return (
+    <div aria-busy="true" aria-label="Loading" className="flex animate-pulse flex-col gap-7">
+      <div className="h-5 w-64 rounded-full bg-card" />
+      <div className="h-14 w-72 rounded-2xl bg-card" />
+      <div className="h-[180px] rounded-[22px] bg-card/60" />
+      <div className="flex gap-5">
+        <div className="h-64 flex-[2] rounded-[22px] bg-card" />
+        <div className="h-64 flex-1 rounded-[22px] bg-card" />
+      </div>
+    </div>
   );
 }

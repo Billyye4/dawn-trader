@@ -16,7 +16,7 @@ No sidebar. The page uses the full width, with a slim header at the top and a fl
 **Header, on every screen:**
 
 - The Dawn logo, which goes to Today.
-- Session: "Regular hours, until 4:00 PM ET", or the extended or overnight session. Hours come from the broker.
+- Session: "Regular hours · until 4:00 PM ET", or the extended or overnight session. Hours come from the broker; until there is a tool for them, the pill works from the clock (regular hours and weekends, no holidays) and names no extended session.
 - Auto-trading status: off, on, or "on from" a time.
 - The kill switch, a small red power button on the right. When it's on, a banner across the top of every screen says "Entries stopped. Exits still running."
 

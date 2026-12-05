@@ -5,6 +5,9 @@ import { symbolSchema } from "@/lib/ingest/types";
 // considers. Removing a symbol only takes it off the list: its stored bars and
 // quotes stay, because past screens and backtests refer to them.
 
+/** The watchlist's size limit on the Markets screen. Each symbol adds a little to every quote refresh. */
+export const MAX_WATCHLIST = 50;
+
 export interface WatchlistChange {
   changed: string[];
   unchanged: string[];
