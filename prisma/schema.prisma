@@ -122,6 +122,7 @@ model ScreenRun {
   sourceIngestId    Int?
   watchlistKey      String
   results           ScreenResult[]
+  activeFor         ScreenState[]
   @@index([kind, ts])
 }
 
@@ -160,4 +161,10 @@ model BacktestResult {
   trades           Json
   result           ScreenResult @relation(fields: [screenResultId], references: [id], onDelete: Cascade)
   @@unique([screenResultId, period])
+}
+
+model ScreenState {
+  kind  String @id // "live"; replay never replaces the current live snapshot
+  runId Int
+  run   ScreenRun @relation(fields: [runId], references: [id], onDelete: Cascade)
 }

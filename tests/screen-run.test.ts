@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { runScreen, screenTick } from "@/lib/screen/run";
+import { currentScreenRun, runScreen, screenTick } from "@/lib/screen/run";
 import { testDb } from "./helpers/db";
 
 const { db, close } = testDb();
@@ -79,4 +79,62 @@ describe("screen run storage and replay", () => {
     expect(await screenTick(db, now)).not.toBeNull();
     expect(await screenTick(db, new Date("2026-12-06T18:00:00Z"))).not.toBeNull();
   });
+});
+
+describe("active live snapshots", () => {
+  it("restores a cached watchlist without retaining removed symbols or repeating worker runs", async () => {
+    await setup();
+    await db.ingestRun.create({ data: { kind: "bars", provider: "test", startedAt: now, status: "ok" } });
+    const first = await runScreen(db, { asOf: now });
+    await db.symbol.create({ data: { symbol: "FICTC" } });
+    const added = await runScreen(db, { asOf: now });
+    await db.symbol.update({ where: { symbol: "FICTC" }, data: { onWatchlist: false } });
+    const restored = await runScreen(db, { asOf: now });
+    expect(restored.id).toBe(first.id);
+    expect(added.id).not.toBe(first.id);
+    expect(await db.screenRun.count()).toBe(2);
+    expect((await currentScreenRun(db))!.id).toBe(first.id);
+    const rows = await db.screenResult.findMany({ where: { screenRunId: (await currentScreenRun(db))!.id } });
+    expect(rows.map(r => r.symbol).sort()).toEqual(["FICTA", "FICTB"]);
+    expect((await db.screenRun.findUnique({ where: { id: first.id } }))!.ts).toEqual(first.ts);
+    expect(await screenTick(db, now)).toBeNull();
+    expect(await screenTick(db, now)).toBeNull();
+  });
+  it("reactivates original data after a bar revision is reverted", async () => {
+    await setup();
+    const first = await runScreen(db, { asOf: now });
+    const where = { symbol: "FICTA", ts: new Date("2026-12-04") };
+    await db.bar.updateMany({ where, data: { volume: 1 } });
+    await runScreen(db, { asOf: now });
+    await db.bar.updateMany({ where, data: { volume: 100 } });
+    expect((await runScreen(db, { asOf: now })).id).toBe(first.id);
+    expect((await currentScreenRun(db))!.id).toBe(first.id);
+    expect(await db.screenRun.count()).toBe(2);
+  });
+  it("neither new nor cached replay replaces the active live snapshot", async () => {
+    await setup();
+    const asOf = new Date("2026-11-01T12:00:00Z");
+    await runScreen(db, { asOf, kind: "replay" });
+    expect(await currentScreenRun(db)).toBeNull();
+    const live = await runScreen(db, { asOf: now });
+    await runScreen(db, { asOf, kind: "replay" });
+    expect((await currentScreenRun(db))!.id).toBe(live.id);
+  });
+  it("falls back to existing live history before any active pointer has been set", async () => {
+    await setup();
+    const run = await runScreen(db, { asOf: now });
+    await db.screenState.deleteMany();
+    expect((await currentScreenRun(db))!.id).toBe(run.id);
+  });
+});
+
+it("activates every newly computed live run after a cached run was selected", async () => {
+  await setup();
+  const first = await runScreen(db, { asOf: now });
+  expect((await db.screenState.findUnique({ where: { kind: "live" } }))!.runId).toBe(first.id);
+  await runScreen(db, { asOf: now });
+  await db.symbol.create({ data: { symbol: "FICTC" } });
+  const newer = await runScreen(db, { asOf: now });
+  expect(newer.id).not.toBe(first.id);
+  expect((await currentScreenRun(db))!.id).toBe(newer.id);
 });

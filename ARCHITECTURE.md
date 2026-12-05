@@ -164,7 +164,7 @@ Replays the rule set over each symbol's history to ask: when these rules fired b
 - **Rule-set validation with a holdout:** a new rule-set version is tuned only on history before a cutoff date. It is then run once over the stretch after the cutoff, which it was never tuned on (walk-forward testing). Both numbers are stored and shown side by side, and a large gap between them means the rules are overfit. Before running the holdout, the pass criterion is written down in the version's research note (see Research); if it fails, the version is not adopted.
 - **Survivorship bias:** today's watchlist is made of stocks that did well enough to get noticed, which flatters any backtest over them. The holdout and suggestion scoring are the corrections; the screener notes this next to backtest numbers.
 - **Honest labeling:** the in-sample result is optimistic and not predictive. The dashboard says so next to every backtest number. Suggestion scoring (below) is the out-of-sample check on real days.
-- Results are stored per immutable screen snapshot, with a unique hash of rule/config versions, ET observation date, watchlist and OHLCV inputs. Worker runs daily and after successful bar refreshes or watchlist changes; identical inputs reuse results. Replay is explicitly labeled and never replaces the default live run. Training positions still open at the cutoff remain pending. Positions are non-overlapping per symbol, and expire after 20 observed bars. Full per-trade outcomes are retained.
+- Results are stored per immutable screen snapshot, with a unique hash of rule/config versions, ET observation date, watchlist and OHLCV inputs. Worker runs daily and after successful bar refreshes or watchlist changes; identical inputs reuse results. Replay is explicitly labeled and never replaces the default live run. `ScreenState` tracks which live snapshot is active, including when a prior cached snapshot is restored; the worker and Screener use this selection rather than the highest snapshot id. Training positions still open at the cutoff remain pending. Positions are non-overlapping per symbol, and expire after 20 observed bars. Full per-trade outcomes are retained.
 
 ### 4. Agent runner
 
@@ -321,6 +321,7 @@ Prisma models, in `prisma/schema.prisma`.
 | `IngestRun` | `kind` (bars, quotes, or portfolio), `provider`, `startedAt`, `finishedAt`, `status`, `written`, `rejected`, `costUsd`, `detail` |
 | `MaintenanceRun` | `kind` (backup or verify), `startedAt`, `finishedAt`, `status`, `file`, `detail` |
 | `ScreenRun` | `id`, `ts`, `ruleSetVersion` |
+| `ScreenState` | `kind` (live), `runId`; the active live snapshot, independent of snapshot creation order |
 | `ScreenResult` | `screenRunId`, `symbol`, `score`, `indicators` (JSON), `passed`, `failedRule`, `stop`, `target` |
 | `BacktestResult` | `symbol`, `ruleSetVersion`, `period` (in-sample or holdout), `samples`, `hits`, `hitRate`, `hitRateLow` (Wilson lower bound), `avgNetReturnPct`, `costBps`, `computedAt` |
 | `AgentRun` | `id`, `screenRunId`, `startedAt`, `finishedAt`, `status`, `sessionId`, `costUsd`, `rawResult` |
