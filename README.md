@@ -68,6 +68,7 @@ The app runs at http://127.0.0.1:3000 and listens on localhost only.
 | `npm run db:migrate` | Apply schema changes and create a migration |
 | `npm run db:generate` | Regenerate the Prisma client |
 | `npm run check:changelog` | Check CHANGELOG.md matches the package version |
+| `npm run check:sensitive` | Check staged changes for secrets, personal details, and real account data; `-- --all` checks all history. Runs on its own before every commit and push |
 | `npm run worker` | Refresh market data on a schedule, back up nightly, check a backup weekly |
 | `npm run watchlist` | List the watchlist; `-- add SPY QQQ` or `-- remove QQQ` to change it |
 | `npm run backup` | Back up now; `-- verify` checks the newest backup restores, `-- list` lists them |
@@ -77,3 +78,5 @@ The app runs at http://127.0.0.1:3000 and listens on localhost only.
 ## Secrets
 
 Secrets go in `.env`, which Git ignores. `.env.example` lists every variable with no real values, and `src/lib/env.ts` validates them at startup.
+
+Because the repository is public, a check runs before every commit and every push and refuses secrets, personal details, and real account data (see `scripts/check-sensitive.mjs`). `npm install` turns it on. To have it also look for your name or personal email, list them, one per line, in `.sensitive-terms` at the repo root; Git ignores that file.

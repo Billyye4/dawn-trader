@@ -1,0 +1,4 @@
+#!/bin/sh
+# Blocks secrets, personal details, and real account data from being committed.
+# See scripts/check-sensitive.mjs. Installed by `npm install` (core.hooksPath).
+exec node scripts/check-sensitive.mjs

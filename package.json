@@ -18,7 +18,9 @@
     "probe:robinhood": "tsx scripts/probe-robinhood.ts",
     "watchlist": "tsx scripts/watchlist.ts",
     "backup": "tsx scripts/backup.ts",
-    "demo": "tsx scripts/demo.ts"
+    "demo": "tsx scripts/demo.ts",
+    "prepare": "git config core.hooksPath .githooks",
+    "check:sensitive": "node scripts/check-sensitive.mjs"
   },
   "dependencies": {
     "@prisma/adapter-better-sqlite3": "^7.10.1",

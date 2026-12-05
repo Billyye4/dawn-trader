@@ -459,7 +459,9 @@ Signing would prove a binary came from you and wasn't altered. Without it:
 ### Repository
 
 - Secrets live outside the repo. `.gitignore` covers `.env` and database files from the first commit, and `.env.example` lists variable names with no values.
-- gitleaks runs in CI on every push and as a local pre-commit hook.
+- `scripts/check-sensitive.mjs` runs before every commit and every push (git hooks in `.githooks/`, turned on by `npm install`) and over the whole history in CI. It blocks env files, databases, the `data/` folder, keys, and transcripts; credentials; your home folder path, a non-noreply git email, and anything listed in the git-ignored `.sensitive-terms`; and real account data from this machine (account identifiers from the probe's saved responses and dollar figures from your snapshots), reporting where without printing the value.
+- gitleaks also runs in CI on every push.
+- History was audited on 2026-12-04, through commit 4cbbfe0: no secrets, personal details, or real account data in any commit or tag.
 
 ## Repository layout
 
@@ -498,7 +500,8 @@ dawn-trader/
       tax/              # lot matching, wash sales, set-aside estimate
       replay/           # rerun a past day from stored data
   worker/               # scheduler process, backups, notifications
-  scripts/              # MCP probe, watchlist, backup, demo seed, changelog check
+  scripts/              # MCP probe, watchlist, backup, demo seed, changelog and sensitive-content checks
+  .githooks/            # pre-commit and pre-push: the sensitive-content check
   docs/
     VERSIONING.md
     research/           # one note per research question
@@ -526,7 +529,7 @@ dawn-trader/
 - **Watchlist:** symbol validation, adding and removing without losing stored data.
 - **Agent runner:** fixture CLI outputs covering valid, malformed, empty, and "symbol not a survivor".
 - **Executor:** fake MCP server; a second submit for the same suggestion is refused and a parameter mismatch is rejected.
-- **CI:** `tsc`, ESLint, Vitest, and gitleaks on every push.
+- **CI:** `tsc`, ESLint, Vitest, the sensitive-content check over all history, and gitleaks on every push.
 
 ## Build order
 

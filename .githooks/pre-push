@@ -1,0 +1,4 @@
+#!/bin/sh
+# Checks every commit about to be pushed, in case one skipped the pre-commit
+# check. Git passes the refs being pushed on stdin. See scripts/check-sensitive.mjs.
+exec node scripts/check-sensitive.mjs --pre-push

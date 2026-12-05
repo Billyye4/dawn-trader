@@ -45,6 +45,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Check every commit for secrets and personal details
+        run: node scripts/check-sensitive.mjs --all
+
       - name: Scan for committed secrets
         uses: gitleaks/gitleaks-action@v2
         env:

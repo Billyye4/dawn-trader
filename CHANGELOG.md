@@ -17,6 +17,7 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 - Local request checks before every page and Server Action (`src/proxy.ts`): the Host must be this computer, and changes need a matching Origin, a same-origin fetch, and a per-process session cookie (HttpOnly, SameSite=Strict). Each Server Action checks the session again and validates its input.
 - Pages can't be framed, aren't MIME-sniffed, and send no referrer to other sites.
+- A sensitive-content check runs before every commit and push (git hooks, turned on by `npm install`) and over all history in CI. It blocks env and database files, credentials, personal details, and real account data found on this machine, without printing what it found. All earlier commits pass it.
 
 ## [0.2.0] - 2026-12-04
 

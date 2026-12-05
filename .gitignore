@@ -34,6 +34,9 @@ yarn-error.log*
 # env files (can opt-in for committing if needed)
 .env*
 
+# personal terms for scripts/check-sensitive.mjs
+/.sensitive-terms
+
 # vercel
 .vercel
 
