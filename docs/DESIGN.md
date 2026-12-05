@@ -1,6 +1,6 @@
 # Dawn screen design
 
-Status: draft, 2026-12-04. Screens, navigation, key flows, and visual rules for the dashboard. The colors and logo are in [design/brand/README.md](../design/brand/README.md); what each screen does underneath is in [ARCHITECTURE.md](../ARCHITECTURE.md).
+Status: draft, 2026-12-04; updated 2026-12-05. Screens, navigation, key flows, and visual rules for the dashboard. Built so far (0.3.0): the header, the dock, Today (without Needs you and risk usage), Markets (without scores and chart markers), Positions (without stops, targets, and orders), and Settings > Appearance. Every other screen is a placeholder naming the phase that fills it. The colors and logo are in [design/brand/README.md](../design/brand/README.md); what each screen does underneath is in [ARCHITECTURE.md](../ARCHITECTURE.md).
 
 ## Principles
 

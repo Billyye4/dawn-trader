@@ -4,6 +4,10 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Fixed
+
+- CI: the demo seed test no longer times out on GitHub's runners, which failed the checks for the 0.3.0 release commit and tag. The released code was unaffected.
+
 ## [0.3.0] - 2026-12-04
 
 Phase 2: the dashboard. Today, Markets, and Positions read the data phase 1 collects, every other screen has its place, and a demo mode shows it all without a broker account. Also local request checks for the app and a sensitive-content check on every commit and push.

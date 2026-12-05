@@ -461,7 +461,7 @@ Signing would prove a binary came from you and wasn't altered. Without it:
 - Secrets live outside the repo. `.gitignore` covers `.env` and database files from the first commit, and `.env.example` lists variable names with no values.
 - `scripts/check-sensitive.mjs` runs before every commit and every push (git hooks in `.githooks/`, turned on by `npm install`) and over the whole history in CI. It blocks env files, databases, the `data/` folder, keys, and transcripts; credentials; your home folder path, a non-noreply git email, and anything listed in the git-ignored `.sensitive-terms`; and real account data from this machine (account identifiers from the probe's saved responses and dollar figures from your snapshots), reporting where without printing the value.
 - gitleaks also runs in CI on every push.
-- History was audited on 2026-12-04, through commit 4cbbfe0: no secrets, personal details, or real account data in any commit or tag.
+- History was audited by hand on 2026-12-04, through commit 4cbbfe0: no secrets, personal details, or real account data in any commit or tag. Every commit since has passed the pre-commit and pre-push checks, and CI reruns the check over all history on each push.
 
 ## Repository layout
 
@@ -533,15 +533,15 @@ dawn-trader/
 
 ## Build order
 
-| Phase | Deliverable | Done when |
-|---|---|---|
-| 0. Setup | Private repo, Next.js + Prisma scaffold, `.env.example`, CI skeleton | First push is clean and CI passes |
-| 1. Market data | MCP probe, ingest, schema, worker, nightly backups, tests | Watchlist bars and portfolio snapshots refresh on schedule, and a backup restores |
-| 2. Dashboard | Watchlist, chart, portfolio, health panel, first demo seed | You can open it each morning and trust the numbers |
-| 3. Screen and backtest | Indicators, rule set, backtest gate with costs and holdout, screener view, replay | Every watchlist symbol shows a score, a hit-rate range, and why it passed or failed |
-| 4. Agent, suggestions only | Runner, tool server, inbox, scoring, baseline picks, cost limit | Suggestions accumulate with scores next to the baselines; nothing can execute |
-| 5. Live with guardrails | Checklist with property tests, approvals, executor, exit monitor, kill switch, notifications, P/L stats, then auto-trading | One small approved entry and its exit go end to end and show on the chart and in the stats; auto-trading comes last in the phase, off by default |
-| 6. Polish | Electron shell, tax view, finished demo mode, README, screenshots or demo video, full CI | Ready to show in an interview |
+| Phase | Deliverable | Done when | Status |
+|---|---|---|---|
+| 0. Setup | Private repo, Next.js + Prisma scaffold, `.env.example`, CI skeleton | First push is clean and CI passes | Done, 0.1.0 |
+| 1. Market data | MCP probe, ingest, schema, worker, nightly backups, tests | Watchlist bars and portfolio snapshots refresh on schedule, and a backup restores | Done, 0.2.0 |
+| 2. Dashboard | Watchlist, chart, portfolio, health panel, first demo seed | You can open it each morning and trust the numbers | Built and released in 0.3.0. Not yet run on real data: the live database is empty until the worker runs, and a few mornings of real numbers are the last check |
+| 3. Screen and backtest | Indicators, rule set, backtest gate with costs and holdout, screener view, replay | Every watchlist symbol shows a score, a hit-rate range, and why it passed or failed | Next, starting with the validation-method research note |
+| 4. Agent, suggestions only | Runner, tool server, inbox, scoring, baseline picks, cost limit | Suggestions accumulate with scores next to the baselines; nothing can execute | Not started |
+| 5. Live with guardrails | Checklist with property tests, approvals, executor, exit monitor, kill switch, notifications, P/L stats, then auto-trading | One small approved entry and its exit go end to end and show on the chart and in the stats; auto-trading comes last in the phase, off by default | Not started |
+| 6. Polish | Electron shell, tax view, finished demo mode, README, screenshots or demo video, full CI | Ready to show in an interview | Not started |
 
 Phase 5 does not start until the checklist tests pass and a few weeks of phase 4 scores exist.
 
