@@ -168,20 +168,20 @@ Replays the rule set over each symbol's history to ask: when these rules fired b
 
 ### 4. Agent runner
 
-Spawns the Claude CLI in headless mode on a schedule (for example, once before market open and once midday) or on demand from the UI.
+Spawns the Claude CLI in headless mode at the weekday 08:30/12:30 ET slots, or on demand from UI/CLI when explicitly enabled. Phase 4 is implemented (Unreleased); [the operating and scoring policy](docs/research/phase-4-agent.md) defines the defaults and limitations. The agent now uses ONLY the read-only Dawn MCP server under strict configuration. Robinhood still feeds stored data through ingest; direct broker tools are deliberately absent from the agent to avoid identifier exposure and enforce candidate scope.
 
 ```
 claude -p "<run prompt>" \
   --output-format json \
-  --mcp-config agent/mcp.dawn.json \
+  --mcp-config "<temporary per-run MCP config>" --strict-mcp-config \
   --settings <run settings with the bridge gate> \
-  --allowedTools "<read-only Robinhood tools>,mcp__dawn__*" \
+  --allowedTools "mcp__dawn__candidates,mcp__dawn__history,mcp__dawn__performance,mcp__dawn__portfolio" \
   --permission-mode dontAsk \
-  --max-turns 25
+  --max-turns 12 --max-budget-usd 0.50 --tools "" --no-session-persistence
 ```
 
 - **Only sees survivors.** The prompt and the Dawn tool server expose the symbols that passed the screen and the backtest gate, with their scores, stops, and targets.
-- **Read-only by construction.** The Robinhood server comes from the CLI's own setup and the Dawn tool server from `agent/mcp.dawn.json`. The allowlist names only read tools, and the bridge gate runs in explore mode: any arguments, but only tools on the read list, so an order tool is denied even if a prompt mistake lists it.
+- **Read-only by construction.** Only the per-run Dawn server is loaded. The allowlist and dedicated agent hook name its four read tools; SQLite opens read-only and symbol queries are restricted to the frozen survivors. No Robinhood or built-in shell/file/web tools are exposed to this agent.
 - **Narrow output.** The final JSON block must match the zod schema in `src/lib/agent/schema.ts`: symbol (must be a survivor), thesis, risks, and a confidence value. Confidence is logged for later analysis and never used to gate anything. Quantity, limit price, stop, and target come from code, not from this output.
 - **Invalid output** is logged as a failed run and nothing from it is applied.
 - **Baseline picks.** For each agent pick, the runner also records two comparison picks from the same survivors: the top-scoring symbol, and one chosen at random (seeded and logged, so it can be reproduced). They go through suggestion scoring only, never to the checklist or inbox. If the agent doesn't beat them, that's a real finding: the AI budget is better spent elsewhere.
@@ -542,7 +542,7 @@ dawn-trader/
 | 1. Market data | MCP probe, ingest, schema, worker, nightly backups, tests | Watchlist bars and portfolio snapshots refresh on schedule, and a backup restores | Done, 0.2.0 |
 | 2. Dashboard | Watchlist, chart, portfolio, health panel, first demo seed | You can open it each morning and trust the numbers | Built and released in 0.3.0. Not yet run on real data: the live database is empty until the worker runs, and a few mornings of real numbers are the last check |
 | 3. Screen and backtest | Indicators, rule set, backtest gate with costs and holdout, screener view, replay | Every watchlist symbol shows a score, a hit-rate range, and why it passed or failed | Released in 0.4.0. Automated tests and manual demo checks pass, including run-selection fixes; real-data research and rule adoption remain pending |
-| 4. Agent, suggestions only | Runner, tool server, inbox, scoring, baseline picks, cost limit | Suggestions accumulate with scores next to the baselines; nothing can execute | Not started |
+| 4. Agent, suggestions only | Runner, tool server, inbox, scoring, baseline picks, cost limit | Suggestions accumulate with scores next to the baselines; nothing can execute | Implemented on phase-4-suggestions (Unreleased); synthetic tests and demo fixtures verified, live-model integration and real-data track record pending |
 | 5. Live with guardrails | Checklist with property tests, approvals, executor, exit monitor, kill switch, notifications, P/L stats, then auto-trading | One small approved entry and its exit go end to end and show on the chart and in the stats; auto-trading comes last in the phase, off by default | Not started |
 | 6. Polish | Electron shell, tax view, finished demo mode, README, screenshots or demo video, full CI | Ready to show in an interview | Not started |
 

@@ -1,3 +1,4 @@
+import { budgetUsage } from "@/lib/agent/budget";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { etParts, etToUtc, inRefreshWindow } from "@/lib/worker/schedule";
 
@@ -268,7 +269,7 @@ export async function health(db: PrismaClient, now: Date): Promise<Health> {
   return {
     ok: checks.every((c) => c.ok),
     checks,
-    spend: { monthUsd: spend._sum.costUsd ?? 0, runs: spend._count },
+    spend: { monthUsd: (await budgetUsage(db, now)).totalUsd, runs: spend._count },
   };
 }
 

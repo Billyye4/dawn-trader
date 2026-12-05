@@ -17,6 +17,8 @@ import type { MarketDataProvider } from "@/lib/ingest/types";
 import { backupFolderFor } from "@/lib/backup/backup";
 import type { JobKind, MaintenanceKind } from "@/lib/worker/schedule";
 import { maintenanceTick, tick } from "@/lib/worker/tick";
+import { agentMaintenance } from "@/lib/agent/maintenance";
+import { agentConfig } from "@/lib/agent/config";
 import { screenTick } from "@/lib/screen/run";
 
 const TICK_MS = 30_000;
@@ -81,9 +83,12 @@ async function main() {
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
 
+  // Validate agent config even when scheduled model runs are disabled.
+  agentConfig();
   const backups = backupFolderFor(env.DATABASE_URL);
   log(`worker started, provider ${provider.name}, backups in ${backups}`);
   const attempts = new Map<JobKind, number>();
+  let scoreStamp = "";
   const maintenanceAttempts = new Map<MaintenanceKind, number>();
   try {
     while (!stopping) {
@@ -102,6 +107,11 @@ async function main() {
         for (const m of await maintenanceTick(db, backups, new Date(), maintenanceAttempts)) {
           log(`${m.kind}: ${m.status}${m.file ? `, ${m.file}` : ""}${m.detail ? `, ${m.detail}` : ""}`);
         }
+        try {
+          const research = await agentMaintenance(db, new Date(), scoreStamp);
+          scoreStamp = research.stamp;
+          if (research.scored) log("research scores: " + research.scored);
+        } catch { log("agent research maintenance failed; retrying next tick"); }
       } catch (err) {
         // A database error shouldn't kill the worker; the next tick tries again.
         log(`tick failed: ${err instanceof Error ? err.message : err}`);

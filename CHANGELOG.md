@@ -4,6 +4,15 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Added
+
+- Phase 4 research agent: versioned strict output, eligible-candidate validation, audited runs, atomic suggestion/baseline groups, reproducible random seeds, and abstention.
+- A read-only Dawn MCP server using the official SDK and read-only SQLite. Claude runs with only its four scoped tools, no shell/file/web tools, strict MCP configuration, and a gate hook.
+- A suggestions-only Inbox and Agent dashboard with runs, cost/reservations, baseline comparisons, and pending/scored horizons.
+- Monthly agent admission budget, per-run reservations and CLI caps, concurrent-run exclusion, conservative unknown-cost handling, and explicit recovery/usage settlement commands.
+- Worker research scheduling and idempotent 1/5/20-session scoring versus SPY, with SPY benchmark ingest and backfill for new symbols.
+- Explicit fictional agent/demo benchmark fixtures, plus model-free unit, process-level gate, MCP protocol and read-only persistence tests.
+
 ## [0.4.0] - 2026-12-05
 
 Phase 3: deterministic screening and backtesting, with stored research snapshots, replay, and a Screener validated through automated tests and manual demo testing.

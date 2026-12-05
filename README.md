@@ -34,7 +34,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and build plan, [CHANGELOG
 
 ## Status
 
-Version 0.4.0. Market data, dashboard, and phase 3 screening/backtesting are built. Screener shows versioned scores, rule failures, in-sample and retrospective holdout results, stored runs, and replay. Automated tests and manual demo checks pass, including the follow-up run-selection fixes. Data comes from Robinhood through read-only Claude CLI calls; nothing can place an order yet. Real-data validation and rule adoption remain pending. Next is phase 4: the suggestions agent, inbox, scoring, and baselines. See the build order in [ARCHITECTURE.md](ARCHITECTURE.md#build-order).
+Version 0.4.0. Market data, dashboard, and phase 3 screening/backtesting are built. Screener shows versioned scores, rule failures, in-sample and retrospective holdout results, stored runs, and replay. Automated tests and manual demo checks pass, including the follow-up run-selection fixes. Data comes from Robinhood through read-only Claude CLI calls; nothing can place an order yet. Real-data validation and rule adoption remain pending. Phase 4 is implemented on the task branch (Unreleased): the read-only suggestions agent, inbox, scoring, baselines, and budget controls. Live-model integration remains pending. See the build order in [ARCHITECTURE.md](ARCHITECTURE.md#build-order).
 
 To look around without a Robinhood account, run `npm run demo`: it builds a separate database of made-up companies with generated prices and opens the app at http://127.0.0.1:3001, with a "Demo data" banner on every screen.
 
@@ -70,6 +70,7 @@ The app runs at http://127.0.0.1:3000 and listens on localhost only.
 | `npm run check:changelog` | Check CHANGELOG.md matches the package version |
 | `npm run check:sensitive` | Check staged changes for secrets, personal details, and real account data; `-- --all` checks all history. Runs on its own before every commit and push |
 | `npm run worker` | Refresh market data on a schedule, back up nightly, check a backup weekly |
+| `npm run agent` | Request research suggestions; `-- --score` scores pending horizons without model calls |
 | `npm run screen` | Screen stored bars and persist both period backtests; `-- --as-of YYYY-MM-DD` creates a replay |
 | `npm run watchlist` | List the watchlist; `-- add SPY QQQ` or `-- remove QQQ` to change it |
 | `npm run backup` | Back up now; `-- verify` checks the newest backup restores, `-- list` lists them |
@@ -83,6 +84,23 @@ Back up first (`npm run backup`), then apply the additive tables with `node node
 The initial `trend-v1` rules remain experimental. The [validation protocol](docs/research/phase-3-validation.md) records costs, the fixed holdout cutoff, gates, and limitations. No rule version has been adopted for trading. The first dense Screener uses a semantic HTML table; a table library can be added when interactive sorting and filtering need it.
 
 For issues, branches, review, and PRs, see [CONTRIBUTING.md](CONTRIBUTING.md). Draft phase 3 issue and PR descriptions are in [docs/development](docs/development/).
+
+## Phase 4 (Unreleased)
+
+Inbox shows agent suggestions only; Agent shows run status, costs/reservations, and 1/5/20-session results against top-score and random baselines. There are no approval or execution controls yet.
+
+The agent is off by default, and is always disabled on a demo database. To enable real, paid research after the worker has collected prices and a current screen has eligible candidates, set these in .env and restart:
+
+```dotenv
+DAWN_AGENT_ENABLED="true"
+DAWN_AGENT_MODEL="sonnet"
+DAWN_AGENT_MONTHLY_USD="10"
+DAWN_AGENT_MAX_RUN_USD="0.50"
+```
+
+Run on demand with `npm run agent` or the Agent button. The worker checks the pre-open and midday slots. `npm run agent -- --score` scores pending horizons without calling Claude. Fresh candidate and SPY quotes are required; missing, stale, or ineligible inputs are logged as skipped.
+
+Apply the new migration after backing up: `node node_modules/prisma/build/index.js migrate deploy`. See [phase 4 policy](docs/research/phase-4-agent.md) for exact scoring dates, budget behavior, stranded-run recovery and usage settlement. The live model integration and real-data track record remain unverified until exercised with eligible candidates.
 
 ## Secrets
 

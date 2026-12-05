@@ -1,16 +1,51 @@
 import type { Metadata } from "next";
-import { Placeholder } from "@/components/screen";
-
+import { Suspense } from "react";
+import { connection } from "next/server";
+import { db } from "@/lib/db";
+import { env, isDemoDatabase } from "@/lib/env";
+import { budgetUsage } from "@/lib/agent/budget";
+import { Panel, Empty } from "@/components/screen";
+import { signedPercent } from "@/lib/format";
+import { requestAgentRun } from "./actions";
+import { RunAgentButton } from "./RunAgentButton";
 export const metadata: Metadata = { title: "Agent · Dawn" };
-
-export default function AgentPage() {
-  return (
-    <Placeholder title="Agent" phase="phase 4">
-      <p>
-        Agent runs with their cost and output, this month&apos;s Claude spend against the budget, and the
-        agent&apos;s picks scored against top-score and random baselines.
-      </p>
-      <p>Today already shows this month&apos;s spend on market data.</p>
-    </Placeholder>
-  );
+export default function AgentPage({ searchParams }: PageProps<"/agent">) {
+  return <Suspense fallback={<p aria-busy="true">Loading agent research...</p>}><Agent searchParams={searchParams} /></Suspense>;
+}
+async function Agent({ searchParams }: { searchParams: PageProps<"/agent">["searchParams"] }) {
+  await connection();
+  const params = await searchParams;
+  const [runs, usage, scores] = await Promise.all([
+    db.agentRun.findMany({ orderBy: { id: "desc" }, take: 50, include: { _count: { select: { suggestions: true } } } }),
+    budgetUsage(db, new Date()),
+    db.suggestionScore.findMany({ include: { suggestion: { select: { source: true } } } }),
+  ]);
+  const demo = isDemoDatabase(env.DATABASE_URL);
+  return <div className="flex flex-col gap-7">
+    <div className="flex flex-wrap items-center justify-between gap-4"><h1 className="text-[40px] font-light tracking-tight">Agent</h1>
+      <form action={requestAgentRun}><RunAgentButton disabled={demo || !env.DAWN_AGENT_ENABLED} /></form></div>
+    <p className="text-sm text-muted-foreground">{demo ? "Demo fixtures only; the model is disabled." : env.DAWN_AGENT_ENABLED ? "Read-only research agent enabled." : "Agent disabled. Set DAWN_AGENT_ENABLED=true in .env and restart to enable paid model runs."}</p>
+    <Panel title="Monthly Claude budget" labelledBy="budget">
+      <p className="text-3xl font-light">${usage.totalUsd.toFixed(2)} / ${env.DAWN_AGENT_MONTHLY_USD.toFixed(2)}</p>
+      <p className="text-sm text-muted-foreground">Agent charged/reserved ${usage.agentUsd.toFixed(2)} · observed data-ingest cost ${usage.ingestUsd.toFixed(2)} · per-run cap ${env.DAWN_AGENT_MAX_RUN_USD.toFixed(2)}.</p>
+      {(usage.unknownAgent || usage.unknownIngest) && <p role="status" className="text-sm">Unresolved usage blocks new agent runs. Check local usage before settling a failed run.</p>}
+    </Panel>
+    <Panel title="Agent versus baselines" labelledBy="comparisons">
+      <p className="text-sm text-muted-foreground">Paired choices from the same surviving set. Returns are hypothetical price moves, not executed trading performance. Benchmark: SPY (a generated demo benchmark in demo mode).</p>
+      <div className="overflow-x-auto"><table className="w-full text-sm"><caption className="sr-only">Scored suggestions by source and horizon</caption>
+        <thead><tr>{["Source", "Horizon", "Scored", "Positive excess", "Mean excess"].map(h => <th key={h} className="px-3 py-2 text-left font-medium">{h}</th>)}</tr></thead>
+        <tbody>{["agent", "top_score", "random"].flatMap(source => [1, 5, 20].map(days => {
+          const rows = scores.filter(s => s.suggestion.source === source && s.horizonDays === days);
+          const mean = rows.length ? rows.reduce((a, r) => a + r.excessReturnPct, 0) / rows.length : null;
+          return <tr key={source + days}><td className="px-3 py-2">{source.replace("_", " ")}</td><td>{days} sessions</td><td>{rows.length}</td><td>{rows.length ? (100 * rows.filter(r => r.excessReturnPct > 0).length / rows.length).toFixed(0) + "%" : "—"}</td><td>{mean === null ? "pending" : signedPercent(mean / 100)}</td></tr>;
+        }))}</tbody></table></div>
+    </Panel>
+    <Panel title="Recent runs" labelledBy="runs">
+      {!runs.length ? <Empty title="No runs logged">The worker checks the pre-open and midday slots on weekdays. It skips empty candidate sets without starting Claude.</Empty> :
+      <ul className="space-y-4">{runs.map(r => <li key={r.id} aria-current={String(r.id) === params.run ? "true" : undefined} className="text-sm">
+        <p className="font-medium">#{r.id} · {r.status} · {r.startedAt.toISOString()} · {r._count.suggestions} picks including baselines</p>
+        <p className="text-muted-foreground">{r.detail ?? r.promptVersion} · {r.costUsd === null ? "cost unresolved; reserved $" + (r.reservedCents / 100).toFixed(2) : "$" + r.costUsd.toFixed(4)}</p>
+      </li>)}</ul>}
+    </Panel>
+  </div>;
 }

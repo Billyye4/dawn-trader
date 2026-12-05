@@ -15,6 +15,10 @@ export const envSchema = z.object({
   // Model alias for bridge runs. The model only relays tool calls, so the cheapest works.
   DAWN_BRIDGE_MODEL: z.string().min(1).optional(),
   // Where nightly backups go. Default: a Dawn folder in your home directory. Keep it outside the repo.
+  DAWN_AGENT_ENABLED: z.enum(["true", "false"]).default("false").transform(v => v === "true"),
+  DAWN_AGENT_MODEL: z.string().min(1).default("sonnet"),
+  DAWN_AGENT_MONTHLY_USD: z.coerce.number().finite().positive().max(1000).default(10),
+  DAWN_AGENT_MAX_RUN_USD: z.coerce.number().finite().positive().max(50).default(0.5),
   DAWN_BACKUP_DIR: z.string().min(1).optional(),
 });
 

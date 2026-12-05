@@ -4,6 +4,7 @@ import { ingestDailyBars, ingestPortfolio, ingestQuotes } from "@/lib/ingest/ing
 import type { PortfolioInput } from "@/lib/ingest/types";
 import { etParts, etToUtc } from "@/lib/worker/schedule";
 
+import { seedAgentDemo } from "./agent-seed";
 import { runScreen } from "@/lib/screen/run";
 
 // Demo data for `npm run demo`: made-up companies with generated prices, run
@@ -115,6 +116,7 @@ export async function seedDemo(db: PrismaClient, now: Date): Promise<{ bars: num
   await ingestPortfolio(db, { provider: provider.at(now), now });
 
   await runScreen(db, { asOf: now });
+  await seedAgentDemo(db, now);
 
   return { bars: await db.bar.count(), snapshots: await db.portfolioSnapshot.count() };
 }

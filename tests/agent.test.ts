@@ -1,0 +1,150 @@
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { testDb } from "./helpers/db";
+import { runScreen } from "@/lib/screen/run";
+import { runAgent, baselineIndices, scheduledAgentKey, type AgentConfig } from "@/lib/agent/run";
+import { budgetUsage } from "@/lib/agent/budget";
+import { validatePicks } from "@/lib/agent/schema";
+import { cliArguments } from "@/lib/agent/cli";
+import { parseEnv } from "@/lib/env";
+const { db, close } = testDb();
+afterAll(close);
+const now = new Date("2026-12-07T14:00:00Z");
+const cfg: AgentConfig = { enabled: true, databaseUrl: "file:test.db", monthlyBudgetUsd: 10, maxRunUsd: 0.5, model: "test" };
+const output = { picks: [{ symbol: "FICTA", thesis: "Synthetic evidence", risks: ["Synthetic uncertainty"], confidence: 0.6 }] };
+const reply = () => ({ raw: JSON.stringify(output), value: output, costUsd: 0.1, sessionId: "fixture-session" });
+const fake = vi.fn(async () => reply());
+beforeEach(async () => {
+  fake.mockClear();
+  await db.agentRun.deleteMany(); await db.screenRun.deleteMany();
+  await db.quote.deleteMany(); await db.bar.deleteMany(); await db.symbol.deleteMany(); await db.ingestRun.deleteMany();
+});
+async function candidates() {
+  await db.symbol.createMany({ data: [{ symbol: "FICTA" }, { symbol: "FICTB" }, { symbol: "SPY", onWatchlist: false }] });
+  const screen = await runScreen(db, { asOf: now });
+  await db.screenResult.updateMany({ where: { screenRunId: screen.id }, data: { eligible: true, passed: true, indicators: { atr14: 1 } } });
+  await db.quote.createMany({ data: ["FICTA", "FICTB", "SPY"].map(symbol => ({
+    symbol, ts: now, last: 100, fetchedAt: now,
+  })) });
+  return screen;
+}
+describe("agent schema and configuration", () => {
+  it("rejects out-of-pool, duplicate, extra order fields and malformed proposals", () => {
+    expect(() => validatePicks(output, ["FICTB"])).toThrow();
+    expect(() => validatePicks({ picks: [output.picks[0], output.picks[0]] }, ["FICTA"])).toThrow();
+    expect(() => validatePicks({ picks: [{ ...output.picks[0], quantity: 100 }] }, ["FICTA"])).toThrow();
+    expect(() => validatePicks({ picks: [{ ...output.picks[0], confidence: NaN }] }, ["FICTA"])).toThrow();
+    expect(validatePicks({ picks: [] }, ["FICTA"])).toEqual([]);
+    expect(parseEnv({ DATABASE_URL: "file:test.db", DAWN_AGENT_ENABLED: "false" }).DAWN_AGENT_ENABLED).toBe(false);
+    expect(() => parseEnv({ DATABASE_URL: "file:test.db", DAWN_AGENT_MAX_RUN_USD: "-1" })).toThrow();
+  });
+  it("restricts CLI tools, MCP servers, persistence and per-run budget", () => {
+    const args = cliArguments("settings", "mcp", 0.5, "test");
+    expect(args).toContain("--strict-mcp-config");
+    expect(args[args.indexOf("--tools") + 1]).toBe("");
+    expect(args[args.indexOf("--max-budget-usd") + 1]).toBe("0.5");
+    expect(args).toContain("--no-session-persistence");
+    expect(args[args.indexOf("--allowedTools") + 1]).not.toMatch(/robinhood|place|Bash/);
+  });
+  it("random baselines reproduce and scheduled slots follow ET and weekends", () => {
+    expect(baselineIndices(5, 123, 10)).toEqual(baselineIndices(5, 123, 10));
+    expect(new Set(baselineIndices(5, 123, 100)).size).toBe(5);
+    expect(scheduledAgentKey(new Date("2026-12-07T13:29:00Z"))).toBeNull();
+    expect(scheduledAgentKey(new Date("2026-12-07T13:30:00Z"))).toBe("2026-12-07:preopen");
+    expect(scheduledAgentKey(new Date("2026-12-07T17:30:00Z"))).toBe("2026-12-07:midday");
+    expect(scheduledAgentKey(new Date("2026-12-06T14:00:00Z"))).toBeNull();
+  });
+});
+describe("audited suggestions-only runner", () => {
+  it("skips disabled, demo and empty runs without touching the model", async () => {
+    expect((await runAgent(db, { ...cfg, enabled: false }, fake, now)).status).toBe("skipped");
+    expect((await runAgent(db, { ...cfg, databaseUrl: "file:demo.db" }, fake, now)).status).toBe("skipped");
+    expect((await runAgent(db, cfg, fake, now)).status).toBe("skipped");
+    expect(fake).not.toHaveBeenCalled();
+  });
+  it("requires fresh candidate and benchmark prices", async () => {
+    await candidates();
+    await db.quote.deleteMany({ where: { symbol: "SPY" } });
+    expect((await runAgent(db, cfg, fake, now)).status).toBe("skipped");
+    expect(fake).not.toHaveBeenCalled();
+  });
+  it("atomically logs validated agent/top-score/random triplets and exact model cost", async () => {
+    await candidates();
+    const run = await runAgent(db, cfg, fake, now);
+    expect(run).toMatchObject({ status: "ok", costUsd: 0.1, sessionId: "fixture-session", runningSlot: null });
+    const suggestions = await db.suggestion.findMany({ where: { agentRunId: run.id } });
+    expect(suggestions.map(s => s.source).sort()).toEqual(["agent", "random", "top_score"]);
+    expect(suggestions.every(s => s.status === "proposed")).toBe(true);
+    expect(suggestions.every(s => s.stop === 98 && s.target === 103)).toBe(true);
+    expect((await budgetUsage(db, now)).agentUsd).toBeCloseTo(0.1);
+  });
+  it("rejects invalid output without partial suggestions, while retaining known usage", async () => {
+    await candidates();
+    const run = await runAgent(db, cfg, async () => ({ ...reply(), value: { picks: [{ ...output.picks[0], symbol: "EVIL" }] } }), now);
+    expect(run.status).toBe("failed");
+    expect(run.costUsd).toBe(0.1);
+    expect(await db.suggestion.count()).toBe(0);
+  });
+  it("retains the reservation and blocks follow-up calls after unknown-cost failure", async () => {
+    await candidates();
+    const run = await runAgent(db, cfg, async () => { throw new Error("timeout"); }, now);
+    expect(run).toMatchObject({ status: "failed", costUsd: null, reservedCents: 50 });
+    expect((await budgetUsage(db, now)).unknownAgent).toBe(true);
+    expect((await runAgent(db, cfg, fake, now)).status).toBe("skipped");
+    expect(fake).not.toHaveBeenCalled();
+  });
+  it("reserves the maximum run cost rather than estimated cheap usage", async () => {
+    await candidates();
+    expect((await runAgent(db, { ...cfg, monthlyBudgetUsd: 0.49 }, fake, now)).status).toBe("skipped");
+    expect(fake).not.toHaveBeenCalled();
+  });
+  it("blocks unknown ingest usage and includes known ingest spend", async () => {
+    await candidates();
+    const ingest = await db.ingestRun.create({ data: { provider: "robinhood", kind: "quotes", startedAt: now, status: "failed" } });
+    expect((await runAgent(db, cfg, fake, now)).status).toBe("skipped");
+    await db.ingestRun.update({ where: { id: ingest.id }, data: { costUsd: 9.6 } });
+    expect((await runAgent(db, cfg, fake, now)).status).toBe("skipped");
+    expect(fake).not.toHaveBeenCalled();
+  });
+  it("does not let a second request start while a reserved run is active", async () => {
+    await candidates();
+    let release!: () => void;
+    const slow = vi.fn(async () => { await new Promise<void>(r => { release = r; }); return reply(); });
+    const first = runAgent(db, cfg, slow, now);
+    await vi.waitFor(() => expect(slow).toHaveBeenCalledOnce());
+    expect((await runAgent(db, cfg, fake, now)).status).toBe("skipped");
+    release(); expect((await first).status).toBe("ok");
+    expect(fake).not.toHaveBeenCalled();
+  });
+  it("valid abstention writes no suggestions; repeated scheduled slots do not call again", async () => {
+    await candidates();
+    const abstain = vi.fn(async () => ({ ...reply(), value: { picks: [] } }));
+    const first = await runAgent(db, cfg, abstain, now, "fixed-slot");
+    expect(first.status).toBe("ok");
+    expect((await runAgent(db, cfg, abstain, now, "fixed-slot")).id).toBe(first.id);
+    expect(abstain).toHaveBeenCalledOnce();
+    expect(await db.suggestion.count()).toBe(0);
+  });
+  it("rejects the whole result if the watchlist changes during model work", async () => {
+    await candidates();
+    const run = await runAgent(db, cfg, async () => {
+      await db.symbol.update({ where: { symbol: "FICTA" }, data: { onWatchlist: false } }); return reply();
+    }, now);
+    expect(run.status).toBe("failed");
+    expect(await db.suggestion.count()).toBe(0);
+  });
+});
+
+it("resets budget accounting at the ET month boundary while retaining unresolved in-month cost", async () => {
+  await db.agentRun.create({ data: { startedAt: new Date("2026-12-31T23:00:00Z"), status: "failed",
+    promptVersion: "test", ownerPid: 0, seed: 1, reservedCents: 50 } });
+  expect((await budgetUsage(db, new Date("2027-01-01T04:59:00Z"))).unknownAgent).toBe(true);
+  expect((await budgetUsage(db, new Date("2027-01-01T05:00:00Z"))).totalUsd).toBe(0);
+  expect((await budgetUsage(db, new Date("2027-01-01T05:00:00Z"))).unknownAgent).toBe(false);
+});
+it("records an over-cap reported bill but refuses every resulting suggestion", async () => {
+  await candidates();
+  const run = await runAgent(db, cfg, async () => ({ ...reply(), costUsd: 0.75 }), now);
+  expect(run.status).toBe("failed");
+  expect(run.costUsd).toBe(0.75);
+  expect(await db.suggestion.count()).toBe(0);
+});
