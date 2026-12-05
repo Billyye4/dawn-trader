@@ -208,7 +208,9 @@ describe("markets", () => {
 });
 
 describe("demo seed", () => {
-  it("fills every screen with made-up symbols through the real ingest code", async () => {
+  // Writes about 6,300 rows through the real ingest code: about 4 s here, longer
+  // on CI runners, so it gets more than Vitest's 5 s default.
+  it("fills every screen with made-up symbols through the real ingest code", { timeout: 30_000 }, async () => {
     const { bars, snapshots } = await seedDemo(db, NOW);
     expect(bars).toBeGreaterThan(4000);
     expect(snapshots).toBeGreaterThan(40);
