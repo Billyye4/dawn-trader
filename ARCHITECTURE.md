@@ -136,8 +136,8 @@ Pulls quotes, daily bars, positions, and account balances on a schedule and writ
 - Validates every row before writing (prices positive, high and low consistent, no future timestamps, only requested symbols). A bad row is skipped and counted, never repaired.
 - Idempotent upserts keyed on `(symbol, interval, ts)` so reruns never duplicate bars, and a revised bar overwrites the old one.
 - Every job run is recorded in `IngestRun` with its status, counts, and Claude cost, for the health panel and the budget.
-- The worker schedule (`src/lib/worker/schedule.ts`), from Sunday 8 PM ET to Friday 8 PM ET: quotes every 5 minutes and the portfolio every 15 in regular hours, every 30 and 60 minutes outside them; daily bars once after 4:30 PM ET each weekday. The first bar fetch backfills three years; later ones re-read two weeks. A failed job retries after 5 minutes. These hours are placeholders until session times come from the broker.
-- Robinhood's daily history reaches back five years (1,254 SPY bars on 2026-12-04). At 6:40 PM ET that day, the newest bar was still the day before, so the day's bar may only arrive the next time bars refresh (see open questions).
+- The worker schedule (`src/lib/worker/schedule.ts`), from Sunday 8 PM ET to Friday 8 PM ET: quotes every 5 minutes and the portfolio every 15 in regular hours, every 30 and 60 minutes outside them; daily bars after 4:30 PM ET each weekday and again at 8 AM ET the next morning. The first bar fetch backfills three years; later ones re-read two weeks. A failed job retries after 5 minutes. These hours are placeholders until session times come from the broker.
+- Robinhood's daily history reaches back five years (1,254 SPY bars on 2026-12-04). A day's bar isn't published by the evening: at 6:40 PM and again at 7 PM ET on 2026-12-04, the newest bar was still the day before. The 8 AM refresh picks it up before the pre-open screen runs.
 
 ### 2. Quant screen
 
@@ -292,7 +292,12 @@ Lot matching and wash-sale detection are pure functions, tested against hand-wor
 
 ### 11. Operations
 
-- **Backups:** each night the worker copies the database with SQLite's `VACUUM INTO` to a dated file in a backup folder outside the repo, keeping the last 30. Once a week it opens the newest backup and runs `PRAGMA integrity_check` and the audit hash-chain check, because a backup that was never restored is not known to work.
+- **Backups** (`src/lib/backup/backup.ts`, `npm run backup`):
+  - Each night after 1 AM ET (or at the first chance after, if the machine was off), the worker copies the database with SQLite's `VACUUM INTO` to `dawn-<date>.db`. The copy is written under a temporary name and renamed when complete, so a half-written file never counts.
+  - Backups go to `DAWN_BACKUP_DIR` (default `Dawn/backups` in your home folder), in a subfolder per database, so a demo database never mixes with the real one. The last 30 are kept.
+  - Once a week the worker restores the newest backup into a temporary folder and reads it back: `PRAGMA integrity_check`, the same migrations as the live database, and row counts. The audit hash-chain check joins it in phase 5. A failed check is retried the next day. A backup that was never restored is not known to work.
+  - Each backup and check is recorded in `MaintenanceRun` for the health panel.
+  - To restore: stop the worker and the app, copy the chosen backup over `dawn.db` (keep the old file until you've checked the restored one), delete any `dawn.db-wal` and `dawn.db-shm` next to it, then start the app.
 - **Notifications:** Windows desktop notifications from the worker for "approval waiting", "auto entry placed", "exit filled", "limit hit", "auto-trading switched off", and "system halted". Entry approvals expire, so an unseen suggestion is a lost trade. Notifications say only what needs attention, never amounts, symbols, or account details, and approving always happens in the app. Phone push is optional and off by default, because it sends data through an outside service.
 - **Replay:** `npm run replay -- --date <day> --rules <version>` reruns the pipeline for a past day from stored data: screen, gate, the recorded agent output (or a new run, if asked), and the checklist against that day's stored state. It writes to a separate replay database and has no executor, so it can never place an order. It reproduces bugs and shows how another rule-set version would have behaved.
 - **Demo mode:** `npm run demo` starts the app on a separate demo database seeded with a few months of generated data for fictional ticker symbols: watchlist, screens, suggestions, trades, stats. The agent and executor are disabled and a banner says "Demo data". This lets anyone who clones the public repo see every screen without a Robinhood account. The seed grows phase by phase.
@@ -310,6 +315,7 @@ Prisma models, in `prisma/schema.prisma`.
 | `PortfolioSnapshot` | `ts`, `accountValue`, `cash`, `buyingPower` |
 | `Position` | `snapshotId`, `symbol`, `quantity`, `avgCost` (empty while Robinhood is still reconciling), `marketValue` |
 | `IngestRun` | `kind` (bars, quotes, or portfolio), `provider`, `startedAt`, `finishedAt`, `status`, `written`, `rejected`, `costUsd`, `detail` |
+| `MaintenanceRun` | `kind` (backup or verify), `startedAt`, `finishedAt`, `status`, `file`, `detail` |
 | `ScreenRun` | `id`, `ts`, `ruleSetVersion` |
 | `ScreenResult` | `screenRunId`, `symbol`, `score`, `indicators` (JSON), `passed`, `failedRule`, `stop`, `target` |
 | `BacktestResult` | `symbol`, `ruleSetVersion`, `period` (in-sample or holdout), `samples`, `hits`, `hitRate`, `hitRateLow` (Wilson lower bound), `avgNetReturnPct`, `costBps`, `computedAt` |
@@ -472,6 +478,8 @@ dawn-trader/
       broker/           # CLI bridge, tool lists, response shapes
       ingest/           # MarketDataProvider, fake provider, ingest jobs
       worker/           # schedule and one worker tick
+      backup/           # nightly backups and restore checks
+      watchlist.ts      # add and remove watchlist symbols
       indicators/       # SMA, RSI, ATR: pure functions
       screen/           # rule set, score, stops and targets
       backtest/         # no-look-ahead backtest
@@ -483,7 +491,7 @@ dawn-trader/
       tax/              # lot matching, wash sales, set-aside estimate
       replay/           # rerun a past day from stored data
   worker/               # scheduler process, backups, notifications
-  scripts/              # MCP probe, demo seed, changelog check
+  scripts/              # MCP probe, watchlist, backup, demo seed, changelog check
   docs/
     VERSIONING.md
     research/           # one note per research question
@@ -506,7 +514,9 @@ dawn-trader/
 - **Replay:** replaying a stored day twice gives identical results, and replay has no path to the executor.
 - **Ingest:** a migrated test database per file; idempotent upserts, revised bars, invalid rows skipped with reasons, failed runs recorded; recorded MCP responses as fixtures once the probe has run.
 - **CLI bridge:** the gate's decisions (exact match, once only, key order, string-for-number, unlisted tools), and end-to-end runs through a fake `claude` that executes the real hook scripts: an injected order call is blocked, a missing result fails the run, and a result that skipped the gate discards it.
-- **Worker schedule:** daylight saving, the refresh window edges, bar cutoffs over weekends, and retry backoff.
+- **Worker schedule:** daylight saving, the refresh window edges, bar cutoffs after the close and the next morning, nightly backups and weekly checks, and retry backoff.
+- **Backups:** a backup restores and reads back, a damaged file fails the check, one backup per day, pruning keeps the newest 30 and nothing else is touched.
+- **Watchlist:** symbol validation, adding and removing without losing stored data.
 - **Agent runner:** fixture CLI outputs covering valid, malformed, empty, and "symbol not a survivor".
 - **Executor:** fake MCP server; a second submit for the same suggestion is refused and a parameter mismatch is rejected.
 - **CI:** `tsc`, ESLint, Vitest, and gitleaks on every push.
@@ -555,5 +565,5 @@ Order types: market (share or dollar amounts), limit, stop limit, and stop marke
 7. Which symbols and hours does Robinhood's extended and overnight trading cover through the MCP, and are stop orders accepted outside regular hours?
 8. Auto-trading defaults: its maximum order value and entries per day, the track record it needs, and how many losses in a row switch it off.
 9. Starting values for the risk limits: risk per trade, max order value, concentration, max open positions, daily loss, orders per day.
-10. When does a day's daily bar appear in `get_equity_historicals`? If only the next morning, add a morning bar refresh so the pre-open screen sees yesterday's close.
+10. ~~When does a day's daily bar appear in `get_equity_historicals`?~~ Not by 7 PM ET the same day. Bars now refresh again at 8 AM ET the next morning. Worth confirming over the first week that the morning run always has it.
 11. The first real position: check its fields against the parser, which was written from Robinhood's guide text because the probe's account held nothing.

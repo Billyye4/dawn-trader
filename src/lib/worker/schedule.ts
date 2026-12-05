@@ -5,7 +5,8 @@
 // "Trading hours"): quotes and the portfolio refresh from Sunday 8 PM ET to
 // Friday 8 PM ET, which covers Robinhood's overnight, pre-market, regular, and
 // after-hours sessions; more often in regular hours, less often outside them.
-// Daily bars refresh once after each weekday's close.
+// Daily bars refresh after each weekday's close and again the next morning.
+// The database is backed up nightly and a backup is restore-checked weekly.
 // Holidays aren't modeled; a run on a holiday is harmless.
 
 export type JobKind = "bars" | "quotes" | "portfolio";
@@ -19,6 +20,11 @@ export interface ScheduleConfig {
   portfolioOffHoursEveryMin: number;
   /** ET wall time after which the day's bar is final, in minutes after midnight. */
   barsAfterEtMin: number;
+  /** ET wall time for a second bar fetch the morning after a trading day. */
+  barsMorningEtMin: number;
+  /** ET wall time after which the nightly backup runs. */
+  backupAfterEtMin: number;
+  verifyEveryDays: number;
 }
 
 export const DEFAULT_SCHEDULE: ScheduleConfig = {
@@ -27,6 +33,9 @@ export const DEFAULT_SCHEDULE: ScheduleConfig = {
   quotesOffHoursEveryMin: 30,
   portfolioOffHoursEveryMin: 60,
   barsAfterEtMin: 16 * 60 + 30,
+  barsMorningEtMin: 8 * 60,
+  backupAfterEtMin: 60,
+  verifyEveryDays: 7,
 };
 
 /** Whether this moment is in the regular session (holidays aren't modeled). */
@@ -82,15 +91,47 @@ export function inRefreshWindow(now: Date): boolean {
   return true;
 }
 
-/** The most recent weekday close-plus-delay at or before `now`. */
+/**
+ * The most recent moment daily bars should be fetched, at or before `now`:
+ * after each weekday's close, and again the next morning, because Robinhood
+ * may only publish a day's bar later in the evening.
+ */
 export function lastBarCutoff(now: Date, cfg: ScheduleConfig = DEFAULT_SCHEDULE): Date {
   for (let back = 0; back < 8; back++) {
     const day = etParts(new Date(now.getTime() - back * 24 * 60 * MIN));
-    if (day.weekday === 0 || day.weekday === 6) continue;
-    const cutoff = etToUtc(day.date, cfg.barsAfterEtMin);
-    if (cutoff.getTime() <= now.getTime()) return cutoff;
+    const times: number[] = [];
+    if (day.weekday >= 1 && day.weekday <= 5) times.push(cfg.barsAfterEtMin); // a trading day's close
+    if (day.weekday >= 2 && day.weekday <= 6) times.push(cfg.barsMorningEtMin); // the morning after one
+    const passed = times
+      .map((t) => etToUtc(day.date, t))
+      .filter((cutoff) => cutoff.getTime() <= now.getTime())
+      .sort((a, b) => b.getTime() - a.getTime());
+    if (passed.length > 0) return passed[0];
   }
   throw new Error("No weekday in the last week");
+}
+
+export type MaintenanceKind = "backup" | "verify";
+
+/**
+ * Backups run once a day after 1 AM ET, or at the first chance after that if
+ * the machine was off. The restore check runs weekly, once a backup exists.
+ */
+export function dueMaintenance(
+  now: Date,
+  last: { backup: Date | null; verify: Date | null },
+  cfg: ScheduleConfig = DEFAULT_SCHEDULE,
+): MaintenanceKind[] {
+  const due: MaintenanceKind[] = [];
+  const today = etParts(now);
+  let cutoff = etToUtc(today.date, cfg.backupAfterEtMin);
+  if (cutoff > now) cutoff = etToUtc(etParts(new Date(now.getTime() - 24 * 60 * MIN)).date, cfg.backupAfterEtMin);
+  if (last.backup === null || last.backup < cutoff) due.push("backup");
+  const haveBackup = last.backup !== null || due.includes("backup");
+  if (haveBackup && (last.verify === null || now.getTime() - last.verify.getTime() >= cfg.verifyEveryDays * 24 * 60 * MIN)) {
+    due.push("verify");
+  }
+  return due;
 }
 
 /**

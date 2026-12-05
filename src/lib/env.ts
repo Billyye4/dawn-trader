@@ -14,6 +14,8 @@ export const envSchema = z.object({
   DAWN_CLAUDE_BIN: z.string().min(1).optional(),
   // Model alias for bridge runs. The model only relays tool calls, so the cheapest works.
   DAWN_BRIDGE_MODEL: z.string().min(1).optional(),
+  // Where nightly backups go. Default: a Dawn folder in your home directory. Keep it outside the repo.
+  DAWN_BACKUP_DIR: z.string().min(1).optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;

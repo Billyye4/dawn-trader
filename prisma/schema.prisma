@@ -96,3 +96,16 @@ model IngestRun {
 
   @@index([kind, startedAt])
 }
+
+// Backups and restore checks, for the health panel.
+model MaintenanceRun {
+  id         Int       @id @default(autoincrement())
+  kind       String // "backup" or "verify"
+  startedAt  DateTime
+  finishedAt DateTime?
+  status     String // "running", "ok", "skipped", or "failed"
+  file       String? // backup file name, without its folder
+  detail     String?
+
+  @@index([kind, startedAt])
+}

@@ -20,6 +20,9 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 - Background worker (`npm run worker`) that refreshes quotes, the portfolio, and daily bars on a schedule, one instance at a time.
 - Robinhood market data provider: parses accounts, portfolio, positions, quotes, and daily history from the probe's recorded shapes, and finds the agentic account by Robinhood's own flag. The worker now uses it by default.
 - Each ingest run records its Claude cost.
+- Watchlist command (`npm run watchlist`) to add, remove, and list symbols.
+- Nightly database backups outside the repo, keeping 30, and a weekly check that restores the newest one and reads it back (`npm run backup` to do either by hand).
+- A second daily bar refresh at 8 AM ET, because Robinhood publishes a day's bar after the evening.
 
 ### Changed
 

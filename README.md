@@ -34,7 +34,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and build plan, [CHANGELOG
 
 ## Status
 
-Phase 1 (market data). Dawn reads bars, quotes, and the portfolio from Robinhood through the local Claude CLI, with read-only calls; nothing can place an order yet.
+Phase 1 (market data) is done: Dawn reads bars, quotes, and the portfolio from Robinhood through the local Claude CLI with read-only calls, and backs itself up nightly. Nothing can place an order yet. Next is phase 2, the dashboard.
 
 ## Stack
 
@@ -66,7 +66,9 @@ The app runs at http://127.0.0.1:3000 and listens on localhost only.
 | `npm run db:migrate` | Apply schema changes and create a migration |
 | `npm run db:generate` | Regenerate the Prisma client |
 | `npm run check:changelog` | Check CHANGELOG.md matches the package version |
-| `npm run worker` | Refresh market data on a schedule |
+| `npm run worker` | Refresh market data on a schedule, back up nightly, check a backup weekly |
+| `npm run watchlist` | List the watchlist; `-- add SPY QQQ` or `-- remove QQQ` to change it |
+| `npm run backup` | Back up now; `-- verify` checks the newest backup restores, `-- list` lists them |
 | `npm run probe:robinhood` | Check the Claude CLI and Robinhood setup with read-only calls |
 
 ## Secrets

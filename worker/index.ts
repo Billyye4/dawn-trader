@@ -1,4 +1,5 @@
-// Dawn's background worker: refreshes market data on a schedule.
+// Dawn's background worker: refreshes market data on a schedule, backs up the
+// database nightly, and checks a backup restores once a week.
 //
 //   npm run worker
 //
@@ -13,8 +14,9 @@ import { env } from "@/lib/env";
 import { FakeProvider } from "@/lib/ingest/fake-provider";
 import { RobinhoodProvider } from "@/lib/ingest/robinhood-provider";
 import type { MarketDataProvider } from "@/lib/ingest/types";
-import type { JobKind } from "@/lib/worker/schedule";
-import { tick } from "@/lib/worker/tick";
+import { backupFolderFor } from "@/lib/backup/backup";
+import type { JobKind, MaintenanceKind } from "@/lib/worker/schedule";
+import { maintenanceTick, tick } from "@/lib/worker/tick";
 
 const TICK_MS = 30_000;
 const LOCK = path.resolve("data/worker.lock");
@@ -78,8 +80,10 @@ async function main() {
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
 
-  log(`worker started, provider ${provider.name}`);
+  const backups = backupFolderFor(env.DATABASE_URL);
+  log(`worker started, provider ${provider.name}, backups in ${backups}`);
   const attempts = new Map<JobKind, number>();
+  const maintenanceAttempts = new Map<MaintenanceKind, number>();
   try {
     while (!stopping) {
       try {
@@ -87,6 +91,9 @@ async function main() {
           const extra = r.error ? `, ${r.error}` : r.rejected.length ? `, ${r.rejected.length} rejected` : "";
           const cost = typeof r.costUsd === "number" ? ` ($${r.costUsd.toFixed(4)})` : "";
           log(`${r.kind}: ${r.status}, ${r.written} written${extra}${cost}`);
+        }
+        for (const m of await maintenanceTick(db, backups, new Date(), maintenanceAttempts)) {
+          log(`${m.kind}: ${m.status}${m.file ? `, ${m.file}` : ""}${m.detail ? `, ${m.detail}` : ""}`);
         }
       } catch (err) {
         // A database error shouldn't kill the worker; the next tick tries again.

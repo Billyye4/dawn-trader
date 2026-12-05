@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dueJobs, etParts, etToUtc, inRefreshWindow, lastBarCutoff } from "@/lib/worker/schedule";
+import { dueJobs, dueMaintenance, etParts, etToUtc, inRefreshWindow, lastBarCutoff } from "@/lib/worker/schedule";
 
 const at = (iso: string) => new Date(iso);
 const never = { bars: null, quotes: null, portfolio: null };
@@ -29,10 +29,27 @@ describe("refresh window", () => {
 });
 
 describe("bar cutoff", () => {
-  it("is today's 4:30 PM ET once it has passed, else the previous weekday's", () => {
-    expect(lastBarCutoff(at("2026-12-04T21:31:00Z")).toISOString()).toBe("2026-12-04T21:30:00.000Z"); // Fri
-    expect(lastBarCutoff(at("2026-12-04T15:00:00Z")).toISOString()).toBe("2026-12-03T21:30:00.000Z"); // Fri morning → Thu
-    expect(lastBarCutoff(at("2026-12-07T15:00:00Z")).toISOString()).toBe("2026-12-04T21:30:00.000Z"); // Mon morning → Fri
+  it("falls after each weekday's close and again the next morning", () => {
+    expect(lastBarCutoff(at("2026-12-04T21:31:00Z")).toISOString()).toBe("2026-12-04T21:30:00.000Z"); // Fri 4:31 PM → Fri close
+    expect(lastBarCutoff(at("2026-12-04T15:00:00Z")).toISOString()).toBe("2026-12-04T13:00:00.000Z"); // Fri 10 AM → Fri 8 AM
+    expect(lastBarCutoff(at("2026-12-04T12:00:00Z")).toISOString()).toBe("2026-12-03T21:30:00.000Z"); // Fri 7 AM → Thu close
+    expect(lastBarCutoff(at("2026-12-06T15:00:00Z")).toISOString()).toBe("2026-12-05T13:00:00.000Z"); // Sun → Sat 8 AM, after Fri
+    expect(lastBarCutoff(at("2026-12-07T15:00:00Z")).toISOString()).toBe("2026-12-05T13:00:00.000Z"); // Mon 10 AM: no Monday-morning run
+  });
+});
+
+describe("maintenance", () => {
+  const backupAt = (iso: string) => ({ backup: at(iso), verify: at(iso) });
+
+  it("backs up once a night after 1 AM ET and checks a backup weekly", () => {
+    expect(dueMaintenance(at("2026-12-05T18:00:00Z"), { backup: null, verify: null })).toEqual(["backup", "verify"]);
+    // Backed up at 1:05 AM ET today: nothing until 1 AM tomorrow.
+    expect(dueMaintenance(at("2026-12-05T23:00:00Z"), backupAt("2026-12-05T06:05:00Z"))).toEqual([]);
+    expect(dueMaintenance(at("2026-12-06T05:59:00Z"), backupAt("2026-12-05T06:05:00Z"))).toEqual([]); // 12:59 AM ET
+    expect(dueMaintenance(at("2026-12-06T06:00:00Z"), backupAt("2026-12-05T06:05:00Z"))).toEqual(["backup"]); // 1:00 AM ET
+    // Machine off overnight: the first run of the day catches up.
+    expect(dueMaintenance(at("2026-12-07T14:00:00Z"), { backup: at("2026-12-05T06:05:00Z"), verify: at("2026-12-05T06:06:00Z") })).toEqual(["backup"]);
+    expect(dueMaintenance(at("2026-12-12T06:06:00Z"), { backup: at("2026-12-12T06:01:00Z"), verify: at("2026-12-05T06:06:00Z") })).toEqual(["verify"]);
   });
 });
 
@@ -44,7 +61,8 @@ describe("dueJobs", () => {
   it("refreshes quotes every 5 minutes and the portfolio every 15 in the window", () => {
     const now = at("2026-12-09T15:00:00Z"); // Wed 10 AM ET
     const last = {
-      bars: at("2026-12-08T21:31:00Z"),
+      bars: at("2026-12-09T13:01:00Z"), // this morning's bar run
+
       quotes: at("2026-12-09T14:56:00Z"), // 4 min ago
       portfolio: at("2026-12-09T14:45:00Z"), // 15 min ago
     };
@@ -52,10 +70,13 @@ describe("dueJobs", () => {
     expect(dueJobs(at("2026-12-09T15:01:00Z"), last)).toEqual(["quotes", "portfolio"]);
   });
 
-  it("fetches bars once after the close, not again until the next close", () => {
-    const last = { bars: at("2026-12-04T21:35:00Z"), quotes: at("2026-12-04T21:35:00Z"), portfolio: at("2026-12-04T21:35:00Z") };
-    expect(dueJobs(at("2026-12-05T18:00:00Z"), last)).toEqual([]); // Saturday: nothing
-    expect(dueJobs(at("2026-12-08T21:31:00Z"), { ...last, quotes: at("2026-12-08T21:30:00Z"), portfolio: at("2026-12-08T21:30:00Z") })).toEqual(["bars"]);
+  it("fetches bars after the close and once more the next morning, then waits", () => {
+    const fri = { bars: at("2026-12-04T21:35:00Z"), quotes: at("2026-12-04T21:35:00Z"), portfolio: at("2026-12-04T21:35:00Z") };
+    expect(dueJobs(at("2026-12-05T12:00:00Z"), fri)).toEqual([]); // Sat 7 AM: nothing yet
+    expect(dueJobs(at("2026-12-05T18:00:00Z"), fri)).toEqual(["bars"]); // Sat 1 PM: the morning-after run
+    const sat = { ...fri, bars: at("2026-12-05T18:01:00Z") };
+    expect(dueJobs(at("2026-12-07T15:00:00Z"), { ...sat, quotes: at("2026-12-07T14:58:00Z"), portfolio: at("2026-12-07T14:50:00Z") })).toEqual([]); // Mon 10 AM
+    expect(dueJobs(at("2026-12-07T21:31:00Z"), { ...sat, quotes: at("2026-12-07T21:30:00Z"), portfolio: at("2026-12-07T21:30:00Z") })).toEqual(["bars"]); // Mon close
   });
 });
 
