@@ -4,6 +4,10 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-04
+
+Phase 1: market data, read from Robinhood through the local Claude CLI, with nightly backups. Also the Dawn name, logo, and themes, and the plans for the screens, auto-trading, and trading hours.
+
 ### Added
 
 - Versioning rules (`docs/VERSIONING.md`), this changelog, and a CI check that keeps them in step with `package.json`.
@@ -54,5 +58,6 @@ Phase 0: setup.
 - CI on every push: typecheck, lint, tests, production build, and a gitleaks secret scan.
 - `ARCHITECTURE.md` describing the design and build plan.
 
-[Unreleased]: https://github.com/Billyye4/dawn-trader/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Billyye4/dawn-trader/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Billyye4/dawn-trader/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Billyye4/dawn-trader/releases/tag/v0.1.0
