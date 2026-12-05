@@ -67,6 +67,9 @@ A list of proposals on the left and the selected one on the right.
 
 ### Screener
 
+Implemented in phase 3 (Unreleased): a native run picker, three-stage screen/gate funnel, semantic HTML table, expandable rules and indicators, and both historical period results. Proposed/approved counts join in later phases. The table also names pending observations and net costs; rule versions are explicitly experimental.
+
+
 - Run picker, defaulting to the latest.
 - Funnel: watchlist → passed screen → passed gate → proposed → approved.
 - Table: symbol, score, result (passed, or the first failed rule), hit-rate range, samples, and holdout result.

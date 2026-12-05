@@ -1,0 +1,26 @@
+name: Feature or build phase
+description: Track a concrete change with acceptance criteria.
+title: "[Feature] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and intended behavior
+      description: Describe the user-visible outcome and the scope.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: List observable conditions that make the work complete.
+      placeholder: "- [ ] ..."
+    validations:
+      required: true
+  - type: textarea
+    id: validation
+    attributes:
+      label: Validation
+      description: Tests, demo checks, migrations, and research assumptions.
+    validations:
+      required: true

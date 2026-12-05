@@ -109,3 +109,55 @@ model MaintenanceRun {
 
   @@index([kind, startedAt])
 }
+
+model ScreenRun {
+  id                Int      @id @default(autoincrement())
+  ts                DateTime
+  asOf              DateTime
+  kind              String
+  ruleSetVersion    String
+  validationVersion String
+  config            Json
+  cacheKey          String   @unique
+  sourceIngestId    Int?
+  watchlistKey      String
+  results           ScreenResult[]
+  @@index([kind, ts])
+}
+
+model ScreenResult {
+  id           Int      @id @default(autoincrement())
+  screenRunId  Int
+  symbol       String
+  barAt        DateTime?
+  score        Float
+  indicators   Json
+  rules        Json
+  passed       Boolean
+  failedRule   String?
+  stop         Float?
+  target       Float?
+  eligible     Boolean
+  gateFailure  String?
+  run          ScreenRun @relation(fields: [screenRunId], references: [id], onDelete: Cascade)
+  backtests    BacktestResult[]
+  @@unique([screenRunId, symbol])
+}
+
+model BacktestResult {
+  id               Int      @id @default(autoincrement())
+  screenResultId   Int
+  period           String
+  samples          Int
+  hits             Int
+  pending          Int
+  hitRate          Float?
+  hitRateLow       Float?
+  hitRateHigh      Float?
+  avgNetReturnPct  Float?
+  passed           Boolean
+  failedRule       String?
+  trades           Json
+  result           ScreenResult @relation(fields: [screenResultId], references: [id], onDelete: Cascade)
+  @@unique([screenResultId, period])
+}

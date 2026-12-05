@@ -17,6 +17,7 @@
     "worker": "tsx worker/index.ts",
     "probe:robinhood": "tsx scripts/probe-robinhood.ts",
     "watchlist": "tsx scripts/watchlist.ts",
+    "screen": "tsx scripts/screen.ts",
     "backup": "tsx scripts/backup.ts",
     "demo": "tsx scripts/demo.ts",
     "prepare": "git config core.hooksPath .githooks",

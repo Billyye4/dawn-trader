@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { TestProject } from "vitest/node";
@@ -16,10 +16,12 @@ declare module "vitest" {
 export default function setup(project: TestProject) {
   const dir = mkdtempSync(path.join(tmpdir(), "dawn-test-"));
   const file = path.join(dir, "template.db");
+  // Prisma on Windows can fail its first existence probe on a missing SQLite file.
+  writeFileSync(file, "");
   execFileSync(
     process.execPath,
     [path.resolve("node_modules/prisma/build/index.js"), "migrate", "deploy"],
-    { env: { ...process.env, DATABASE_URL: `file:${file}` }, stdio: "pipe" },
+    { env: { ...process.env, DATABASE_URL: `file:${file.replaceAll("\\", "/")}` }, stdio: "pipe" },
   );
   project.provide("templateDb", file);
   return () => rmSync(dir, { recursive: true, force: true });

@@ -4,8 +4,23 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Added
+
+- Phase 3 screen and backtest: versioned SMA, Wilder RSI, ATR and prior-volume rules, shared ATR stops and targets, next-open entries, gap-aware exits, conservative stop-first daily bars, holding limits, and estimated round-trip costs.
+- Separate in-sample and retrospective holdout results, Wilson hit-rate ranges, minimum-sample and positive-return gates. Pending outcomes never count as closed trades; training outcomes never cross the holdout cutoff.
+- Stored screen snapshots with their settings, input fingerprints, rule details, and individual trade outcomes; deterministic replay over currently stored history (`npm run screen -- --as-of YYYY-MM-DD`).
+- Screener page with run history, screen/gate counts, expandable rules, historical results, and an on-demand run button. Worker refresh and demo seed include screens.
+- A preregistered validation note for experimental trend-v1/validation-v1, plus tests of fills, costs, future-data isolation, replay, and persistence. No version is adopted for trading.
+- GitHub feature/bug issue templates, a PR template, contribution workflow, and phase 3 tracking drafts.
+
+### Changed
+
+- The first Screener uses a semantic HTML table. TanStack Table is deferred until interactive sorting and filtering need it.
+
+
 ### Fixed
 
+- Windows test databases are created before Prisma's migration probe, with normalized SQLite URL separators.
 - CI: the demo seed test no longer times out on GitHub's runners, which failed the checks for the 0.3.0 release commit and tag. The released code was unaffected.
 
 ## [0.3.0] - 2026-12-04

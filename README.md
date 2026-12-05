@@ -34,7 +34,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and build plan, [CHANGELOG
 
 ## Status
 
-Version 0.3.0. Phase 2 (dashboard) is built: Today shows the account, a health panel, and recent activity; Markets has the watchlist and candle charts; Positions shows the latest portfolio. Data comes from Robinhood through the local Claude CLI with read-only calls, and the app backs itself up nightly. Nothing can place an order yet. The last check for phase 2 is a few mornings on real data (`npm run worker` fills the database). Next is phase 3, the screen and backtest; see the build order in [ARCHITECTURE.md](ARCHITECTURE.md#build-order).
+Version 0.3.0. Phase 2 (dashboard) is built: Today shows the account, a health panel, and recent activity; Markets has the watchlist and candle charts; Positions shows the latest portfolio. Data comes from Robinhood through the local Claude CLI with read-only calls, and the app backs itself up nightly. Nothing can place an order yet. The last check for phase 2 is a few mornings on real data (`npm run worker` fills the database). Phase 3 is implemented on the task branch (Unreleased): versioned indicators, a screen and backtest gate, stored runs, a Screener view, and replay. The live database still needs market history before meaningful results exist. See the build order in [ARCHITECTURE.md](ARCHITECTURE.md#build-order).
 
 To look around without a Robinhood account, run `npm run demo`: it builds a separate database of made-up companies with generated prices and opens the app at http://127.0.0.1:3001, with a "Demo data" banner on every screen.
 
@@ -70,10 +70,19 @@ The app runs at http://127.0.0.1:3000 and listens on localhost only.
 | `npm run check:changelog` | Check CHANGELOG.md matches the package version |
 | `npm run check:sensitive` | Check staged changes for secrets, personal details, and real account data; `-- --all` checks all history. Runs on its own before every commit and push |
 | `npm run worker` | Refresh market data on a schedule, back up nightly, check a backup weekly |
+| `npm run screen` | Screen stored bars and persist both period backtests; `-- --as-of YYYY-MM-DD` creates a replay |
 | `npm run watchlist` | List the watchlist; `-- add SPY QQQ` or `-- remove QQQ` to change it |
 | `npm run backup` | Back up now; `-- verify` checks the newest backup restores, `-- list` lists them |
 | `npm run demo` | Rebuild the demo database and start the app on it at port 3001; `-- --seed-only` just rebuilds it |
 | `npm run probe:robinhood` | Check the Claude CLI and Robinhood setup with read-only calls |
+
+## Phase 3
+
+Back up first (`npm run backup`), then apply the additive tables with `node node_modules/prisma/build/index.js migrate deploy`. Run `npm run screen` after the worker has collected daily bars and open Screener. It shows each symbol's score, first failed rule, Wilson range, closed/pending sample counts, and net returns for both periods. Repeated identical inputs reuse their stored snapshot. Replay uses current stored history, including any revisions; it cannot reconstruct what the broker reported at an earlier time.
+
+The initial `trend-v1` rules remain experimental. The [validation protocol](docs/research/phase-3-validation.md) records costs, the fixed holdout cutoff, gates, and limitations. No rule version has been adopted for trading. The first dense Screener uses a semantic HTML table; a table library can be added when interactive sorting and filtering need it.
+
+For issues, branches, review, and PRs, see [CONTRIBUTING.md](CONTRIBUTING.md). Draft phase 3 issue and PR descriptions are in [docs/development](docs/development/).
 
 ## Secrets
 
