@@ -168,7 +168,7 @@ Replays the rule set over each symbol's history to ask: when these rules fired b
 
 ### 4. Agent runner
 
-Spawns the Claude CLI in headless mode at the weekday 08:30/12:30 ET slots, or on demand from UI/CLI when explicitly enabled. Phase 4 is implemented (Unreleased); [the operating and scoring policy](docs/research/phase-4-agent.md) defines the defaults and limitations. The agent now uses ONLY the read-only Dawn MCP server under strict configuration. Robinhood still feeds stored data through ingest; direct broker tools are deliberately absent from the agent to avoid identifier exposure and enforce candidate scope.
+Spawns the Claude CLI in headless mode at the weekday 08:30/12:30 ET slots, or on demand from UI/CLI when explicitly enabled. Phase 4 was released in 0.5.0; [the operating and scoring policy](docs/research/phase-4-agent.md) defines the defaults and limitations. The agent now uses ONLY the read-only Dawn MCP server under strict configuration. Robinhood still feeds stored data through ingest; direct broker tools are deliberately absent from the agent to avoid identifier exposure and enforce candidate scope.
 
 ```
 claude -p "<run prompt>" \
@@ -542,7 +542,7 @@ dawn-trader/
 | 1. Market data | MCP probe, ingest, schema, worker, nightly backups, tests | Watchlist bars and portfolio snapshots refresh on schedule, and a backup restores | Done, 0.2.0 |
 | 2. Dashboard | Watchlist, chart, portfolio, health panel, first demo seed | You can open it each morning and trust the numbers | Built and released in 0.3.0. Not yet run on real data: the live database is empty until the worker runs, and a few mornings of real numbers are the last check |
 | 3. Screen and backtest | Indicators, rule set, backtest gate with costs and holdout, screener view, replay | Every watchlist symbol shows a score, a hit-rate range, and why it passed or failed | Released in 0.4.0. Automated tests and manual demo checks pass, including run-selection fixes; real-data research and rule adoption remain pending |
-| 4. Agent, suggestions only | Runner, tool server, inbox, scoring, baseline picks, cost limit | Suggestions accumulate with scores next to the baselines; nothing can execute | Implemented on phase-4-suggestions (Unreleased); synthetic tests and demo fixtures verified, live-model integration and real-data track record pending |
+| 4. Agent, suggestions only | Runner, tool server, inbox, scoring, baseline picks, cost limit | Suggestions accumulate with scores next to the baselines; nothing can execute | Released in 0.5.0. Synthetic tests and demo fixtures pass; the first live-model run and a real-data track record are pending, and the strict validation gate is expected to block most symbols |
 | 5. Live with guardrails | Checklist with property tests, approvals, executor, exit monitor, kill switch, notifications, P/L stats, then auto-trading | One small approved entry and its exit go end to end and show on the chart and in the stats; auto-trading comes last in the phase, off by default | Not started |
 | 6. Polish | Electron shell, tax view, finished demo mode, README, screenshots or demo video, full CI | Ready to show in an interview | Not started |
 

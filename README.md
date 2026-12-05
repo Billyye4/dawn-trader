@@ -34,7 +34,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and build plan, [CHANGELOG
 
 ## Status
 
-Version 0.4.0. Market data, dashboard, and phase 3 screening/backtesting are built. Screener shows versioned scores, rule failures, in-sample and retrospective holdout results, stored runs, and replay. Automated tests and manual demo checks pass, including the follow-up run-selection fixes. Data comes from Robinhood through read-only Claude CLI calls; nothing can place an order yet. Real-data validation and rule adoption remain pending. Phase 4 is implemented on the task branch (Unreleased): the read-only suggestions agent, inbox, scoring, baselines, and budget controls. Live-model integration remains pending. See the build order in [ARCHITECTURE.md](ARCHITECTURE.md#build-order).
+Version 0.5.0. Market data, dashboard, phase 3 screening/backtesting, and the phase 4 suggestions agent are built. Screener shows versioned scores, rule failures, in-sample and retrospective holdout results, stored runs, and replay. Automated tests and manual demo checks pass, including the follow-up run-selection fixes. Data comes from Robinhood through read-only Claude CLI calls; nothing can place an order yet. Real-data validation and rule adoption remain pending. Phase 4 adds the read-only suggestions agent, inbox, scoring against baselines, and budget controls; it is off by default, and its first live-model run and real-data track record are still pending. The validation gate is strict enough that most symbols are expected to be blocked (open question 5 in ARCHITECTURE.md). Next is phase 5, live trading with guardrails. See the build order in [ARCHITECTURE.md](ARCHITECTURE.md#build-order).
 
 To look around without a Robinhood account, run `npm run demo`: it builds a separate database of made-up companies with generated prices and opens the app at http://127.0.0.1:3001, with a "Demo data" banner on every screen.
 
@@ -85,7 +85,7 @@ The initial `trend-v1` rules remain experimental. The [validation protocol](docs
 
 For issues, branches, review, and PRs, see [CONTRIBUTING.md](CONTRIBUTING.md). Draft phase 3 issue and PR descriptions are in [docs/development](docs/development/).
 
-## Phase 4 (Unreleased)
+## Phase 4
 
 Inbox shows agent suggestions only; Agent shows run status, costs/reservations, and 1/5/20-session results against top-score and random baselines. There are no approval or execution controls yet.
 
