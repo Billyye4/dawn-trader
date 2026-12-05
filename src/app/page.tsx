@@ -139,7 +139,7 @@ async function Today() {
           <Panel title="Claude this month" labelledBy="spend">
             <p className="text-[28px] leading-none font-light">{cost(status.spend.monthUsd)}</p>
             <p className="text-sm text-muted-foreground">
-              {status.spend.runs} market data {status.spend.runs === 1 ? "run" : "runs"}. Agent runs join in phase 4.
+              Includes agent charges/reservations and {status.spend.runs} market data {status.spend.runs === 1 ? "run" : "runs"}. See Agent for budget details.
             </p>
           </Panel>
         </div>

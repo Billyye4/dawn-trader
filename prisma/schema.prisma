@@ -123,6 +123,7 @@ model ScreenRun {
   watchlistKey      String
   results           ScreenResult[]
   activeFor         ScreenState[]
+  agentRuns         AgentRun[]
   @@index([kind, ts])
 }
 
@@ -167,4 +168,63 @@ model ScreenState {
   kind  String @id // "live"; replay never replaces the current live snapshot
   runId Int
   run   ScreenRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+}
+
+model AgentRun {
+  id               Int       @id @default(autoincrement())
+  screenRunId      Int?
+  startedAt        DateTime
+  finishedAt       DateTime?
+  status           String
+  detail           String?
+  promptVersion    String
+  model            String?
+  sessionId        String?
+  costUsd          Float?
+  reservedCents    Int       @default(0)
+  runningSlot      String?   @unique
+  scheduleKey      String?   @unique
+  ownerPid         Int
+  seed             Int
+  benchmark        String?
+  benchmarkPrice   Float?
+  context          Json?
+  rawResult        String?
+  screen           ScreenRun? @relation(fields: [screenRunId], references: [id], onDelete: SetNull)
+  suggestions      Suggestion[]
+  @@index([startedAt])
+}
+
+model Suggestion {
+  id                Int      @id @default(autoincrement())
+  agentRunId        Int
+  source            String
+  pairIndex         Int
+  symbol            String
+  thesis            String
+  risks             Json
+  confidence        Float?
+  status            String   @default("proposed")
+  createdAt         DateTime
+  sessionDate       String
+  priceAtSuggestion Float
+  priceObservedAt   DateTime
+  stop              Float
+  target            Float
+  run               AgentRun @relation(fields: [agentRunId], references: [id], onDelete: Cascade)
+  scores            SuggestionScore[]
+  @@unique([agentRunId, source, pairIndex])
+  @@index([source, createdAt])
+}
+
+model SuggestionScore {
+  suggestionId       Int
+  horizonDays        Int
+  returnPct          Float
+  benchmarkReturnPct Float
+  excessReturnPct    Float
+  observedAt         DateTime
+  computedAt         DateTime
+  suggestion         Suggestion @relation(fields: [suggestionId], references: [id], onDelete: Cascade)
+  @@id([suggestionId, horizonDays])
 }

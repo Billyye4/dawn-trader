@@ -168,20 +168,20 @@ Replays the rule set over each symbol's history to ask: when these rules fired b
 
 ### 4. Agent runner
 
-Spawns the Claude CLI in headless mode on a schedule (for example, once before market open and once midday) or on demand from the UI.
+Spawns the Claude CLI in headless mode at the weekday 08:30/12:30 ET slots, or on demand from UI/CLI when explicitly enabled. Phase 4 is implemented (Unreleased); [the operating and scoring policy](docs/research/phase-4-agent.md) defines the defaults and limitations. The agent now uses ONLY the read-only Dawn MCP server under strict configuration. Robinhood still feeds stored data through ingest; direct broker tools are deliberately absent from the agent to avoid identifier exposure and enforce candidate scope.
 
 ```
 claude -p "<run prompt>" \
   --output-format json \
-  --mcp-config agent/mcp.dawn.json \
+  --mcp-config "<temporary per-run MCP config>" --strict-mcp-config \
   --settings <run settings with the bridge gate> \
-  --allowedTools "<read-only Robinhood tools>,mcp__dawn__*" \
+  --allowedTools "mcp__dawn__candidates,mcp__dawn__history,mcp__dawn__performance,mcp__dawn__portfolio" \
   --permission-mode dontAsk \
-  --max-turns 25
+  --max-turns 12 --max-budget-usd 0.50 --tools "" --no-session-persistence
 ```
 
 - **Only sees survivors.** The prompt and the Dawn tool server expose the symbols that passed the screen and the backtest gate, with their scores, stops, and targets.
-- **Read-only by construction.** The Robinhood server comes from the CLI's own setup and the Dawn tool server from `agent/mcp.dawn.json`. The allowlist names only read tools, and the bridge gate runs in explore mode: any arguments, but only tools on the read list, so an order tool is denied even if a prompt mistake lists it.
+- **Read-only by construction.** Only the per-run Dawn server is loaded. The allowlist and dedicated agent hook name its four read tools; SQLite opens read-only and symbol queries are restricted to the frozen survivors. No Robinhood or built-in shell/file/web tools are exposed to this agent.
 - **Narrow output.** The final JSON block must match the zod schema in `src/lib/agent/schema.ts`: symbol (must be a survivor), thesis, risks, and a confidence value. Confidence is logged for later analysis and never used to gate anything. Quantity, limit price, stop, and target come from code, not from this output.
 - **Invalid output** is logged as a failed run and nothing from it is applied.
 - **Baseline picks.** For each agent pick, the runner also records two comparison picks from the same survivors: the top-scoring symbol, and one chosen at random (seeded and logged, so it can be reproduced). They go through suggestion scoring only, never to the checklist or inbox. If the agent doesn't beat them, that's a real finding: the AI budget is better spent elsewhere.
@@ -320,17 +320,17 @@ Prisma models, in `prisma/schema.prisma`.
 | `Position` | `snapshotId`, `symbol`, `quantity`, `avgCost` (empty while Robinhood is still reconciling), `marketValue` |
 | `IngestRun` | `kind` (bars, quotes, or portfolio), `provider`, `startedAt`, `finishedAt`, `status`, `written`, `rejected`, `costUsd`, `detail` |
 | `MaintenanceRun` | `kind` (backup or verify), `startedAt`, `finishedAt`, `status`, `file`, `detail` |
-| `ScreenRun` | `id`, `ts`, `ruleSetVersion` |
+| `ScreenRun` | `id`, `ts`, `asOf`, `kind` (live or replay), `ruleSetVersion`, `validationVersion`, `config` (JSON), `cacheKey` (input fingerprint), `sourceIngestId`, `watchlistKey` |
 | `ScreenState` | `kind` (live), `runId`; the active live snapshot, independent of snapshot creation order |
-| `ScreenResult` | `screenRunId`, `symbol`, `score`, `indicators` (JSON), `passed`, `failedRule`, `stop`, `target` |
-| `BacktestResult` | `symbol`, `ruleSetVersion`, `period` (in-sample or holdout), `samples`, `hits`, `hitRate`, `hitRateLow` (Wilson lower bound), `avgNetReturnPct`, `costBps`, `computedAt` |
-| `AgentRun` | `id`, `screenRunId`, `startedAt`, `finishedAt`, `status`, `sessionId`, `costUsd`, `rawResult` |
-| `Suggestion` | `id`, `agentRunId`, `source` (agent, top score, or random), `symbol`, `thesis`, `risks`, `confidence`, `status`, `priceAtSuggestion`, `quantity`, `limitPrice`, `stop`, `target`, `checkResult`, `warnings` |
+| `ScreenResult` | `screenRunId`, `symbol`, `barAt`, `score`, `indicators` (JSON), `rules` (JSON), `passed`, `failedRule`, `stop`, `target`, `eligible` (screen and both gates passed), `gateFailure` |
+| `BacktestResult` | `screenResultId`, `period` (in-sample or holdout), `samples`, `hits`, `pending`, `hitRate`, `hitRateLow` and `hitRateHigh` (Wilson interval), `avgNetReturnPct`, `passed`, `failedRule`, `trades` (JSON); versions and costs live on the parent `ScreenRun` |
+| `AgentRun` | `id`, `screenRunId`, `startedAt`, `finishedAt`, `status` (running, ok, failed, skipped), `detail`, `promptVersion`, `model`, `sessionId`, `costUsd`, `reservedCents`, `runningSlot` (one live run at a time), `scheduleKey` (one attempt per slot), `ownerPid`, `seed`, `benchmark`, `benchmarkPrice`, `context` (JSON), `rawResult` |
+| `Suggestion` | `id`, `agentRunId`, `source` (agent, top score, or random), `pairIndex`, `symbol`, `thesis`, `risks`, `confidence`, `status`, `createdAt`, `sessionDate`, `priceAtSuggestion`, `priceObservedAt`, `stop`, `target`; phase 5 adds `quantity`, `limitPrice`, `checkResult`, `warnings` |
 | `Approval` | `suggestionId`, `decision`, `decidedBy` (you or auto), `decidedAt`, `note` |
 | `Order` | `id`, `suggestionId`, `kind` (entry/exit), `idempotencyKey`, `brokerOrderId`, `status`, `submittedAt`, `filledQty`, `avgFillPrice` |
 | `RiskLimit` | `key`, `value`, `updatedAt` |
 | `RiskEvent` | `ts`, `suggestionId`, `rule`, `detail` |
-| `SuggestionScore` | `suggestionId`, `horizonDays`, `returnPct`, `benchmarkReturnPct` |
+| `SuggestionScore` | `suggestionId`, `horizonDays`, `returnPct`, `benchmarkReturnPct`, `excessReturnPct`, `observedAt`, `computedAt` |
 | `Lot` | `id`, `symbol`, `acquiredAt`, `quantity`, `quantityRemaining`, `costPerShare`, `washSaleAdjustment` |
 | `RealizedGain` | `lotId`, `sellOrderId`, `quantity`, `proceeds`, `costBasis`, `gain`, `daysHeld`, `term` (short or long), `washSaleDisallowed` |
 | `CashFlow` | `ts`, `kind` (deposit, withdrawal, dividend, fee), `amount`, `symbol` |
@@ -542,7 +542,7 @@ dawn-trader/
 | 1. Market data | MCP probe, ingest, schema, worker, nightly backups, tests | Watchlist bars and portfolio snapshots refresh on schedule, and a backup restores | Done, 0.2.0 |
 | 2. Dashboard | Watchlist, chart, portfolio, health panel, first demo seed | You can open it each morning and trust the numbers | Built and released in 0.3.0. Not yet run on real data: the live database is empty until the worker runs, and a few mornings of real numbers are the last check |
 | 3. Screen and backtest | Indicators, rule set, backtest gate with costs and holdout, screener view, replay | Every watchlist symbol shows a score, a hit-rate range, and why it passed or failed | Released in 0.4.0. Automated tests and manual demo checks pass, including run-selection fixes; real-data research and rule adoption remain pending |
-| 4. Agent, suggestions only | Runner, tool server, inbox, scoring, baseline picks, cost limit | Suggestions accumulate with scores next to the baselines; nothing can execute | Not started |
+| 4. Agent, suggestions only | Runner, tool server, inbox, scoring, baseline picks, cost limit | Suggestions accumulate with scores next to the baselines; nothing can execute | Implemented on phase-4-suggestions (Unreleased); synthetic tests and demo fixtures verified, live-model integration and real-data track record pending |
 | 5. Live with guardrails | Checklist with property tests, approvals, executor, exit monitor, kill switch, notifications, P/L stats, then auto-trading | One small approved entry and its exit go end to end and show on the chart and in the stats; auto-trading comes last in the phase, off by default | Not started |
 | 6. Polish | Electron shell, tax view, finished demo mode, README, screenshots or demo video, full CI | Ready to show in an interview | Not started |
 
@@ -573,8 +573,8 @@ Order types: market (share or dollar amounts), limit, stop limit, and stop marke
 2. ~~Can a non-Claude MCP client authenticate to the Robinhood MCP?~~ Settled: everything goes through the Claude CLI (see "Broker access"). The server does offer standard MCP OAuth with dynamic client registration, if that's ever needed.
 3. ~~Does the Robinhood MCP support broker-side stop orders?~~ Yes: stop market and stop limit orders. Each entry gets one.
 4. Does the Robinhood MCP report all account activity? Orders, tax lots, and realized P/L have tools; dividends, deposits, and fees appear only in banking tools, which Dawn doesn't use. Reconciliation will likely need Robinhood's CSV export for those.
-5. Starting rule set, score threshold, Wilson gate minimum, round-trip cost estimate, holdout cutoff, and stop/target ATR multiples.
-6. How often should the agent run, and what monthly Claude budget is acceptable?
+5. Starting rule set, score threshold, Wilson gate minimum, round-trip cost estimate, holdout cutoff, and stop/target ATR multiples. Phase 3 froze first answers as `trend-v1`/`validation-v1` (see the [validation protocol](docs/research/phase-3-validation.md)). Open: the gate needs the Wilson lower bound at 0.50 or more, which with 20 trades means hitting the 3×ATR target about 75% of the time, while break-even against a 2×ATR stop is about 40%. Expect it to block nearly every symbol, so the agent will mostly log "skipped". Loosening it needs a new validation version and a new unseen period, not an edit to `validation-v1`.
+6. ~~How often should the agent run, and what monthly Claude budget is acceptable?~~ Phase 4 defaults: weekday 08:30 and 12:30 ET slots, $10 a month and $0.50 a run, off until `DAWN_AGENT_ENABLED` is set. Revisit once there's a real track record.
 7. Which symbols and hours does Robinhood's extended and overnight trading cover through the MCP, and are stop orders accepted outside regular hours?
 8. Auto-trading defaults: its maximum order value and entries per day, the track record it needs, and how many losses in a row switch it off.
 9. Starting values for the risk limits: risk per trade, max order value, concentration, max open positions, daily loss, orders per day.

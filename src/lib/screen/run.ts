@@ -50,9 +50,17 @@ export async function runScreen(
   });
   const results = symbols.map(({ symbol }) => {
     const history = bars.filter(b => b.symbol === symbol);
-    validateBars(history);
-    const current = screen(history);
     const last = history.at(-1);
+    try {
+      validateBars(history);
+    } catch {
+      // One bad history blocks only its own symbol, so the rest of the screen still runs.
+      const empty = { sma50: null, rsi14: null, atr14: null, averageVolume20: null };
+      return { symbol, barAt: last?.ts ?? null, score: 0, indicators: empty, rules: json([]),
+        passed: false, failedRule: "invalid-bars", stop: null, target: null,
+        eligible: false, gateFailure: "invalid-bars", backtests: { create: [] } };
+    }
+    const current = screen(history);
     if (last && boundary.getTime() - last.ts.getTime() > config.maxBarAgeDays * 86_400_000) {
       current.passed = false; current.failedRule = "stale-bars";
     }

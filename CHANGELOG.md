@@ -4,6 +4,21 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Added
+
+- Phase 4 research agent: versioned strict output, eligible-candidate validation, audited runs, atomic suggestion/baseline groups, reproducible random seeds, and abstention.
+- A read-only Dawn MCP server using the official SDK and read-only SQLite. Claude runs with only its four scoped tools, no shell/file/web tools, strict MCP configuration, and a gate hook.
+- A suggestions-only Inbox and Agent dashboard with runs, cost/reservations, baseline comparisons, and pending/scored horizons.
+- Monthly agent admission budget, per-run reservations and CLI caps, concurrent-run exclusion, conservative unknown-cost handling, and explicit recovery/usage settlement commands.
+- Worker research scheduling and idempotent 1/5/20-session scoring versus SPY, with SPY benchmark ingest and backfill for new symbols.
+- Explicit fictional agent/demo benchmark fixtures, plus model-free unit, process-level gate, MCP protocol and read-only persistence tests.
+
+### Fixed
+
+- A symbol with invalid bars is now marked `invalid-bars` and blocked on its own. Before, it failed the whole screen run and the worker retried it every 30 seconds.
+- A scheduled agent slot that finds another run in progress stays open for the next tick instead of being used up by a "skipped" entry.
+- The worker logs why agent research maintenance failed, and the comments in `src/lib/env.ts` sit above the right variables.
+
 ## [0.4.0] - 2026-12-05
 
 Phase 3: deterministic screening and backtesting, with stored research snapshots, replay, and a Screener validated through automated tests and manual demo testing.
@@ -26,7 +41,6 @@ Phase 3: deterministic screening and backtesting, with stored research snapshots
 - Screener now tracks the active live snapshot separately from creation order, so restoring an earlier watchlist or bar revision selects its cached result and the worker stops repeating the same run. Replay stays separate.
 - Run screen opens the exact returned run even when launched while viewing history; the stored-run dropdown resets to match the displayed result.
 - Added an additive ScreenState migration that preserves the existing live selection on upgrade; research snapshots remain deduplicated.
-
 - Windows test databases are created before Prisma's migration probe, with normalized SQLite URL separators.
 - CI: the demo seed test no longer times out on GitHub's runners, which failed the checks for the 0.3.0 release commit and tag. The released code was unaffected.
 

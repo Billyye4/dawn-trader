@@ -46,6 +46,7 @@ export async function tick(
     quotes: await lastSuccess(db, "quotes"),
     portfolio: await lastSuccess(db, "portfolio"),
   };
+  const symbols = [...new Set([...(await db.symbol.findMany({ where: { onWatchlist: true }, select: { symbol: true } })).map(s => s.symbol), "SPY"])];
   const results: IngestResult[] = [];
   for (const kind of dueJobs(now, last, cfg)) {
     const tried = attempts.get(kind);
@@ -53,13 +54,14 @@ export async function tick(
     attempts.set(kind, now.getTime());
 
     if (kind === "bars") {
-      const haveBars = (await db.bar.count()) > 0;
+      const covered = await db.bar.groupBy({ by: ["symbol"], where: { interval: "day", symbol: { in: symbols } } });
+      const haveBars = symbols.every(symbol => covered.some(row => row.symbol === symbol));
       const days = haveBars ? REFRESH_DAYS : BACKFILL_DAYS;
       results.push(
-        await ingestDailyBars(db, { provider, now, range: { from: new Date(now.getTime() - days * DAY_MS), to: now } }),
+        await ingestDailyBars(db, { provider, now, symbols, range: { from: new Date(now.getTime() - days * DAY_MS), to: now } }),
       );
     } else if (kind === "quotes") {
-      results.push(await ingestQuotes(db, { provider, now }));
+      results.push(await ingestQuotes(db, { provider, now, symbols }));
     } else {
       results.push(await ingestPortfolio(db, { provider, now }));
     }
