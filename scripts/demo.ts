@@ -10,7 +10,7 @@
 // the real app on 3000.
 
 import { execFileSync, spawn } from "node:child_process";
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const DEMO_URL = "file:./data/demo.db";
@@ -22,6 +22,9 @@ async function main() {
   process.env.DATABASE_URL = DEMO_URL;
 
   for (const suffix of ["", "-journal", "-wal", "-shm"]) rmSync(DEMO_FILE + suffix, { force: true });
+  // Create the empty SQLite file before Prisma probes it (needed on Windows).
+  mkdirSync(path.dirname(DEMO_FILE), { recursive: true });
+  writeFileSync(DEMO_FILE, "");
   execFileSync(process.execPath, [path.resolve("node_modules/prisma/build/index.js"), "migrate", "deploy"], {
     env: { ...process.env, DATABASE_URL: DEMO_URL },
     stdio: "pipe",

@@ -46,7 +46,7 @@ Decided 2026-12-04, matching the original build.
 | Database | SQLite via Prisma, WAL mode |
 | Background jobs | Separate Node worker process (`worker/`) sharing the Prisma client |
 | UI components | shadcn/ui on Radix primitives (component source copied into `src/components/ui`), colored by the Dawn theme tokens |
-| Tables | TanStack Table, added with the screener in phase 3 (phase 2 screens are lists, not tables) |
+| Tables | Semantic HTML table for the phase 3 Screener; TanStack Table deferred until interactive sorting/filtering needs it |
 | Charts | TradingView Lightweight Charts; Recharts only if the stats page needs chart types it lacks |
 | Validation | zod (agent output, API inputs) |
 | Tests | Vitest |
@@ -143,6 +143,8 @@ Pulls quotes, daily bars, positions, and account balances on a schedule and writ
 
 Pure functions over bars. No I/O, no model.
 
+Implemented in phase 3 with experimental `trend-v1` and `validation-v1`; see [the frozen validation protocol](docs/research/phase-3-validation.md). Current bars are excluded until the next ET calendar day. The screen also blocks bars over seven calendar days old. The version is not adopted for trading. Both historical periods must clear their gates for a current candidate to qualify. The holdout is retrospective, not a claim of unseen-data validation.
+
 - **Indicators** (`src/lib/indicators/`): SMA, RSI, ATR, average volume, and whatever else the rule set needs. Each takes bars up to a point in time and nothing after it.
 - **Rule set:** a list of named rules, for example "close above 50-day SMA", "RSI between 40 and 70", "volume above 20-day average". Each passes or fails; the score is the weighted sum. The rule set has a version string stored with every result, so live screening and backtests can be matched.
 - **Stops and targets:** computed here from ATR (for example, stop at entry minus 2×ATR, target at entry plus 3×ATR). The backtest uses the same formula, so its hit rate measures what would actually be traded. The agent cannot change them.
@@ -162,7 +164,7 @@ Replays the rule set over each symbol's history to ask: when these rules fired b
 - **Rule-set validation with a holdout:** a new rule-set version is tuned only on history before a cutoff date. It is then run once over the stretch after the cutoff, which it was never tuned on (walk-forward testing). Both numbers are stored and shown side by side, and a large gap between them means the rules are overfit. Before running the holdout, the pass criterion is written down in the version's research note (see Research); if it fails, the version is not adopted.
 - **Survivorship bias:** today's watchlist is made of stocks that did well enough to get noticed, which flatters any backtest over them. The holdout and suggestion scoring are the corrections; the screener notes this next to backtest numbers.
 - **Honest labeling:** the in-sample result is optimistic and not predictive. The dashboard says so next to every backtest number. Suggestion scoring (below) is the out-of-sample check on real days.
-- Results are cached per `(symbol, ruleSetVersion, period)` and recomputed nightly.
+- Results are stored per immutable screen snapshot, with a unique hash of rule/config versions, ET observation date, watchlist and OHLCV inputs. Worker runs daily and after successful bar refreshes or watchlist changes; identical inputs reuse results. Replay is explicitly labeled and never replaces the default live run. Training positions still open at the cutoff remain pending. Positions are non-overlapping per symbol, and expire after 20 observed bars. Full per-trade outcomes are retained.
 
 ### 4. Agent runner
 
@@ -538,7 +540,7 @@ dawn-trader/
 | 0. Setup | Private repo, Next.js + Prisma scaffold, `.env.example`, CI skeleton | First push is clean and CI passes | Done, 0.1.0 |
 | 1. Market data | MCP probe, ingest, schema, worker, nightly backups, tests | Watchlist bars and portfolio snapshots refresh on schedule, and a backup restores | Done, 0.2.0 |
 | 2. Dashboard | Watchlist, chart, portfolio, health panel, first demo seed | You can open it each morning and trust the numbers | Built and released in 0.3.0. Not yet run on real data: the live database is empty until the worker runs, and a few mornings of real numbers are the last check |
-| 3. Screen and backtest | Indicators, rule set, backtest gate with costs and holdout, screener view, replay | Every watchlist symbol shows a score, a hit-rate range, and why it passed or failed | Next, starting with the validation-method research note |
+| 3. Screen and backtest | Indicators, rule set, backtest gate with costs and holdout, screener view, replay | Every watchlist symbol shows a score, a hit-rate range, and why it passed or failed | Implemented on phase-3-screen-backtest (Unreleased). Synthetic validation passes; real-data research and rule adoption remain pending |
 | 4. Agent, suggestions only | Runner, tool server, inbox, scoring, baseline picks, cost limit | Suggestions accumulate with scores next to the baselines; nothing can execute | Not started |
 | 5. Live with guardrails | Checklist with property tests, approvals, executor, exit monitor, kill switch, notifications, P/L stats, then auto-trading | One small approved entry and its exit go end to end and show on the chart and in the stats; auto-trading comes last in the phase, off by default | Not started |
 | 6. Polish | Electron shell, tax view, finished demo mode, README, screenshots or demo video, full CI | Ready to show in an interview | Not started |

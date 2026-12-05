@@ -17,6 +17,7 @@ import type { MarketDataProvider } from "@/lib/ingest/types";
 import { backupFolderFor } from "@/lib/backup/backup";
 import type { JobKind, MaintenanceKind } from "@/lib/worker/schedule";
 import { maintenanceTick, tick } from "@/lib/worker/tick";
+import { screenTick } from "@/lib/screen/run";
 
 const TICK_MS = 30_000;
 const LOCK = path.resolve("data/worker.lock");
@@ -91,6 +92,12 @@ async function main() {
           const extra = r.error ? `, ${r.error}` : r.rejected.length ? `, ${r.rejected.length} rejected` : "";
           const cost = typeof r.costUsd === "number" ? ` ($${r.costUsd.toFixed(4)})` : "";
           log(`${r.kind}: ${r.status}, ${r.written} written${extra}${cost}`);
+        }
+        try {
+          const screenRun = await screenTick(db, new Date());
+          if (screenRun) log("screen: ok, run #" + screenRun.id);
+        } catch (error) {
+          log("screen failed: " + (error instanceof Error ? error.message : String(error)));
         }
         for (const m of await maintenanceTick(db, backups, new Date(), maintenanceAttempts)) {
           log(`${m.kind}: ${m.status}${m.file ? `, ${m.file}` : ""}${m.detail ? `, ${m.detail}` : ""}`);
