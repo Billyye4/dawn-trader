@@ -20,6 +20,11 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ### Fixed
 
+- Screener now tracks the active live snapshot separately from creation order, so restoring an earlier watchlist or bar revision selects its cached result and the worker stops repeating the same run. Replay stays separate.
+- Run screen opens the exact returned run even when launched while viewing history; the stored-run dropdown resets to match the displayed result.
+- Added an additive ScreenState migration that preserves the existing live selection on upgrade; research snapshots remain deduplicated.
+
+
 - Windows test databases are created before Prisma's migration probe, with normalized SQLite URL separators.
 - CI: the demo seed test no longer times out on GitHub's runners, which failed the checks for the 0.3.0 release commit and tag. The released code was unaffected.
 

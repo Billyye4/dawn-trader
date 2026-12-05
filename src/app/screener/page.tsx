@@ -5,6 +5,7 @@ import { Suspense } from "react";
 import { Empty, Panel } from "@/components/screen";
 import { db } from "@/lib/db";
 import { ago, money } from "@/lib/format";
+import { currentScreenRun } from "@/lib/screen/run";
 import { RULE_SET_VERSION } from "@/lib/screen/rules";
 import { etParts } from "@/lib/worker/schedule";
 import { refreshScreen } from "./actions";
@@ -24,9 +25,11 @@ async function Screener({ searchParams }: { searchParams: PageProps<"/screener">
   const params = await searchParams;
   const runId = typeof params.run === "string" && /^\d+$/.test(params.run) ? Number(params.run) : null;
   const runs = await db.screenRun.findMany({ take: 50, orderBy: { id: "desc" }, include: { _count: { select: { results: true } } } });
-  const run = runId !== null && Number.isSafeInteger(runId)
-    ? await db.screenRun.findUnique({ where: { id: runId }, include: { results: { orderBy: { score: "desc" }, include: { backtests: true } } } })
-    : await db.screenRun.findFirst({ where: { kind: "live" }, orderBy: { id: "desc" }, include: { results: { orderBy: { score: "desc" }, include: { backtests: true } } } });
+  const active = runId === null ? await currentScreenRun(db) : null;
+  const selectedId = runId ?? active?.id ?? null;
+  const run = selectedId !== null && Number.isSafeInteger(selectedId)
+    ? await db.screenRun.findUnique({ where: { id: selectedId }, include: { results: { orderBy: { score: "desc" }, include: { backtests: true } } } })
+    : null;
   const now = new Date();
   return <div className="flex flex-col gap-7">
     <div className="flex flex-wrap items-center justify-between gap-4">
@@ -40,7 +43,7 @@ async function Screener({ searchParams }: { searchParams: PageProps<"/screener">
     <Panel title="Screen runs" labelledBy="runs">
       <form method="get" className="flex flex-wrap items-center gap-3">
         <label htmlFor="run">Stored run</label>
-        <select name="run" id="run" defaultValue={run?.id ?? ""} className="max-w-full rounded-xl border border-input bg-background px-3 py-2">
+        <select key={run?.id ?? "none"} name="run" id="run" defaultValue={run?.id ?? ""} className="max-w-full rounded-xl border border-input bg-background px-3 py-2">
           {!run && <option value="">Select a run</option>}
           {run && !runs.some(r => r.id === run.id) && <option value={run.id}>#{run.id} · {run.kind}</option>}
           {runs.map(r => <option key={r.id} value={r.id}>#{r.id} · {etParts(r.asOf).date} ET · {r.kind} · {r._count.results} symbols</option>)}
