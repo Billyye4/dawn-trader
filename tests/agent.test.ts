@@ -112,8 +112,13 @@ describe("audited suggestions-only runner", () => {
     const first = runAgent(db, cfg, slow, now);
     await vi.waitFor(() => expect(slow).toHaveBeenCalledOnce());
     expect((await runAgent(db, cfg, fake, now)).status).toBe("skipped");
+    // A scheduled slot that finds the agent busy is left open rather than spent on a skip.
+    expect((await runAgent(db, cfg, fake, now, "busy-slot")).status).toBe("running");
+    expect(await db.agentRun.findUnique({ where: { scheduleKey: "busy-slot" } })).toBeNull();
     release(); expect((await first).status).toBe("ok");
     expect(fake).not.toHaveBeenCalled();
+    expect((await runAgent(db, cfg, fake, now, "busy-slot")).status).toBe("ok");
+    expect(fake).toHaveBeenCalledOnce();
   });
   it("valid abstention writes no suggestions; repeated scheduled slots do not call again", async () => {
     await candidates();

@@ -111,7 +111,9 @@ async function main() {
           const research = await agentMaintenance(db, new Date(), scoreStamp);
           scoreStamp = research.stamp;
           if (research.scored) log("research scores: " + research.scored);
-        } catch { log("agent research maintenance failed; retrying next tick"); }
+        } catch (error) {
+          log("agent research maintenance failed, retrying next tick: " + (error instanceof Error ? error.message : String(error)));
+        }
       } catch (err) {
         // A database error shouldn't kill the worker; the next tick tries again.
         log(`tick failed: ${err instanceof Error ? err.message : err}`);

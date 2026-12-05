@@ -56,14 +56,18 @@ describe("screen run storage and replay", () => {
     const newestBar = await db.screenResult.findFirst({ where: { screenRunId: replay.id, symbol: "FICTA" } });
     expect(newestBar!.barAt! < new Date("2026-11-01")).toBe(true);
   });
-  it("marks stale data blocked and rolls back a run with invalid OHLC", async () => {
+  it("marks stale data blocked, and blocks only the symbol with invalid OHLC", async () => {
     await setup();
     await db.bar.deleteMany({ where: { ts: { gte: new Date("2026-11-01") } } });
     const run = await runScreen(db, { asOf: now });
     expect((await db.screenResult.findFirst({ where: { screenRunId: run.id, symbol: "FICTA" } }))!.failedRule).toBe("stale-bars");
     await db.bar.updateMany({ where: { symbol: "FICTA" }, data: { high: 1 } });
-    await expect(runScreen(db, { asOf: now })).rejects.toThrow("Invalid bars");
-    expect(await db.screenRun.count()).toBe(1);
+    const bad = await runScreen(db, { asOf: now });
+    const rows = await db.screenResult.findMany({ where: { screenRunId: bad.id }, orderBy: { symbol: "asc" }, include: { backtests: true } });
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ symbol: "FICTA", failedRule: "invalid-bars", passed: false, eligible: false });
+    expect(rows[0].backtests).toHaveLength(0);
+    expect(rows[1].failedRule).toBe("insufficient-history-or-volatility");
   });
   it("worker runs daily and after watchlist or ingest changes, with no endless duplicate runs", async () => {
     await setup();

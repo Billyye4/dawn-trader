@@ -32,6 +32,8 @@ export function claudeTransport(databaseUrl: string, command: string | string[] 
     try {
       writeFileSync(file("context.json"), JSON.stringify(context));
       const hook = path.resolve("agent/hooks/agent-gate.mjs").replaceAll("\\", "/");
+      // Fails closed twice: the gate exits 2 on any error, and onFailure "block" makes the CLI treat
+      // a hook that crashes or times out as a block rather than letting the call through.
       writeFileSync(file("settings.json"), JSON.stringify({
         hooks: { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: `node "${hook}"`, timeout: 15, onFailure: "block" }] }] },
       }));

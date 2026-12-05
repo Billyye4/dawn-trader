@@ -12,6 +12,9 @@ export interface AgentConfig {
   enabled: boolean; databaseUrl: string; monthlyBudgetUsd: number; maxRunUsd: number; model: string;
 }
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
+class AgentBusy extends Error {
+  constructor() { super("Another agent run is active."); }
+}
 export function baselineIndices(count: number, seed: number, picks: number) {
   let state = seed >>> 0;
   return Array.from({ length: picks }, () => {
@@ -74,7 +77,7 @@ export async function runAgent(db: PrismaClient, cfg: AgentConfig, transport: Ag
   let run;
   try {
     run = await db.$transaction(async tx => {
-      if (await tx.agentRun.findUnique({ where: { runningSlot: "live" } })) throw new Error("Another agent run is active.");
+      if (await tx.agentRun.findUnique({ where: { runningSlot: "live" } })) throw new AgentBusy();
       const usage = await budgetUsage(tx, now);
       if (usage.unknownIngest || usage.unknownAgent) throw new Error("Unresolved Claude usage; settle unknown costs before another run.");
       if (usage.totalUsd + Math.ceil(cfg.maxRunUsd * 100) / 100 > cfg.monthlyBudgetUsd + 1e-9) throw new Error("Monthly agent budget exhausted.");
@@ -82,7 +85,13 @@ export async function runAgent(db: PrismaClient, cfg: AgentConfig, transport: Ag
         reservedCents: Math.ceil(cfg.maxRunUsd * 100), screenRunId: context.screenRunId,
         benchmark: context.benchmark, benchmarkPrice: context.benchmarkPrice, context: json(context) } });
     });
-  } catch {
+  } catch (error) {
+    // A scheduled slot stays open while another run is busy, so the next tick can still take it.
+    // Its unique scheduleKey is only spent once the slot gets a real answer (ran, or can't afford to).
+    if (scheduleKey && error instanceof AgentBusy) {
+      const active = await db.agentRun.findUnique({ where: { runningSlot: "live" } });
+      if (active) return active;
+    }
     return skip("Agent busy, usage unresolved, or monthly budget cannot reserve this run.");
   }
   let reply: AgentReply | null = null;

@@ -320,17 +320,17 @@ Prisma models, in `prisma/schema.prisma`.
 | `Position` | `snapshotId`, `symbol`, `quantity`, `avgCost` (empty while Robinhood is still reconciling), `marketValue` |
 | `IngestRun` | `kind` (bars, quotes, or portfolio), `provider`, `startedAt`, `finishedAt`, `status`, `written`, `rejected`, `costUsd`, `detail` |
 | `MaintenanceRun` | `kind` (backup or verify), `startedAt`, `finishedAt`, `status`, `file`, `detail` |
-| `ScreenRun` | `id`, `ts`, `ruleSetVersion` |
+| `ScreenRun` | `id`, `ts`, `asOf`, `kind` (live or replay), `ruleSetVersion`, `validationVersion`, `config` (JSON), `cacheKey` (input fingerprint), `sourceIngestId`, `watchlistKey` |
 | `ScreenState` | `kind` (live), `runId`; the active live snapshot, independent of snapshot creation order |
-| `ScreenResult` | `screenRunId`, `symbol`, `score`, `indicators` (JSON), `passed`, `failedRule`, `stop`, `target` |
-| `BacktestResult` | `symbol`, `ruleSetVersion`, `period` (in-sample or holdout), `samples`, `hits`, `hitRate`, `hitRateLow` (Wilson lower bound), `avgNetReturnPct`, `costBps`, `computedAt` |
-| `AgentRun` | `id`, `screenRunId`, `startedAt`, `finishedAt`, `status`, `sessionId`, `costUsd`, `rawResult` |
-| `Suggestion` | `id`, `agentRunId`, `source` (agent, top score, or random), `symbol`, `thesis`, `risks`, `confidence`, `status`, `priceAtSuggestion`, `quantity`, `limitPrice`, `stop`, `target`, `checkResult`, `warnings` |
+| `ScreenResult` | `screenRunId`, `symbol`, `barAt`, `score`, `indicators` (JSON), `rules` (JSON), `passed`, `failedRule`, `stop`, `target`, `eligible` (screen and both gates passed), `gateFailure` |
+| `BacktestResult` | `screenResultId`, `period` (in-sample or holdout), `samples`, `hits`, `pending`, `hitRate`, `hitRateLow` and `hitRateHigh` (Wilson interval), `avgNetReturnPct`, `passed`, `failedRule`, `trades` (JSON); versions and costs live on the parent `ScreenRun` |
+| `AgentRun` | `id`, `screenRunId`, `startedAt`, `finishedAt`, `status` (running, ok, failed, skipped), `detail`, `promptVersion`, `model`, `sessionId`, `costUsd`, `reservedCents`, `runningSlot` (one live run at a time), `scheduleKey` (one attempt per slot), `ownerPid`, `seed`, `benchmark`, `benchmarkPrice`, `context` (JSON), `rawResult` |
+| `Suggestion` | `id`, `agentRunId`, `source` (agent, top score, or random), `pairIndex`, `symbol`, `thesis`, `risks`, `confidence`, `status`, `createdAt`, `sessionDate`, `priceAtSuggestion`, `priceObservedAt`, `stop`, `target`; phase 5 adds `quantity`, `limitPrice`, `checkResult`, `warnings` |
 | `Approval` | `suggestionId`, `decision`, `decidedBy` (you or auto), `decidedAt`, `note` |
 | `Order` | `id`, `suggestionId`, `kind` (entry/exit), `idempotencyKey`, `brokerOrderId`, `status`, `submittedAt`, `filledQty`, `avgFillPrice` |
 | `RiskLimit` | `key`, `value`, `updatedAt` |
 | `RiskEvent` | `ts`, `suggestionId`, `rule`, `detail` |
-| `SuggestionScore` | `suggestionId`, `horizonDays`, `returnPct`, `benchmarkReturnPct` |
+| `SuggestionScore` | `suggestionId`, `horizonDays`, `returnPct`, `benchmarkReturnPct`, `excessReturnPct`, `observedAt`, `computedAt` |
 | `Lot` | `id`, `symbol`, `acquiredAt`, `quantity`, `quantityRemaining`, `costPerShare`, `washSaleAdjustment` |
 | `RealizedGain` | `lotId`, `sellOrderId`, `quantity`, `proceeds`, `costBasis`, `gain`, `daysHeld`, `term` (short or long), `washSaleDisallowed` |
 | `CashFlow` | `ts`, `kind` (deposit, withdrawal, dividend, fee), `amount`, `symbol` |
@@ -573,8 +573,8 @@ Order types: market (share or dollar amounts), limit, stop limit, and stop marke
 2. ~~Can a non-Claude MCP client authenticate to the Robinhood MCP?~~ Settled: everything goes through the Claude CLI (see "Broker access"). The server does offer standard MCP OAuth with dynamic client registration, if that's ever needed.
 3. ~~Does the Robinhood MCP support broker-side stop orders?~~ Yes: stop market and stop limit orders. Each entry gets one.
 4. Does the Robinhood MCP report all account activity? Orders, tax lots, and realized P/L have tools; dividends, deposits, and fees appear only in banking tools, which Dawn doesn't use. Reconciliation will likely need Robinhood's CSV export for those.
-5. Starting rule set, score threshold, Wilson gate minimum, round-trip cost estimate, holdout cutoff, and stop/target ATR multiples.
-6. How often should the agent run, and what monthly Claude budget is acceptable?
+5. Starting rule set, score threshold, Wilson gate minimum, round-trip cost estimate, holdout cutoff, and stop/target ATR multiples. Phase 3 froze first answers as `trend-v1`/`validation-v1` (see the [validation protocol](docs/research/phase-3-validation.md)). Open: the gate needs the Wilson lower bound at 0.50 or more, which with 20 trades means hitting the 3×ATR target about 75% of the time, while break-even against a 2×ATR stop is about 40%. Expect it to block nearly every symbol, so the agent will mostly log "skipped". Loosening it needs a new validation version and a new unseen period, not an edit to `validation-v1`.
+6. ~~How often should the agent run, and what monthly Claude budget is acceptable?~~ Phase 4 defaults: weekday 08:30 and 12:30 ET slots, $10 a month and $0.50 a run, off until `DAWN_AGENT_ENABLED` is set. Revisit once there's a real track record.
 7. Which symbols and hours does Robinhood's extended and overnight trading cover through the MCP, and are stop orders accepted outside regular hours?
 8. Auto-trading defaults: its maximum order value and entries per day, the track record it needs, and how many losses in a row switch it off.
 9. Starting values for the risk limits: risk per trade, max order value, concentration, max open positions, daily loss, orders per day.
