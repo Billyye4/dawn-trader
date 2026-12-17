@@ -12,6 +12,15 @@ updates:
       minor-and-patch:
         update-types: [minor, patch]
     open-pull-requests-limit: 5
+    ignore:
+      # Node 24 is the runtime (engines, CI), so keep its types on the same
+      # major; newer types would allow APIs Node 24 doesn't have.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      # typescript-eslint, which eslint-config-next uses, doesn't support
+      # TypeScript 7 yet. Remove this when it does.
+      - dependency-name: typescript
+        versions: [">=7"]
 
   - package-ecosystem: github-actions
     directory: /
