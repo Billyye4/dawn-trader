@@ -4,6 +4,10 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Security
+
+- Next.js (and its ESLint config) is updated from 16.5.0 to 16.5.2, which fixes the advisories published on 2026-12-15. None of them applied to Dawn as configured: the build folder isn't publicly served, the proxy's matcher has no query conditions and every Server Action checks the session itself, and the app isn't hosted on Vercel. Updated anyway to stay on a supported patch.
+
 ## [0.5.0] - 2026-12-05
 
 Phase 4: a read-only research agent that suggests up to three ideas from the symbols that passed the screen, scored at 1, 5 and 20 sessions against top-score and random baselines. Off by default, budget-capped, and unable to place orders.
