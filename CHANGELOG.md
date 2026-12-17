@@ -21,7 +21,8 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 - Robinhood's order, account-changing, and banking tools are now denied in every Claude chat on the machine through the Claude user settings, and the Robinhood server is registered for the Dawn folder only. Before, any chat in the Dawn or home folder could see `place_equity_order`. Dawn's worker uses read tools only, so it's unaffected. ARCHITECTURE.md's Security section describes this and the disk encryption Dawn's data needs.
 - `npm audit --audit-level=high` now runs in CI, so a known high or critical vulnerability in a dependency fails the build.
 - Prisma's copy of `effect` is overridden from 3.20.0 to 3.22.6, which fixes a high-severity ReDoS (GHSA-7589-6fvf-x4pw) and leaves `npm audit` with no findings. It only reached the Prisma command-line tool, never the app.
-- Dependabot now opens weekly update pull requests for npm packages and GitHub Actions.
+- Dependabot now opens weekly update pull requests for npm packages and GitHub Actions. It skips `@types/node` majors (Dawn runs on Node 24) and TypeScript 7 (typescript-eslint doesn't support it yet).
+- CI's GitHub Actions are updated: `actions/checkout` 7.0.1, `actions/setup-node` 7.2.0 and `gitleaks-action` 3.0.0, which run on Node 24 instead of the retiring Node 20. Nine minor and patch npm updates and `dotenv` 18 are in too.
 - GitHub Actions in CI are pinned to commit SHAs instead of version tags, so a moved tag can't change what runs.
 - Next.js (and its ESLint config) is updated from 16.5.0 to 16.5.2, which fixes the advisories published on 2026-12-15. None of them applied to Dawn as configured: the build folder isn't publicly served, the proxy's matcher has no query conditions and every Server Action checks the session itself, and the app isn't hosted on Vercel. Updated anyway to stay on a supported patch.
 
