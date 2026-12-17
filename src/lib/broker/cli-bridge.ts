@@ -356,8 +356,18 @@ export async function bridgeRead(
   }
 
   const missing = calls.filter((_, i) => !responses.has(i)).map((c) => c.tool);
+  if (missing.length > 0 && !gateRan) {
+    // The CLI ran but never tried a tool, so the gate never saw a call. That
+    // almost always means the CLI has no working robinhood-trading server for
+    // this folder: it isn't registered here, or its sign-in expired. Say so,
+    // since this message is what the worker logs and Today's Broker check shows.
+    throw new BridgeError(
+      `No Robinhood tool was called, so the robinhood-trading server is most likely not connected for this folder or needs signing in again. Run "claude mcp list" in the Dawn folder, and sign in with /mcp if it asks.`,
+      `Missing: ${missing.join(", ")}. The gate hook never ran.`,
+    );
+  }
   if (missing.length > 0) {
-    throw new BridgeError(`No result for: ${missing.join(", ")}`, gateRan ? undefined : "The gate hook never ran.");
+    throw new BridgeError(`No result for: ${missing.join(", ")}`);
   }
   return { results: calls.map((c, i) => ({ ...c, response: responses.get(i) })), costUsd };
 }

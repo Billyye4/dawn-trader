@@ -12,6 +12,7 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ### Changed
 
+- When the Claude CLI makes no Robinhood tool call at all, the worker log and Today's Broker check now say the `robinhood-trading` server is most likely not connected for the Dawn folder or needs signing in again, and how to check (`claude mcp list`, then `/mcp`). Before, they only said "No result for: …", which looked the same whatever the cause.
 - The worker fetches history for a newly added symbol at its next tick, within a minute, instead of waiting for the next scheduled bar run after the close or the next morning. Only the new symbols are fetched, and each is asked for once per worker run unless the fetch fails, so a ticker Robinhood doesn't know isn't requested every few minutes.
 - ARCHITECTURE.md's Security section lists the GitHub protections (secret scanning, push protection, Dependabot alerts, and required CI checks on `main`), and the README says phase 5 waits for a few weeks of phase 4 scores.
 

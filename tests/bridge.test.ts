@@ -124,6 +124,13 @@ describe("bridge, with a fake CLI running the real hooks", () => {
     ).rejects.toThrow("No result for: get_equity_quotes");
   });
 
+  it("says the Robinhood server isn't connected when the CLI never tries a tool", async () => {
+    scenario({ calls: [] });
+    await expect(
+      bridgeRead([{ tool: "get_equity_quotes", input: { symbols: ["AAA"] } }], { command: fake }),
+    ).rejects.toThrow(/No Robinhood tool was called.*claude mcp list.*\/mcp/);
+  });
+
   it("rejects the whole run when a tool ran without the gate", async () => {
     scenario({ skipGate: true, calls: [{ tool_name: Q, tool_input: { symbols: ["AAA"] }, tool_response: quotesResponse }] });
     await expect(
