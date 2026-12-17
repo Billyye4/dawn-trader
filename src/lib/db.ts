@@ -8,7 +8,11 @@ const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient };
 
 function createClient(): PrismaClient {
   const adapter = new PrismaBetterSqlite3({ url: env.DATABASE_URL });
-  return new PrismaClient({ adapter });
+  // No query plan cache. Each bar upsert in a backfill otherwise stays cached:
+  // a 5,500-bar backfill kept about 70 MB on the heap for the life of the
+  // worker. Turning it off made no measurable difference to speed, since
+  // planning a query is fast next to SQLite's work.
+  return new PrismaClient({ adapter, queryPlanCacheMaxSize: 0 });
 }
 
 export const db = globalForPrisma.prisma ?? createClient();

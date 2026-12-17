@@ -3,11 +3,19 @@
 //
 //   npm run worker
 //
+// or, to skip npm's own process (about 60 MB) while it runs:
+//
+//   node --import tsx worker/index.ts
+//
+// It runs at below-normal priority, and so do the Claude CLI runs it starts,
+// so it doesn't slow down other work on the machine.
+//
 // One instance at a time (a lock file in data/). Ctrl+C stops it cleanly.
 // It logs one line per job: what ran and how it went, never prices or balances.
 
 import "dotenv/config";
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { constants, setPriority } from "node:os";
 import path from "node:path";
 import { db } from "@/lib/db";
 import { env, isDemoDatabase } from "@/lib/env";
@@ -71,9 +79,19 @@ function log(message: string) {
   console.log(`${new Date().toISOString()}  ${message}`);
 }
 
+/** Lowers this process's priority; child processes started later inherit it. */
+function runInBackground(): void {
+  try {
+    setPriority(constants.priority.PRIORITY_BELOW_NORMAL);
+  } catch {
+    // Not allowed here: run at normal priority.
+  }
+}
+
 async function main() {
   const provider = makeProvider();
   lock();
+  runInBackground();
   let stopping = false;
   let wake: (() => void) | null = null;
   const stop = () => {
