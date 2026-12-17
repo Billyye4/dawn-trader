@@ -1,0 +1,21 @@
+# Dependabot opens pull requests for dependency updates; CI checks each one
+# like any other change, and nothing merges without it passing.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    # One pull request for all minor and patch updates, so the weekly batch is
+    # one review; major updates still come one at a time.
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # Actions are pinned to commit SHAs; Dependabot updates the SHA and the
+    # version comment together.

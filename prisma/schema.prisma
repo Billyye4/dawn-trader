@@ -228,3 +228,27 @@ model SuggestionScore {
   suggestion         Suggestion @relation(fields: [suggestionId], references: [id], onDelete: Cascade)
   @@id([suggestionId, horizonDays])
 }
+
+// The cash kept back for your Claude subscription. Trading may never spend it
+// (phase 5 checklist), and Today reminds you to withdraw it each billing cycle.
+// At most one row (id 1); with none, the defaults in src/lib/reserve.ts apply.
+// Money Dawn decides on is stored in integer cents.
+model CashReserve {
+  id          Int      @id // always 1
+  amountCents Int
+  dueDay      Int // day of the month the subscription is billed, 1-31
+  remindDays  Int // how many days before the due day the reminder starts
+  updatedAt   DateTime @updatedAt
+}
+
+// Every change to the reserve, appended and never edited.
+model CashReserveChange {
+  id             Int      @id @default(autoincrement())
+  ts             DateTime @default(now())
+  oldAmountCents Int?
+  newAmountCents Int
+  oldDueDay      Int?
+  newDueDay      Int
+  oldRemindDays  Int?
+  newRemindDays  Int
+}

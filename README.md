@@ -34,7 +34,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and build plan, [CHANGELOG
 
 ## Status
 
-Version 0.5.0. Market data, dashboard, phase 3 screening/backtesting, and the phase 4 suggestions agent are built. Screener shows versioned scores, rule failures, in-sample and retrospective holdout results, stored runs, and replay. Automated tests and manual demo checks pass, including the follow-up run-selection fixes. Data comes from Robinhood through read-only Claude CLI calls; nothing can place an order yet. Real-data validation and rule adoption remain pending. Phase 4 adds the read-only suggestions agent, inbox, scoring against baselines, and budget controls; it is off by default, and its first live-model run and real-data track record are still pending. The validation gate is strict enough that most symbols are expected to be blocked (open question 5 in ARCHITECTURE.md). Next is phase 5, live trading with guardrails. See the build order in [ARCHITECTURE.md](ARCHITECTURE.md#build-order).
+Version 0.5.0. Market data, dashboard, phase 3 screening/backtesting, and the phase 4 suggestions agent are built. Screener shows versioned scores, rule failures, in-sample and retrospective holdout results, stored runs, and replay. Automated tests and manual demo checks pass, including the follow-up run-selection fixes. Data comes from Robinhood through read-only Claude CLI calls; nothing can place an order yet. Real-data validation and rule adoption remain pending. Phase 4 adds the read-only suggestions agent, inbox, scoring against baselines, and budget controls; it is off by default, and its first live-model run and real-data track record are still pending. The validation gate is strict enough that most symbols are expected to be blocked (open question 5 in ARCHITECTURE.md). The worker has been running on real Robinhood data since 2026-12-17. Today shows a cash reserve for the Claude subscription (changeable in Settings), a reminder before its billing day, and the cycle's earnings goal. Next is phase 5, live trading with guardrails. It doesn't start until its checklist tests pass and a few weeks of phase 4 scores exist, so the agent's suggestions have a track record before any of them can lead to an order. See the build order in [ARCHITECTURE.md](ARCHITECTURE.md#build-order).
 
 To look around without a Robinhood account, run `npm run demo`: it builds a separate database of made-up companies with generated prices and opens the app at http://127.0.0.1:3001, with a "Demo data" banner on every screen.
 
@@ -101,6 +101,10 @@ DAWN_AGENT_MAX_RUN_USD="0.50"
 Run on demand with `npm run agent` or the Agent button. The worker checks the pre-open and midday slots. `npm run agent -- --score` scores pending horizons without calling Claude. Fresh candidate and SPY quotes are required; missing, stale, or ineligible inputs are logged as skipped.
 
 Apply the new migration after backing up: `node node_modules/prisma/build/index.js migrate deploy`. See [phase 4 policy](docs/research/phase-4-agent.md) for exact scoring dates, budget behavior, stranded-run recovery and usage settlement. The live model integration and real-data track record remain unverified until exercised with eligible candidates.
+
+## Cash reserve
+
+Settings > Cash reserve sets the cash kept back for your Claude subscription ($20 by default), its billing day, and how early Today reminds you to withdraw it. Dawn never moves money. Today also shows this billing cycle's earnings goal. After pulling this change, back up (`npm run backup`) and apply the new migration with `node node_modules/prisma/build/index.js migrate deploy`; until then, Today and Settings fail to load.
 
 ## Secrets
 

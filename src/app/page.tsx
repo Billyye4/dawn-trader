@@ -7,6 +7,7 @@ import { Empty, Panel, pnlClass } from "@/components/screen";
 import { db } from "@/lib/db";
 import { accountSummary, health, latestPositions, recentActivity, type ActivityItem } from "@/lib/dashboard/today";
 import { ago, cost, etLongDate, etWhen, money, signedMoney, signedPercent } from "@/lib/format";
+import { cycleGoal, getReserve, reserveStatus, type CycleGoal, type ReserveStatus } from "@/lib/reserve";
 import { etParts } from "@/lib/worker/schedule";
 
 // Today: what changed and whether to trust it (docs/DESIGN.md, "Today").
@@ -31,12 +32,15 @@ async function Today() {
   // Read the database on every request, not once at build time.
   await connection();
   const now = new Date();
-  const [summary, activity, status, positions] = await Promise.all([
+  const [summary, activity, status, positions, reserve] = await Promise.all([
     accountSummary(db, now),
     recentActivity(db, now),
     health(db, now),
     latestPositions(db, now),
+    getReserve(db),
   ]);
+  const held = summary ? reserveStatus(summary.cash, now, reserve) : null;
+  const goal = summary ? cycleGoal(now, reserve, summary.value) : null;
 
   return (
     <div className="flex flex-col gap-7">
@@ -66,6 +70,7 @@ async function Today() {
                   Cash {money(summary.cash)} · as of {ago(summary.ts, now)}
                 </span>
               </div>
+              {held && held.reserveCents > 0 && <ReserveLine held={held} />}
             </div>
             <AreaLine
               values={summary.history.map((p) => p.value)}
@@ -81,6 +86,8 @@ async function Today() {
           </>
         )}
       </section>
+
+      {held?.remind && <ReserveReminder held={held} />}
 
       <div className="flex flex-wrap items-stretch gap-5">
         <Panel title={status.ok ? "All systems normal" : "Needs a look"} labelledBy="health" className="flex-[2_1_440px]">
@@ -142,6 +149,7 @@ async function Today() {
               Includes agent charges/reservations and {status.spend.runs} market data {status.spend.runs === 1 ? "run" : "runs"}. See Agent for budget details.
             </p>
           </Panel>
+          {goal && goal.goalCents > 0 && <GoalPanel goal={goal} value={summary?.value ?? 0} />}
         </div>
       </div>
 
@@ -160,6 +168,71 @@ async function Today() {
         )}
       </section>
     </div>
+  );
+}
+
+/** "2026-12-20" → "Dec 20". */
+function shortDate(date: string): string {
+  const [y, m, d] = date.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+}
+
+function ReserveLine({ held }: { held: ReserveStatus }) {
+  const reserve = money(held.reserveCents / 100);
+  return (
+    <p className="text-sm text-muted-foreground">
+      {held.shortCents > 0 ? (
+        <span className="text-loss">
+          {money(held.shortCents / 100)} short of the {reserve} reserve
+        </span>
+      ) : (
+        <>
+          {reserve} reserved for your Claude subscription · {money(held.availableCents / 100)} available to trade
+        </>
+      )}{" "}
+      ·{" "}
+      <Link href="/settings" className="text-glow hover:underline">
+        Change
+      </Link>
+    </p>
+  );
+}
+
+function ReserveReminder({ held }: { held: ReserveStatus }) {
+  const when = held.daysUntilDue === 0 ? "today" : shortDate(held.due);
+  return (
+    <section aria-label="Reminder" className="flex items-start gap-3 rounded-[22px] bg-card px-5 py-4">
+      <CircleAlert aria-hidden="true" className="mt-0.5 size-[18px] shrink-0 text-glow" />
+      <p className="text-sm">
+        <span className="font-medium">Claude subscription due {when}:</span> withdraw {money(held.reserveCents / 100)} in
+        the Robinhood app. Dawn never moves money.
+        {held.shortCents > 0 && (
+          <span className="text-muted-foreground"> Cash is {money(held.shortCents / 100)} short of that right now.</span>
+        )}
+      </p>
+    </section>
+  );
+}
+
+function GoalPanel({ goal, value }: { goal: CycleGoal; value: number }) {
+  const pct = goal.requiredMonthlyReturn === null ? null : goal.requiredMonthlyReturn * 100;
+  return (
+    <Panel title="This cycle's goal" labelledBy="goal">
+      <p className="text-[28px] leading-none font-light">
+        {money(goal.earnedCents / 100)}
+        <span className="text-muted-foreground"> of {money(goal.goalCents / 100)}</span>
+      </p>
+      <p className="text-sm text-muted-foreground">
+        {goal.daysLeft === 0 ? "Due today" : `${goal.daysLeft} ${goal.daysLeft === 1 ? "day" : "days"} left`} · ends{" "}
+        {shortDate(goal.due)}. No trades yet: earnings count realized profit after costs, from phase 5.
+      </p>
+      {pct !== null && (
+        <p className="text-sm text-muted-foreground">
+          Needs about {pct >= 100 ? Math.round(pct).toLocaleString("en-US") : pct.toFixed(1)}% a month on your {money(value)}{" "}
+          balance.{!goal.realistic && " At this balance the goal isn't realistic from trading."}
+        </p>
+      )}
+    </Panel>
   );
 }
 

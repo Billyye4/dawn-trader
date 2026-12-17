@@ -1,7 +1,7 @@
 // Manage the watchlist from the terminal until the Markets screen exists.
 //
 //   npm run watchlist                    list symbols, with how much history each has
-//   npm run watchlist -- add SPY QQQ     add symbols (the worker backfills them on its next bar run)
+//   npm run watchlist -- add SPY QQQ     add symbols (a running worker fetches their history within a minute)
 //   npm run watchlist -- remove QQQ      take a symbol off the list; its stored data stays
 
 import "dotenv/config";
@@ -28,7 +28,7 @@ async function main() {
     const change = command === "add" ? await addToWatchlist(db, symbols) : await removeFromWatchlist(db, symbols);
     report(command === "add" ? "Added" : "Removed", change);
     if (command === "add" && change.changed.length) {
-      console.log("The worker backfills new symbols on its next bar run; a symbol Robinhood doesn't know shows up as rejected in its log.");
+      console.log("A running worker fetches new symbols' history within a minute; a symbol Robinhood doesn't know shows up as rejected in its log.");
     }
     return;
   }

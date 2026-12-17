@@ -51,7 +51,7 @@ async function Markets({ searchParams }: { searchParams: PageProps<"/markets">["
         <AddSymbolForm />
         {rows.length === 0 ? (
           <Empty title="No symbols yet">
-            Add a symbol above. The worker backfills three years of daily bars on its next run, then keeps quotes fresh.
+            Add a symbol above. While the worker is running, it fetches three years of daily bars within a minute, then keeps quotes fresh.
           </Empty>
         ) : (
           <ul className="flex flex-col">
@@ -95,7 +95,7 @@ async function SelectedSymbol({ row, now }: { row: WatchRow; now: Date }) {
         <CandleChart symbol={row.symbol} candles={candles} />
       ) : (
         <Empty title="No daily bars yet">
-          The worker backfills three years of bars for {row.symbol} on its next run after the close.
+          While the worker is running, it fetches three years of bars for {row.symbol} within a minute.
         </Empty>
       )}
     </section>
