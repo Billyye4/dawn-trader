@@ -20,7 +20,7 @@ The agent engine is the Claude CLI running headless. The Robinhood MCP server, R
 
 ## Non-goals
 
-- Paper trading. Suggestion scoring judges the agent against real prices instead.
+- Paper trading. Suggestion scoring judges the agent against real prices instead. Showing those scores in dollars (see "Earnings scoring and self-improvement") is a view of the same scores, not simulated orders.
 - Letting the model decide sizing, stops, targets, or whether an order is allowed.
 - Multi-user, cloud hosting, or high-frequency anything. This runs on one machine.
 - Code signing and distributing installers. The app is built from source and run locally; see Security for what replaces the guarantees signing would give.
@@ -136,7 +136,7 @@ Pulls quotes, daily bars, positions, and account balances on a schedule and writ
 - Validates every row before writing (prices positive, high and low consistent, no future timestamps, only requested symbols). A bad row is skipped and counted, never repaired.
 - Idempotent upserts keyed on `(symbol, interval, ts)` so reruns never duplicate bars, and a revised bar overwrites the old one.
 - Every job run is recorded in `IngestRun` with its status, counts, and Claude cost, for the health panel and the budget.
-- The worker schedule (`src/lib/worker/schedule.ts`), from Sunday 8 PM ET to Friday 8 PM ET: quotes every 5 minutes and the portfolio every 15 in regular hours, every 30 and 60 minutes outside them; daily bars after 4:30 PM ET each weekday and again at 8 AM ET the next morning. The first bar fetch backfills three years; later ones re-read two weeks. A failed job retries after 5 minutes. These hours are placeholders until session times come from the broker.
+- The worker schedule (`src/lib/worker/schedule.ts`), from Sunday 8 PM ET to Friday 8 PM ET: quotes every 5 minutes and the portfolio every 15 in regular hours, every 30 and 60 minutes outside them; daily bars after 4:30 PM ET each weekday and again at 8 AM ET the next morning. The first bar fetch backfills three years; later ones re-read two weeks. A symbol added to the watchlist between bar runs is backfilled on its own at the next tick, once per worker process unless the fetch fails, so it doesn't wait for the next scheduled run. A failed job retries after 5 minutes. These hours are placeholders until session times come from the broker.
 - Robinhood's daily history reaches back five years (1,254 SPY bars on 2026-12-04). A day's bar isn't published by the evening: at 6:40 PM and again at 7 PM ET on 2026-12-04, the newest bar was still the day before. The 8 AM refresh picks it up before the pre-open screen runs.
 
 ### 2. Quant screen
@@ -205,7 +205,7 @@ The only component that can approve an order. Pure function: it takes the propos
 5. Quote is fresh (age under a set number of seconds), and the bid-ask spread is under its maximum, which is tighter outside regular hours.
 6. Stop and target re-verified against that quote: stop not already breached, reward-to-risk at or above the minimum.
 7. Size computed against real account equity fetched now: risk per trade as a share of equity, divided by the distance to the stop, rounded down to whole shares, at least 1.
-8. Order value within the per-order maximum and buying power.
+8. Order value within the per-order maximum and within buying power minus the cash reserve, so cash after the fill stays at or above the reserve (Settings > Cash reserve).
 9. Concentration: the position after fill stays under the maximum share of equity.
 10. Open positions under the maximum.
 11. Realized loss and order count over the last 24 hours under their limits.
@@ -267,7 +267,7 @@ Because it runs locally, it only protects positions while the machine is on. The
 - **Stats and taxes:** see component 10.
 - **Health panel:** time of the last data refresh, agent run, and backup, and whether the broker connection is up. Anything stale is shown as a warning.
 
-Phase 2 built the shell (header, dock, every route), Today (account value, health panel, activity, Claude spend), Markets (watchlist with 30-day lines, candle chart with TradingView Lightweight Charts, add and remove), Positions, and Settings > Appearance. The other screens say which phase fills them. Screens read the database per request (`await connection()` inside `<Suspense>`), so the static shell never holds account data. The queries are in `src/lib/dashboard/`.
+Phase 2 built the shell (header, dock, every route), Today (account value, health panel, activity, Claude spend; later the cash reserve line, its billing-day reminder, and the cycle goal panel), Markets (watchlist with 30-day lines, candle chart with TradingView Lightweight Charts, add and remove), Positions, and Settings > Appearance. The other screens say which phase fills them. Screens read the database per request (`await connection()` inside `<Suspense>`), so the static shell never holds account data. The queries are in `src/lib/dashboard/`.
 
 ### 10. Stats and taxes
 
@@ -334,6 +334,8 @@ Prisma models, in `prisma/schema.prisma`.
 | `Lot` | `id`, `symbol`, `acquiredAt`, `quantity`, `quantityRemaining`, `costPerShare`, `washSaleAdjustment` |
 | `RealizedGain` | `lotId`, `sellOrderId`, `quantity`, `proceeds`, `costBasis`, `gain`, `daysHeld`, `term` (short or long), `washSaleDisallowed` |
 | `CashFlow` | `ts`, `kind` (deposit, withdrawal, dividend, fee), `amount`, `symbol` |
+| `CashReserve` | `id` (always 1), `amountCents`, `dueDay`, `remindDays`, `updatedAt`. Cash kept back for the Claude subscription; with no row, $20 on the 20th with a 3-day reminder |
+| `CashReserveChange` | `ts`, old and new `amountCents`, `dueDay`, `remindDays`. Appended on every change, never edited |
 
 Baseline suggestions (`source` of top score or random) are only ever `proposed` and scored. Suggestion status moves one way: `proposed` → `checked` or `blocked` → `approved`, `rejected`, or `expired` → `submitted` → `filled`, `cancelled`, or `failed`. Unanswered suggestions expire after a set window so a stale price is never executed.
 
@@ -370,6 +372,24 @@ Every suggestion, approved or not, records the price when it was made. A nightly
 This is the out-of-sample counterpart to the backtest: the backtest says how the rules did on history they were tuned on, and scoring says how proposals do on days that hadn't happened yet. Limits are raised only on this evidence.
 
 Agent picks are shown next to the two baseline picks (top score and random) scored the same way. That comparison answers the project's most interesting question: does the agent add anything beyond the quant screen?
+
+## Earnings scoring and self-improvement
+
+Designed, not built. It starts after open question 5 (the validation gate) is settled, because until a symbol passes the gate there are no picks to score or learn from.
+
+**The goal.** Earn the cash reserve, $20 a month by default (Settings > Cash reserve, e.g. $100 for a larger Claude plan), each billing cycle: the day after one billing date through the next. Today already shows the goal, the days left, and the monthly return it needs on the current balance (`src/lib/reserve.ts`). It says when that return isn't realistic (10% a month or more). Earnings there count realized profit after costs only, so they stay at $0 until phase 5 records fills. A change in account value is never used, because it would count deposits as earnings.
+
+**Dollar scoring (before phase 5).** Each scored suggestion is converted to dollars: the whole shares the cash above the reserve could have bought at the suggestion's price, times its scored return, minus the round-trip cost estimate. Today and Agent show "picks would have earned $X this cycle" next to the same figure for the top-score and random baselines. It reuses `SuggestionScore`; nothing is simulated beyond that.
+
+**Real tracking (phase 5).** The goal panel switches to realized P/L net of fees and AI cost from component 10, with breakdowns by billing cycle, prompt version, and rule-set version.
+
+**Champion and challenger.** The model doesn't learn between runs, so improvement comes from versioned changes tested on data:
+
+1. Once a month, a read-only review run reads the scores and proposes at most one change: a prompt edit or one screen-rule parameter, written as a new version with its pass criterion stated first (see Research).
+2. The challenger runs in shadow on the same candidates and schedule slots. Its picks are scored like the champion's but never reach the inbox or the executor.
+3. It's promoted only with your approval, after a minimum number of scored picks, and only if it beats the champion and both baselines by a set margin on a paired comparison with a confidence bound. Rule changes are backtested on the in-sample period only; the holdout is looked at once, at promotion.
+
+**Guards.** The loop can never change risk limits, the checklist, the cash reserve, its own budget, or its tools. Shadow runs count against the same monthly agent budget. Only a few variants may be tried per quarter, because each extra variant raises the odds of a lucky winner. The values are open question 13.
 
 ## Research
 
@@ -417,7 +437,7 @@ Dawn is local-only and unsigned. "Local" does not mean "safe": any program on th
 
 - No secret is stored in plaintext by Dawn. The PIN hash and any token the app itself holds go in the OS credential store (Electron `safeStorage`, which uses Windows DPAPI). `.env` holds configuration only, never credentials.
 - Robinhood and Claude credentials both stay with the Claude CLI. Dawn never sees either.
-- The database and its backups contain your full trading history. They live on a disk with full-disk encryption (BitLocker) turned on. Any copy that leaves the machine is encrypted first.
+- The database and its backups contain your full trading history. They must live on a disk with full-disk encryption (BitLocker or Windows Device encryption) turned on. That is the owner's step, since it needs admin; without admin, the shell property `System.Volume.BitLockerProtection` on the drive reads 1 once it's on. Disk encryption also protects the Claude CLI's saved Robinhood and Claude sign-ins. It doesn't help against malware running while you're signed in. Any copy that leaves the machine is encrypted first.
 - Logs never contain tokens, PINs, or account numbers; the logger redacts known secret fields.
 
 ### Electron (phase 6)
@@ -441,7 +461,8 @@ Signing would prove a binary came from you and wasn't altered. Without it:
 ### Supply chain
 
 - `npm ci` from the lockfile only. Install scripts run only for packages listed in `package.json` `allowScripts`.
-- Dependabot for npm and GitHub Actions; `npm audit --audit-level=high` in CI.
+- Dependabot for npm and GitHub Actions (`.github/dependabot.yml`: weekly, minor and patch updates grouped into one pull request); `npm audit --audit-level=high` in CI.
+- `package.json` `overrides` moves Prisma's copy of `effect` from 3.20.0 to 3.22.6, which fixes a high-severity ReDoS (GHSA-7589-6fvf-x4pw). Prisma pins the old version exactly; remove the override once a Prisma release ships the fix.
 - GitHub Actions pinned to commit SHAs, not tags.
 - The Robinhood MCP is a remote server, so it can't be pinned. The probe lists its tools and flags any that Dawn expects but no longer finds; re-run it after Robinhood announces changes.
 - Fewer dependencies is a security feature: indicators and the checklist are hand-written. UI components come from shadcn/ui, which copies each component's source into the repo, so only the components actually used add code, and that code can be read and reviewed.
@@ -453,10 +474,13 @@ Signing would prove a binary came from you and wasn't altered. Without it:
 - The agent gets no general web or shell tools. Its tools are the read-only Robinhood tools and the read-only Dawn tool server.
 - Robinhood's MCP can read every account you hold, not only the agentic trading account, including account numbers. Dawn never stores or logs account numbers, the probe redacts them, and banking tools are on no list.
 - Bridge runs give the relaying model nothing to decide: the gate allows only the exact planned calls, and Dawn reads raw results from the recorder hook, not the model's text.
+- Adding the Robinhood server to the Claude CLI also gives its tools to ordinary Claude chats in that folder. So the server is registered for the Dawn folder only, never user-wide. The Claude user settings (`~/.claude/settings.json`, `permissions.deny`) deny every Robinhood tool that places, cancels, reviews, or exercises orders; changes watchlists, alerts, scans, or charts; or reads banking and credit data. Deny rules beat the bridge's `--allowedTools`, and the bridge only uses `READ_TOOLS`, so ingest is unaffected. The phase 5 executor will run with its own settings sources, as the agent does, instead of lifting the rule for every chat.
 
 ### Account
 
 - The trading account is small and separately funded. Its balance is the outermost loss limit.
+- A cash reserve (Settings > Cash reserve, $20 by default) is kept back for the Claude subscription. Today reminds you before the billing day to withdraw it in the Robinhood app; Dawn never moves money. From phase 5, checklist rule 8 keeps orders from spending it. Raising the reserve applies at once. Lowering it will follow the risk-limit rule (PIN, next session), because it frees cash for orders; until phase 5 there are no orders, so both apply at once.
+- Turn on Robinhood's two-factor sign-in and its approval setting for agentic trades, and two-factor sign-in on GitHub and on the email used for Claude.
 - The app runs as a normal user, never as administrator.
 
 ### Repository
@@ -464,6 +488,7 @@ Signing would prove a binary came from you and wasn't altered. Without it:
 - Secrets live outside the repo. `.gitignore` covers `.env` and database files from the first commit, and `.env.example` lists variable names with no values.
 - `scripts/check-sensitive.mjs` runs before every commit and every push (git hooks in `.githooks/`, turned on by `npm install`) and over the whole history in CI. It blocks env files, databases, the `data/` folder, keys, and transcripts; credentials; your home folder path, a non-noreply git email, and anything listed in the git-ignored `.sensitive-terms`; and real account data from this machine (account identifiers from the probe's saved responses and dollar figures from your snapshots), reporting where without printing the value.
 - gitleaks also runs in CI on every push.
+- On GitHub (set 2026-12-16): secret scanning and push protection are on, and Dependabot alerts report vulnerable dependencies. `main` is protected: the `check` and `secrets` CI jobs must pass before a pull request merges, and force pushes and deleting the branch are blocked. Reviews aren't required, since there is one maintainer.
 - History was audited by hand on 2026-12-04, through commit 4cbbfe0: no secrets, personal details, or real account data in any commit or tag. Every commit since has passed the pre-commit and pre-push checks, and CI reruns the check over all history on each push.
 
 ## Repository layout
@@ -520,7 +545,7 @@ dawn-trader/
 ## Testing
 
 - **Checklist:** a test for every rule, including boundary values, and that the first failing rule is the one reported. This is the code that most needs to be right.
-- **Checklist properties:** property-based tests with fast-check generate thousands of random proposals and account states and assert that no approved order ever breaks a limit: never over the per-order maximum, buying power, concentration, or open-position count, never fractional, never on a symbol off the allowlist. This is a stronger guarantee than examples alone.
+- **Checklist properties:** property-based tests with fast-check generate thousands of random proposals and account states and assert that no approved order ever breaks a limit: never over the per-order maximum, buying power, concentration, or open-position count, never leaving cash below the reserve, never fractional, never on a symbol off the allowlist. This is a stronger guarantee than examples alone.
 - **Indicators:** known inputs against hand-checked values.
 - **Backtest:** the look-ahead test (truncating future bars leaves past signals unchanged), a small synthetic series with a known hit rate, the same-day stop-and-target case, and Wilson lower bounds against published values.
 - **Tax:** FIFO lot matching, short and long term at the one-year boundary, and wash sales (inside and just outside the 30-day window, partial quantities), all against hand-worked examples.
@@ -543,6 +568,7 @@ dawn-trader/
 | 2. Dashboard | Watchlist, chart, portfolio, health panel, first demo seed | You can open it each morning and trust the numbers | Built and released in 0.3.0. Not yet run on real data: the live database is empty until the worker runs, and a few mornings of real numbers are the last check |
 | 3. Screen and backtest | Indicators, rule set, backtest gate with costs and holdout, screener view, replay | Every watchlist symbol shows a score, a hit-rate range, and why it passed or failed | Released in 0.4.0. Automated tests and manual demo checks pass, including run-selection fixes; real-data research and rule adoption remain pending |
 | 4. Agent, suggestions only | Runner, tool server, inbox, scoring, baseline picks, cost limit | Suggestions accumulate with scores next to the baselines; nothing can execute | Released in 0.5.0. Synthetic tests and demo fixtures pass; the first live-model run and a real-data track record are pending, and the strict validation gate is expected to block most symbols |
+| 4b. Earnings scoring | Cycle goal on Today (done), dollar scoring of picks, champion and challenger loop (see "Earnings scoring and self-improvement") | Picks show dollar results next to the baselines, and a challenger can be shadowed and promoted with your approval | Goal panel built; the rest waits for open question 5 |
 | 5. Live with guardrails | Checklist with property tests, approvals, executor, exit monitor, kill switch, notifications, P/L stats, then auto-trading | One small approved entry and its exit go end to end and show on the chart and in the stats; auto-trading comes last in the phase, off by default | Not started |
 | 6. Polish | Electron shell, tax view, finished demo mode, README, screenshots or demo video, full CI | Ready to show in an interview | Not started |
 
@@ -577,7 +603,8 @@ Order types: market (share or dollar amounts), limit, stop limit, and stop marke
 6. ~~How often should the agent run, and what monthly Claude budget is acceptable?~~ Phase 4 defaults: weekday 08:30 and 12:30 ET slots, $10 a month and $0.50 a run, off until `DAWN_AGENT_ENABLED` is set. Revisit once there's a real track record.
 7. Which symbols and hours does Robinhood's extended and overnight trading cover through the MCP, and are stop orders accepted outside regular hours?
 8. Auto-trading defaults: its maximum order value and entries per day, the track record it needs, and how many losses in a row switch it off.
-9. Starting values for the risk limits: risk per trade, max order value, concentration, max open positions, daily loss, orders per day.
+9. Starting values for the risk limits: risk per trade, max order value, concentration, max open positions, daily loss, orders per day. The cash reserve already has one ($20, set in Settings).
 10. ~~When does a day's daily bar appear in `get_equity_historicals`?~~ Not by 7 PM ET the same day. Bars now refresh again at 8 AM ET the next morning. Worth confirming over the first week that the morning run always has it.
 11. The first real position: check its fields against the parser, which was written from Robinhood's guide text because the probe's account held nothing.
 12. Market hours and holidays: the header's session pill works from the clock (regular hours and weekends only), so on a market holiday it says regular hours are open. It should come from the broker once there's a tool for it, along with early closes.
+13. Champion and challenger: how long a challenger shadows, how many scored picks it needs, the promotion margin, and how many variants may be tried per quarter.

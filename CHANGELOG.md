@@ -4,8 +4,24 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Added
+
+- A cash reserve for your Claude subscription, set in Settings > Cash reserve: $20 by default, with quick buttons for $20 (Pro) and $100 (Max), a billing day (the 20th), and how many days ahead to remind you. Every change is logged. Today shows the reserve and what's left to trade, or how far cash is short of it, and reminds you before the billing day to withdraw it in the Robinhood app. Dawn never moves money. From phase 5, the checklist will keep orders from spending it.
+- A "This cycle's goal" panel on Today. It shows earnings for the billing cycle against the reserve, the days left, and the monthly return the goal needs on the current balance, and it says when that isn't realistic. Earnings count realized profit only, so they stay at $0 until phase 5 records trades.
+- ARCHITECTURE.md designs the next step, "Earnings scoring and self-improvement". Picks are shown in dollars next to the baselines, and a champion/challenger loop lets a proposed prompt or rule change run in shadow and be promoted only with your approval. It's built after the validation gate decision.
+
+### Changed
+
+- The worker fetches history for a newly added symbol at its next tick, within a minute, instead of waiting for the next scheduled bar run after the close or the next morning. Only the new symbols are fetched, and each is asked for once per worker run unless the fetch fails, so a ticker Robinhood doesn't know isn't requested every few minutes.
+- ARCHITECTURE.md's Security section lists the GitHub protections (secret scanning, push protection, Dependabot alerts, and required CI checks on `main`), and the README says phase 5 waits for a few weeks of phase 4 scores.
+
 ### Security
 
+- Robinhood's order, account-changing, and banking tools are now denied in every Claude chat on the machine through the Claude user settings, and the Robinhood server is registered for the Dawn folder only. Before, any chat in the Dawn or home folder could see `place_equity_order`. Dawn's worker uses read tools only, so it's unaffected. ARCHITECTURE.md's Security section describes this and the disk encryption Dawn's data needs.
+- `npm audit --audit-level=high` now runs in CI, so a known high or critical vulnerability in a dependency fails the build.
+- Prisma's copy of `effect` is overridden from 3.20.0 to 3.22.6, which fixes a high-severity ReDoS (GHSA-7589-6fvf-x4pw) and leaves `npm audit` with no findings. It only reached the Prisma command-line tool, never the app.
+- Dependabot now opens weekly update pull requests for npm packages and GitHub Actions.
+- GitHub Actions in CI are pinned to commit SHAs instead of version tags, so a moved tag can't change what runs.
 - Next.js (and its ESLint config) is updated from 16.5.0 to 16.5.2, which fixes the advisories published on 2026-12-15. None of them applied to Dawn as configured: the build folder isn't publicly served, the proxy's matcher has no query conditions and every Server Action checks the session itself, and the app isn't hosted on Vercel. Updated anyway to stay on a supported patch.
 
 ## [0.5.0] - 2026-12-05

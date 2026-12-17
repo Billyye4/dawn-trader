@@ -240,4 +240,55 @@ describe("worker tick", () => {
     expect(await tick(db, failing, new Date(NOW.getTime() + 60_000), attempts)).toEqual([]);
     expect(await tick(db, failing, new Date(NOW.getTime() + RETRY_AFTER_MS), attempts)).toHaveLength(3);
   });
+
+  it("backfills a newly added symbol on the next tick, and only that symbol", async () => {
+    const { tick } = await import("@/lib/worker/tick");
+    const fake = new FakeProvider({ seed: 1, now: () => NOW });
+    const asked: string[][] = [];
+    const provider: MarketDataProvider = {
+      name: "fake",
+      getDailyBars: (symbols, range) => (asked.push(symbols), fake.getDailyBars(symbols, range)),
+      getQuotes: (symbols) => fake.getQuotes(symbols),
+      getPortfolio: () => fake.getPortfolio(),
+    };
+    const attempts = new Map();
+    const backfilled = new Set<string>();
+    await tick(db, provider, NOW, attempts, backfilled);
+    const aaaBefore = await db.bar.count({ where: { symbol: "AAA" } });
+
+    await db.symbol.create({ data: { symbol: "CCC", onWatchlist: true } });
+    asked.length = 0;
+    const later = new Date(NOW.getTime() + 60_000);
+    const next = await tick(db, provider, later, attempts, backfilled);
+    expect(next.map((r) => [r.kind, r.status])).toEqual([["bars", "ok"]]);
+    expect(asked).toEqual([["CCC"]]);
+    const oldest = await db.bar.findFirstOrThrow({ where: { symbol: "CCC" }, orderBy: { ts: "asc" } });
+    expect(oldest.ts.getTime()).toBeLessThan(new Date("2024-01-01").getTime());
+    expect(await db.bar.count({ where: { symbol: "AAA" } })).toBe(aaaBefore);
+
+    expect(await tick(db, provider, new Date(later.getTime() + 60_000), attempts, backfilled)).toEqual([]);
+  });
+
+  it("asks for an unknown new symbol once, but retries a backfill that failed", async () => {
+    const { tick, RETRY_AFTER_MS } = await import("@/lib/worker/tick");
+    const fake = new FakeProvider({ seed: 1, now: () => NOW });
+    await tick(db, fake, NOW, new Map());
+    await db.symbol.create({ data: { symbol: "ZZZ", onWatchlist: true } });
+
+    // A provider that knows no ZZZ returns nothing: the run is ok, with no bars.
+    const unknown = stub({});
+    const attempts = new Map();
+    const backfilled = new Set<string>();
+    const t1 = new Date(NOW.getTime() + 60_000);
+    expect((await tick(db, unknown, t1, attempts, backfilled)).map((r) => [r.kind, r.status])).toEqual([["bars", "ok"]]);
+    expect(await tick(db, unknown, new Date(t1.getTime() + RETRY_AFTER_MS), attempts, backfilled)).toEqual([]);
+
+    // A failed run doesn't count as asked: it retries after the usual wait.
+    const failing = stub({ fail: "down" });
+    const fresh = new Map();
+    const none = new Set<string>();
+    expect((await tick(db, failing, t1, fresh, none)).map((r) => r.status)).toEqual(["failed"]);
+    expect(await tick(db, failing, new Date(t1.getTime() + 60_000), fresh, none)).toEqual([]);
+    expect(await tick(db, failing, new Date(t1.getTime() + RETRY_AFTER_MS), fresh, none)).toHaveLength(1);
+  });
 });

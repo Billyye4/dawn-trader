@@ -1,6 +1,11 @@
 import type { Metadata } from "next";
+import { connection } from "next/server";
+import { Suspense } from "react";
 import { Panel } from "@/components/screen";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
+import { db } from "@/lib/db";
+import { getReserve } from "@/lib/reserve";
+import { ReserveForm } from "./ReserveForm";
 
 export const metadata: Metadata = { title: "Settings · Dawn" };
 
@@ -21,6 +26,15 @@ export default function SettingsPage() {
         </p>
         <ThemeSwitcher />
       </Panel>
+      <Panel title="Cash reserve" labelledBy="reserve">
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          Cash kept back for your Claude subscription. Today shows it and reminds you before the billing day to
+          withdraw it in the Robinhood app; Dawn never moves money. From phase 5, orders can never spend it.
+        </p>
+        <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}>
+          <Reserve />
+        </Suspense>
+      </Panel>
       <Panel title="Backups" labelledBy="backups">
         <p className="text-sm leading-relaxed text-muted-foreground">
           The worker backs up the database each night and checks once a week that a backup restores. Today&apos;s
@@ -40,4 +54,12 @@ export default function SettingsPage() {
       </Panel>
     </div>
   );
+}
+
+async function Reserve() {
+  // Read the database on every request, not once at build time.
+  await connection();
+  const r = await getReserve(db);
+  const amount = r.amountCents % 100 === 0 ? String(r.amountCents / 100) : (r.amountCents / 100).toFixed(2);
+  return <ReserveForm amount={amount} dueDay={r.dueDay} remindDays={r.remindDays} />;
 }

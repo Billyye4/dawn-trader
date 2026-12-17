@@ -15,8 +15,8 @@ import { FakeProvider } from "@/lib/ingest/fake-provider";
 import { RobinhoodProvider } from "@/lib/ingest/robinhood-provider";
 import type { MarketDataProvider } from "@/lib/ingest/types";
 import { backupFolderFor } from "@/lib/backup/backup";
-import type { JobKind, MaintenanceKind } from "@/lib/worker/schedule";
-import { maintenanceTick, tick } from "@/lib/worker/tick";
+import type { MaintenanceKind } from "@/lib/worker/schedule";
+import { maintenanceTick, tick, type AttemptKey } from "@/lib/worker/tick";
 import { agentMaintenance } from "@/lib/agent/maintenance";
 import { agentConfig } from "@/lib/agent/config";
 import { screenTick } from "@/lib/screen/run";
@@ -87,13 +87,14 @@ async function main() {
   agentConfig();
   const backups = backupFolderFor(env.DATABASE_URL);
   log(`worker started, provider ${provider.name}, backups in ${backups}`);
-  const attempts = new Map<JobKind, number>();
+  const attempts = new Map<AttemptKey, number>();
+  const backfilled = new Set<string>();
   let scoreStamp = "";
   const maintenanceAttempts = new Map<MaintenanceKind, number>();
   try {
     while (!stopping) {
       try {
-        for (const r of await tick(db, provider, new Date(), attempts)) {
+        for (const r of await tick(db, provider, new Date(), attempts, backfilled)) {
           const extra = r.error ? `, ${r.error}` : r.rejected.length ? `, ${r.rejected.length} rejected` : "";
           const cost = typeof r.costUsd === "number" ? ` ($${r.costUsd.toFixed(4)})` : "";
           log(`${r.kind}: ${r.status}, ${r.written} written${extra}${cost}`);
