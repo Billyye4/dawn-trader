@@ -102,6 +102,10 @@ Run on demand with `npm run agent` or the Agent button. The worker checks the pr
 
 Apply the new migration after backing up: `node node_modules/prisma/build/index.js migrate deploy`. See [phase 4 policy](docs/research/phase-4-agent.md) for exact scoring dates, budget behavior, stranded-run recovery and usage settlement. The live model integration and real-data track record remain unverified until exercised with eligible candidates.
 
+## Cash reserve
+
+Settings > Cash reserve sets the cash kept back for your Claude subscription ($20 by default), its billing day, and how early Today reminds you to withdraw it. Dawn never moves money. Today also shows this billing cycle's earnings goal. After pulling this change, back up (`npm run backup`) and apply the new migration with `node node_modules/prisma/build/index.js migrate deploy`; until then, Today and Settings fail to load.
+
 ## Secrets
 
 Secrets go in `.env`, which Git ignores. `.env.example` lists every variable with no real values, and `src/lib/env.ts` validates them at startup.
