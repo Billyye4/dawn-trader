@@ -1,5 +1,5 @@
 import { z } from "zod";
-export const PROMPT_VERSION = "suggestions-v1";
+export const PROMPT_VERSION = "suggestions-v2";
 export const pickSchema = z.object({
   symbol: z.string().regex(/^[A-Z][A-Z0-9.]{0,9}$/),
   thesis: z.string().min(1).max(2000),

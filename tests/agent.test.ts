@@ -3,8 +3,8 @@ import { testDb } from "./helpers/db";
 import { runScreen } from "@/lib/screen/run";
 import { runAgent, baselineIndices, scheduledAgentKey, type AgentConfig } from "@/lib/agent/run";
 import { budgetUsage } from "@/lib/agent/budget";
-import { validatePicks } from "@/lib/agent/schema";
-import { cliArguments } from "@/lib/agent/cli";
+import { PROMPT_VERSION, validatePicks } from "@/lib/agent/schema";
+import { cliArguments, promptText } from "@/lib/agent/cli";
 import { parseEnv } from "@/lib/env";
 const { db, close } = testDb();
 afterAll(close);
@@ -38,12 +38,18 @@ describe("agent schema and configuration", () => {
     expect(() => parseEnv({ DATABASE_URL: "file:test.db", DAWN_AGENT_MAX_RUN_USD: "-1" })).toThrow();
   });
   it("restricts CLI tools, MCP servers, persistence and per-run budget", () => {
-    const args = cliArguments("settings", "mcp", 0.5, "test");
+    const args = cliArguments("settings", "mcp", 0.5, "test", "SYSTEM");
+    expect(args[args.indexOf("--system-prompt") + 1]).toBe("SYSTEM");
+    expect(args[args.indexOf("--setting-sources") + 1]).toBe("");
     expect(args).toContain("--strict-mcp-config");
     expect(args[args.indexOf("--tools") + 1]).toBe("");
     expect(args[args.indexOf("--max-budget-usd") + 1]).toBe("0.5");
     expect(args).toContain("--no-session-persistence");
     expect(args[args.indexOf("--allowedTools") + 1]).not.toMatch(/robinhood|place|Bash/);
+  });
+  it("v2 is the live prompt version and keeps v1's wording, changing only how it is delivered", () => {
+    expect(PROMPT_VERSION).toBe("suggestions-v2");
+    expect(promptText()).toBe(promptText("suggestions-v1"));
   });
   it("random baselines reproduce and scheduled slots follow ET and weekends", () => {
     expect(baselineIndices(5, 123, 10)).toEqual(baselineIndices(5, 123, 10));
