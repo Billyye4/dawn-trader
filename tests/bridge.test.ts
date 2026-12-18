@@ -3,7 +3,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { decide, jsonEqual, safeId, spillPath } from "../agent/hooks/core.mjs";
-import { bridgeExplore, bridgeRead, BridgeError } from "@/lib/broker/cli-bridge";
+import { pathToFileURL } from "node:url";
+import { BRIDGE_SYSTEM_PROMPT, bridgeExplore, bridgeRead, BridgeError } from "@/lib/broker/cli-bridge";
+import { HIDDEN_TOOLS, ORDER_TOOLS, READ_TOOLS } from "@/lib/broker/tools";
 
 const Q = "mcp__robinhood-trading__get_equity_quotes";
 const H = "mcp__robinhood-trading__get_equity_historicals";
@@ -228,5 +230,102 @@ describe("large results saved to a file", () => {
       expect(run.results[0].response).toBe("ok");
       expect(run.costUsd).toBeCloseTo(0.0024);
     });
+  });
+});
+
+describe("lean bridge runs", () => {
+  let dir: string;
+  let command: string[];
+
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), "dawn-lean-test-"));
+    // Records the arguments and the run's mcp.json (the run directory is gone
+    // afterwards), then hands over to the fake CLI with the same arguments.
+    const capture = path.join(dir, "capture.mjs");
+    writeFileSync(
+      capture,
+      [
+        'import { readFileSync, writeFileSync } from "node:fs";',
+        "const args = process.argv.slice(2);",
+        'const i = args.indexOf("--mcp-config");',
+        'const mcp = i >= 0 ? JSON.parse(readFileSync(args[i + 1], "utf8")) : null;',
+        `writeFileSync(${JSON.stringify(path.join(dir, "captured.json"))}, JSON.stringify({ args, mcp }));`,
+        `await import(${JSON.stringify(pathToFileURL(path.resolve("tests/fixtures/fake-claude.mjs")).href)});`,
+      ].join("\n"),
+    );
+    command = [process.execPath, capture];
+    const scenarioFile = path.join(dir, "scenario.json");
+    writeFileSync(
+      scenarioFile,
+      JSON.stringify({ calls: [{ tool_name: Q, tool_input: { symbols: ["AAA"] }, tool_response: { ok: 1 } }] }),
+    );
+    process.env.FAKE_CLAUDE_SCENARIO = scenarioFile;
+  });
+  afterEach(() => {
+    delete process.env.FAKE_CLAUDE_SCENARIO;
+    delete process.env.DAWN_BRIDGE_LEAN;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function argsOfRun() {
+    const run = await bridgeRead([{ tool: "get_equity_quotes", input: { symbols: ["AAA"] } }], { command });
+    expect(run.results[0].response).toEqual({ ok: 1 });
+    return JSON.parse(readFileSync(path.join(dir, "captured.json"), "utf8")) as { args: string[]; mcp: unknown };
+  }
+  const valueOf = (args: string[], flag: string) => {
+    const i = args.indexOf(flag);
+    expect(i, flag).toBeGreaterThanOrEqual(0);
+    return args[i + 1];
+  };
+
+  // Today's arguments, which DAWN_BRIDGE_LEAN=false keeps exactly.
+  const fullArgs = (args: string[]) => [
+    "-p", "--output-format", "json", "--model", "haiku", "--settings", valueOf(args, "--settings"),
+    "--allowedTools", Q, "--permission-mode", "dontAsk", "--max-turns", "4", "--tools", "",
+    "--no-session-persistence",
+  ];
+
+  it("starts only the Robinhood server, from the run's own mcp.json", async () => {
+    const { args, mcp } = await argsOfRun();
+    expect(args).toContain("--strict-mcp-config");
+    expect(valueOf(args, "--mcp-config")).toMatch(/mcp\.json$/);
+    expect(mcp).toEqual({
+      mcpServers: { "robinhood-trading": { type: "http", url: "https://agent.robinhood.com/mcp/trading" } },
+    });
+  });
+
+  it("drops plugins' commands, Chrome and the default system prompt, and caps spending", async () => {
+    const { args } = await argsOfRun();
+    expect(args).toContain("--disable-slash-commands");
+    expect(args).toContain("--no-chrome");
+    expect(valueOf(args, "--system-prompt")).toBe(BRIDGE_SYSTEM_PROMPT);
+    expect(valueOf(args, "--max-budget-usd")).toBe("0.05");
+    // The hooks and today's flags are all still there.
+    expect(args.slice(0, fullArgs(args).length)).toEqual(fullArgs(args));
+    // User settings still load, so the user's permissions.deny rules apply.
+    expect(args).not.toContain("--setting-sources");
+  });
+
+  it("hides every Robinhood tool Dawn doesn't use", async () => {
+    const { args } = await argsOfRun();
+    const hidden = valueOf(args, "--disallowedTools").split(",");
+    expect(hidden).toEqual(HIDDEN_TOOLS.map((t) => `mcp__robinhood-trading__${t}`));
+    expect(hidden).toContain("mcp__robinhood-trading__get_bank_accounts");
+    for (const t of [...READ_TOOLS, ...ORDER_TOOLS]) {
+      expect(hidden).not.toContain(`mcp__robinhood-trading__${t}`);
+    }
+    expect(new Set(HIDDEN_TOOLS).size).toBe(HIDDEN_TOOLS.length);
+  });
+
+  it("DAWN_BRIDGE_LEAN=false runs with today's arguments exactly", async () => {
+    process.env.DAWN_BRIDGE_LEAN = "false";
+    const { args, mcp } = await argsOfRun();
+    expect(args).toEqual(fullArgs(args));
+    expect(mcp).toBeNull();
+  });
+
+  it("rejects a DAWN_BRIDGE_LEAN that isn't true or false", async () => {
+    process.env.DAWN_BRIDGE_LEAN = "yes";
+    await expect(argsOfRun()).rejects.toThrow(/DAWN_BRIDGE_LEAN/);
   });
 });

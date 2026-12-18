@@ -18,7 +18,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { bridgeExplore, BridgeError, serverStatus } from "../src/lib/broker/cli-bridge";
 import { dateSpans, parsedOrRaw, redactInput, shapeOf } from "../src/lib/broker/shape";
-import { ORDER_TOOLS, READ_TOOLS } from "../src/lib/broker/tools";
+import { HIDDEN_TOOLS, ORDER_TOOLS, READ_TOOLS } from "../src/lib/broker/tools";
 
 const PROBE_TOOLS = [
   "get_equity_historicals",
@@ -53,6 +53,14 @@ async function main() {
   const known = new Set<string>([...READ_TOOLS, ...ORDER_TOOLS]);
   const missing = [...known].filter((t) => !status.tools.includes(t));
   if (missing.length > 0) console.log(`  Missing tools Dawn expects: ${missing.join(", ")}`);
+  // Lean bridge runs hide HIDDEN_TOOLS from the model. A new tool on none of the
+  // lists would still be sent, costing tokens, so add it to one. (Tools denied in
+  // the CLI's permissions may not appear in this list at all.)
+  const listed = new Set<string>([...known, ...HIDDEN_TOOLS]);
+  const unknown = status.tools.filter((t) => !listed.has(t));
+  if (unknown.length > 0) {
+    console.log(`  New tools on no list in src/lib/broker/tools.ts (add them to HIDDEN_TOOLS): ${unknown.join(", ")}`);
+  }
   console.log(`  ${status.tools.join(", ")}`);
 
   console.log("\nRunning read-only calls (orders are blocked)…");

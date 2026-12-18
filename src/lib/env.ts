@@ -14,6 +14,10 @@ export const envSchema = z.object({
   DAWN_CLAUDE_BIN: z.string().min(1).optional(),
   // Model alias for bridge runs. The model only relays tool calls, so the cheapest works.
   DAWN_BRIDGE_MODEL: z.string().min(1).optional(),
+  // Bridge runs start only the Robinhood server and send a minimal prompt. "false"
+  // restores the CLI's full setup, in case it can't find the Robinhood sign-in that way.
+  // cli-bridge.ts reads it itself, with the same rule.
+  DAWN_BRIDGE_LEAN: z.enum(["true", "false"]).default("true").transform(v => v === "true"),
   // Phase 4 research agent: off unless "true"; always off on a demo database.
   DAWN_AGENT_ENABLED: z.enum(["true", "false"]).default("false").transform(v => v === "true"),
   DAWN_AGENT_MODEL: z.string().min(1).default("sonnet"),

@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import { isReadTool, mcpToolName, SERVER } from "./tools";
+import { HIDDEN_TOOLS, isReadTool, mcpToolName, SERVER, SERVER_URL } from "./tools";
 
 // The bridge reaches the Robinhood MCP through the local Claude CLI, which holds
 // the Robinhood sign-in. Dawn never sees a Robinhood token.
@@ -74,6 +74,54 @@ const cliResultSchema = z.object({
   subtype: z.string().optional(),
   total_cost_usd: z.number().optional(),
 });
+
+// The model only relays, so a run needs none of Claude Code's default system
+// prompt, which is most of a run's input tokens.
+export const BRIDGE_SYSTEM_PROMPT =
+  "Make exactly the MCP tool calls listed in the user message, with the given inputs, then stop. Do not summarize results.";
+
+/** Spending cap for one bridge run. A normal run costs well under a cent. */
+export const BRIDGE_MAX_RUN_USD = 0.05;
+
+// Declared in src/lib/env.ts too, where the worker validates it at startup. It's
+// parsed here at run time because importing env.ts needs DATABASE_URL, which the
+// probe script doesn't set.
+const leanFlag = z.enum(["true", "false"]).default("true");
+
+/**
+ * DAWN_BRIDGE_LEAN (default true) makes each run start only the Robinhood server,
+ * from the run's own --mcp-config, with no plugins, skills, Chrome or default
+ * system prompt, and with every tool Dawn doesn't use hidden from the model.
+ * "false" is the fallback if the CLI can't find the Robinhood sign-in that way.
+ */
+export function bridgeLean(): boolean {
+  const parsed = leanFlag.safeParse(process.env.DAWN_BRIDGE_LEAN);
+  if (!parsed.success) throw new BridgeError('DAWN_BRIDGE_LEAN must be "true" or "false".');
+  return parsed.data === "true";
+}
+
+function mcpConfig() {
+  return { mcpServers: { [SERVER]: { type: "http", url: SERVER_URL } } };
+}
+
+/** The extra arguments for a lean run; mcpConfigPath is the run's mcp.json. */
+function leanArgs(mcpConfigPath: string): string[] {
+  return [
+    // Only the Robinhood server: no plugin or project servers start.
+    "--strict-mcp-config",
+    "--mcp-config",
+    mcpConfigPath,
+    "--disable-slash-commands",
+    "--no-chrome",
+    "--system-prompt",
+    BRIDGE_SYSTEM_PROMPT,
+    // One comma-separated value, so this variadic option can't swallow the next flag.
+    "--disallowedTools",
+    HIDDEN_TOOLS.map(mcpToolName).join(","),
+    "--max-budget-usd",
+    String(BRIDGE_MAX_RUN_USD),
+  ];
+}
 
 function defaultCommand(): string[] {
   return [process.env.DAWN_CLAUDE_BIN || "claude"];
@@ -225,6 +273,12 @@ async function run(plan: Plan, prompt: string, tools: string[], maxTurns: number
       // No transcript on disk; tool results can hold account data.
       "--no-session-persistence",
     ];
+    if (bridgeLean()) {
+      // User settings still load, so the user's permissions.deny rules apply.
+      const mcpConfigPath = path.join(dir, "mcp.json");
+      writeFileSync(mcpConfigPath, JSON.stringify(mcpConfig()));
+      args.push(...leanArgs(mcpConfigPath));
+    }
     const env = {
       ...process.env,
       DAWN_BRIDGE_DIR: dir,
