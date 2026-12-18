@@ -69,7 +69,7 @@ The app runs at http://127.0.0.1:3000 and listens on localhost only.
 | `npm run db:generate` | Regenerate the Prisma client |
 | `npm run check:changelog` | Check CHANGELOG.md matches the package version |
 | `npm run check:sensitive` | Check staged changes for secrets, personal details, and real account data; `-- --all` checks all history. Runs on its own before every commit and push |
-| `npm run worker` | Refresh market data on a schedule, back up nightly, check a backup weekly |
+| `npm run worker` | Refresh market data on a schedule, back up nightly, check a backup weekly. It runs at below-normal priority and uses about 130 MB; `node --import tsx worker/index.ts` starts it without npm's extra process (about 60 MB) |
 | `npm run agent` | Request research suggestions; `-- --score` scores pending horizons without model calls |
 | `npm run screen` | Screen stored bars and persist both period backtests; `-- --as-of YYYY-MM-DD` creates a replay |
 | `npm run watchlist` | List the watchlist; `-- add SPY QQQ` or `-- remove QQQ` to change it |

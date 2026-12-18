@@ -14,7 +14,7 @@
     "db:migrate": "prisma migrate dev",
     "postinstall": "prisma generate",
     "check:changelog": "node scripts/check-changelog.mjs",
-    "worker": "tsx worker/index.ts",
+    "worker": "node --import tsx worker/index.ts",
     "probe:robinhood": "tsx scripts/probe-robinhood.ts",
     "watchlist": "tsx scripts/watchlist.ts",
     "screen": "tsx scripts/screen.ts",
