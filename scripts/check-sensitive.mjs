@@ -236,7 +236,7 @@ function requireSqlite(root) {
   return req("better-sqlite3");
 }
 
-function readExtraTerms(root) {
+export function readExtraTerms(root) {
   const file = path.join(root, ".sensitive-terms");
   if (!existsSync(file)) return [];
   return readFileSync(file, "utf8")

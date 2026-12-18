@@ -1,10 +1,18 @@
 # Phase 4 research and operation
 
 ## Scope and versions
-Recorded 2026-12-05 before any real-model performance evaluation. Prompt version: suggestions-v1.
+Recorded 2026-12-05 before any real-model performance evaluation. Prompt version: suggestions-v1; suggestions-v2 below changes only its delivery and the history format.
 The model proposes at most three distinct eligible symbols or abstains. Stop/target levels come from ATR code, not the model. Confidence is logged only. There are no approval, sizing, broker write, or executor tools in this phase.
 
 Robinhood continues feeding stored data through the existing CLI bridge. The agent itself uses only the Dawn MCP server, with strict MCP configuration, no built-in tools, no slash commands, and a deny-by-default hook. This deliberately narrows the earlier plan's direct Robinhood reads: it avoids exposing account identifiers and makes the choice set enforceable. The official MCP server SDK is pinned as a direct dependency and supports the installed client's protocol negotiation.
+
+## Prompt suggestions-v2 (2026-12-18)
+v2 changes only how the prompt is delivered and the shape of the history tool's output, to cut the cost of each run. The instructions are word-for-word those of v1 (v1 is kept in `agent/prompts/` and a test checks the two match). The tools, the gate hook, the CLI restrictions, the budget and the validation of picks are unchanged. No real-model run had happened under v1, so there are no v1 results to compare against.
+
+- **Delivery.** v1 was written to stdin, so it reached the model as the first user message on top of Claude Code's own default system prompt. That default is several thousand tokens and is sent again on every turn, up to 12 per run. v2 passes the same text with `--system-prompt`, which replaces the default, and stdin carries only a one-line start message. A trivial local run measured about 4,200 tokens with the default system prompt and about 900 with a short `--system-prompt`.
+- **History.** The history tool returns parallel arrays (`dates`, `open`, `high`, `low`, `close`, `volume`, oldest first) instead of one object per bar. Prices are rounded to cents, volume to whole shares, and dates are the bar's ET trading date (`YYYY-MM-DD`) rather than a full timestamp. Rounding to cents drops float noise below the precision prices are quoted in. The default drops from 100 bars to 60, about three months of sessions, and the agent can still ask for up to 250. A tool result stays in the conversation for every later turn, so its size is paid repeatedly.
+
+Estimate for one history call, from 100 made-up bars with float noise like a broker feed, at JSON length / 4: the v1 default (100 rows) was about 15,500 characters, roughly 3,900 tokens. The v2 default (60 bars) is about 2,750 characters, roughly 690 tokens. For the same 60 bars the compact form alone saves about 70% (about 2,330 to 690 tokens). These figures are estimates, not billed usage.
 
 ## Cost policy
 Scheduled runs are disabled by default. Set DAWN_AGENT_ENABLED=true and restart only when ready for paid runs.

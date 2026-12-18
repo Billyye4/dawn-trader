@@ -111,7 +111,7 @@ The bridge only accepts tools from the lists in `src/lib/broker/tools.ts`: read 
 
 The agent runner is different: there the model does choose its calls, but only among read-only tools (see component 4).
 
-The probe (`npm run probe:robinhood`) checks the setup, lists the server's tools against Dawn's lists, and makes a few read-only calls to learn each tool's arguments and response shape. It prints structure and date ranges only, and saves raw responses to the git-ignored `data/probe/`.
+The probe (`npm run probe:robinhood`) checks the setup, lists the server's tools against Dawn's lists, and makes a few read-only calls to learn each tool's arguments and response shape. It prints structure and date ranges only. With `-- --save` it also saves the raw responses, which contain account data, to the git-ignored `data/probe/`; by default it saves nothing.
 
 ## Pipeline
 
@@ -136,7 +136,7 @@ Pulls quotes, daily bars, positions, and account balances on a schedule and writ
 - Validates every row before writing (prices positive, high and low consistent, no future timestamps, only requested symbols). A bad row is skipped and counted, never repaired.
 - Idempotent upserts keyed on `(symbol, interval, ts)` so reruns never duplicate bars, and a revised bar overwrites the old one.
 - Every job run is recorded in `IngestRun` with its status, counts, and Claude cost, for the health panel and the budget.
-- The worker schedule (`src/lib/worker/schedule.ts`), from Sunday 8 PM ET to Friday 8 PM ET: quotes every 5 minutes and the portfolio every 15 in regular hours, every 30 and 60 minutes outside them; daily bars after 4:30 PM ET each weekday and again at 8 AM ET the next morning. The first bar fetch backfills three years; later ones re-read two weeks. A symbol added to the watchlist between bar runs is backfilled on its own at the next tick, once per worker process unless the fetch fails, so it doesn't wait for the next scheduled run. A failed job retries after 5 minutes. These hours are placeholders until session times come from the broker. The worker is meant to run in the background all day: it lowers its own priority to below normal (the Claude CLI runs it starts inherit that), starts with `node --import tsx` rather than the tsx launcher, and turns off Prisma's query plan cache, which otherwise kept every backfill upsert in memory. After a three-year backfill it holds about 130 MB, down from about 380 MB with npm and the tsx launcher.
+- The worker schedule (`src/lib/worker/schedule.ts`), from Sunday 8 PM ET to Friday 8 PM ET: quotes and the portfolio every 15 minutes in regular hours and every 60 outside them, fetched together in one Claude CLI run (the provider's `combineNextQuotesWithPortfolio`), with held symbols quoted alongside the watchlist. Quotes only feed the dashboard and the agent's research: right before each scheduled agent run the worker fetches fresh ones, and phase 5 orders fetch their own (entry rules 5 and 6), so this cadence never decides a price; daily bars after 4:30 PM ET each weekday and again at 8 AM ET the next morning. The first bar fetch backfills three years; later ones re-read two weeks. A symbol added to the watchlist between bar runs is backfilled on its own at the next tick, once per worker process unless the fetch fails, so it doesn't wait for the next scheduled run. A failed job retries after 5 minutes, then 10, 20 and 40, capped at an hour, and the wait resets after a success. When the CLI makes no Robinhood call at all (the server isn't connected), the tick stops its other Robinhood jobs instead of failing each in its own run. These hours are placeholders until session times come from the broker. The worker is meant to run in the background all day: it lowers its own priority to below normal (the Claude CLI runs it starts inherit that), starts with `node --import tsx` rather than the tsx launcher, and turns off Prisma's query plan cache, which otherwise kept every backfill upsert in memory. After a three-year backfill it holds about 130 MB, down from about 380 MB with npm and the tsx launcher.
 - Robinhood's daily history reaches back five years (1,254 SPY bars on 2026-12-04). A day's bar isn't published by the evening: at 6:40 PM and again at 7 PM ET on 2026-12-04, the newest bar was still the day before. The 8 AM refresh picks it up before the pre-open screen runs.
 
 ### 2. Quant screen
@@ -204,7 +204,7 @@ The only component that can approve an order. Pure function: it takes the propos
 4. Symbol passed this run's screen and the backtest gate.
 5. Quote is fresh (age under a set number of seconds), and the bid-ask spread is under its maximum, which is tighter outside regular hours.
 6. Stop and target re-verified against that quote: stop not already breached, reward-to-risk at or above the minimum.
-7. Size computed against real account equity fetched now: risk per trade as a share of equity, divided by the distance to the stop, rounded down to whole shares, at least 1.
+7. Size computed against real account equity fetched now: risk per trade as a share of equity, divided by the distance to the stop, rounded down to whole shares, at least 1. Dawn never places fractional orders (decided 2026-12-18). When even one share would risk more than the per-trade limit, or cost more than the per-order maximum, the entry is skipped with a plain reason (for example "1 share risks more than your per-trade limit"); on a small account, high-priced volatile symbols will often be skipped.
 8. Order value within the per-order maximum and within buying power minus the cash reserve, so cash after the fill stays at or above the reserve (Settings > Cash reserve).
 9. Concentration: the position after fill stays under the maximum share of equity.
 10. Open positions under the maximum.
@@ -449,6 +449,14 @@ Dawn is local-only and unsigned. "Local" does not mean "safe": any program on th
 - Electron fuses: `RunAsNode` and `NODE_OPTIONS` support off, ASAR integrity on, load app only from ASAR.
 - No auto-updater. Updating means pulling the repo and rebuilding.
 
+**Background footprint.** Dawn is meant to run all day, so the exe keeps its idle cost to the worker plus Electron's main process:
+
+- Closing the window destroys it rather than hiding it, so its renderer and GPU processes, the heaviest part of Electron, exit; Dawn stays in the tray.
+- The worker is bundled to plain JavaScript with esbuild at build time (no tsx at runtime) and runs in an Electron `utilityProcess` at below-normal priority, which works with the `RunAsNode` fuse off.
+- The Next.js production server (never dev) starts when the window opens and stops a few minutes after it closes. Measured on the demo database on 2026-12-18: the production server holds about 140 MB and no idle CPU after a few page loads; the dev server about 800 MB across three processes.
+- Everything that runs Claude is unchanged by packaging: the CLI runs, their cadence and their flags.
+- Phase 6 measures the real footprint with the window closed and open and records it in the README.
+
 ### Unsigned builds
 
 Signing would prove a binary came from you and wasn't altered. Without it:
@@ -475,6 +483,7 @@ Signing would prove a binary came from you and wasn't altered. Without it:
 - Robinhood's MCP can read every account you hold, not only the agentic trading account, including account numbers. Dawn never stores or logs account numbers, the probe redacts them, and banking tools are on no list.
 - Bridge runs give the relaying model nothing to decide: the gate allows only the exact planned calls, and Dawn reads raw results from the recorder hook, not the model's text.
 - Adding the Robinhood server to the Claude CLI also gives its tools to ordinary Claude chats in that folder. So the server is registered for the Dawn folder only, never user-wide. The Claude user settings (`~/.claude/settings.json`, `permissions.deny`) deny every Robinhood tool that places, cancels, reviews, or exercises orders; changes watchlists, alerts, scans, or charts; or reads banking and credit data. Deny rules beat the bridge's `--allowedTools`, and the bridge only uses `READ_TOOLS`, so ingest is unaffected. The phase 5 executor will run with its own settings sources, as the agent does, instead of lifting the rule for every chat.
+- Each bridge run loads only the `robinhood-trading` server, from its own `--mcp-config` with `--strict-mcp-config`, so no plugin or other MCP server starts. It also passes `--disable-slash-commands`, a one-line `--system-prompt` instead of Claude Code's default, `--disallowedTools` for every Robinhood tool Dawn doesn't use (`HIDDEN_TOOLS` in `src/lib/broker/tools.ts`; the probe reports any server tool on no list), and `--max-budget-usd 0.05`. User settings still load, so the deny rules above still apply. A trivial run sends about 965 input tokens instead of about 12,400. `DAWN_BRIDGE_LEAN=false` restores the old arguments, in case the CLI can't find the Robinhood sign-in this way.
 
 ### Account
 
@@ -608,3 +617,4 @@ Order types: market (share or dollar amounts), limit, stop limit, and stop marke
 11. The first real position: check its fields against the parser, which was written from Robinhood's guide text because the probe's account held nothing.
 12. Market hours and holidays: the header's session pill works from the clock (regular hours and weekends only), so on a market holiday it says regular hours are open. It should come from the broker once there's a tool for it, along with early closes.
 13. Champion and challenger: how long a challenger shadows, how many scored picks it needs, the promotion margin, and how many variants may be tried per quarter.
+14. Electron or Tauri for the phase 6 shell, decided by measured footprint with the window closed and open. Tauri uses Windows' built-in WebView2 instead of bundling Chromium, but the Next.js server and the worker would still run on Node beside it. Rewriting Dawn's logic in another language is out of scope: the costs that dominate are the Claude CLI runs, which no language change affects.

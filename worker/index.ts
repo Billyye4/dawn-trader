@@ -24,7 +24,7 @@ import { RobinhoodProvider } from "@/lib/ingest/robinhood-provider";
 import type { MarketDataProvider } from "@/lib/ingest/types";
 import { backupFolderFor } from "@/lib/backup/backup";
 import type { MaintenanceKind } from "@/lib/worker/schedule";
-import { maintenanceTick, tick, type AttemptKey } from "@/lib/worker/tick";
+import { maintenanceTick, tick, type Attempt, type AttemptKey } from "@/lib/worker/tick";
 import { agentMaintenance } from "@/lib/agent/maintenance";
 import { agentConfig } from "@/lib/agent/config";
 import { screenTick } from "@/lib/screen/run";
@@ -105,7 +105,7 @@ async function main() {
   agentConfig();
   const backups = backupFolderFor(env.DATABASE_URL);
   log(`worker started, provider ${provider.name}, backups in ${backups}`);
-  const attempts = new Map<AttemptKey, number>();
+  const attempts = new Map<AttemptKey, Attempt>();
   const backfilled = new Set<string>();
   let scoreStamp = "";
   const maintenanceAttempts = new Map<MaintenanceKind, number>();
@@ -127,8 +127,9 @@ async function main() {
           log(`${m.kind}: ${m.status}${m.file ? `, ${m.file}` : ""}${m.detail ? `, ${m.detail}` : ""}`);
         }
         try {
-          const research = await agentMaintenance(db, new Date(), scoreStamp);
+          const research = await agentMaintenance(db, new Date(), scoreStamp, provider);
           scoreStamp = research.stamp;
+          if (research.quotes) log(`quotes before research: ${research.quotes.status}, ${research.quotes.written} written${research.quotes.error ? `, ${research.quotes.error}` : ""}`);
           if (research.scored) log("research scores: " + research.scored);
         } catch (error) {
           log("agent research maintenance failed, retrying next tick: " + (error instanceof Error ? error.message : String(error)));

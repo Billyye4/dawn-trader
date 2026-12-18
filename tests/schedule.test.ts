@@ -58,15 +58,14 @@ describe("dueJobs", () => {
     expect(dueJobs(at("2026-12-05T18:00:00Z"), never)).toEqual(["bars", "quotes", "portfolio"]);
   });
 
-  it("refreshes quotes every 5 minutes and the portfolio every 15 in the window", () => {
+  it("refreshes quotes and the portfolio together every 15 minutes in the window", () => {
     const now = at("2026-12-09T15:00:00Z"); // Wed 10 AM ET
     const last = {
       bars: at("2026-12-09T13:01:00Z"), // this morning's bar run
-
-      quotes: at("2026-12-09T14:56:00Z"), // 4 min ago
-      portfolio: at("2026-12-09T14:45:00Z"), // 15 min ago
+      quotes: at("2026-12-09T14:46:00Z"), // 14 min ago
+      portfolio: at("2026-12-09T14:46:00Z"),
     };
-    expect(dueJobs(now, last)).toEqual(["portfolio"]);
+    expect(dueJobs(now, last)).toEqual([]);
     expect(dueJobs(at("2026-12-09T15:01:00Z"), last)).toEqual(["quotes", "portfolio"]);
   });
 
@@ -90,7 +89,8 @@ describe("off-hours refresh", () => {
 
     const recent = (min: number) => new Date(evening.getTime() - min * 60_000);
     const bars = at("2026-12-09T21:31:00Z");
-    expect(dueJobs(evening, { bars, quotes: recent(10), portfolio: recent(30) })).toEqual([]);
-    expect(dueJobs(evening, { bars, quotes: recent(30), portfolio: recent(60) })).toEqual(["quotes", "portfolio"]);
+    expect(dueJobs(evening, { bars, quotes: recent(30), portfolio: recent(30) })).toEqual([]);
+    expect(dueJobs(evening, { bars, quotes: recent(59), portfolio: recent(59) })).toEqual([]);
+    expect(dueJobs(evening, { bars, quotes: recent(60), portfolio: recent(60) })).toEqual(["quotes", "portfolio"]);
   });
 });

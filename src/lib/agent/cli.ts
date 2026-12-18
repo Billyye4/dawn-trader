@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from "no
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import { DAWN_TOOLS, outputSchema, type AgentContext } from "./schema";
+import { DAWN_TOOLS, PROMPT_VERSION, outputSchema, type AgentContext } from "./schema";
 
 export interface AgentReply { raw: string; value: unknown; costUsd: number; sessionId: string | null }
 export interface AgentTransport {
@@ -17,8 +17,15 @@ const envelope = z.object({
   total_cost_usd: z.number().finite().nonnegative(),
   session_id: z.string().optional(), structured_output: z.unknown().optional(), result: z.string().optional(),
 });
-export function cliArguments(settings: string, config: string, maxUsd: number, model: string) {
-  return ["-p", "--output-format", "json", "--json-schema", JSON.stringify(z.toJSONSchema(outputSchema)),
+/** The one-line user turn; the instructions themselves travel as the system prompt. */
+export const START_MESSAGE = "Research today's candidates and return the JSON object.";
+/** The versioned instructions, sent with --system-prompt so Claude Code's own default system prompt
+ *  (several thousand tokens, resent on every turn) is replaced rather than added to. */
+export function promptText(version: string = PROMPT_VERSION) {
+  return readFileSync(path.resolve("agent/prompts", version + ".txt"), "utf8");
+}
+export function cliArguments(settings: string, config: string, maxUsd: number, model: string, systemPrompt: string) {
+  return ["-p", "--system-prompt", systemPrompt, "--output-format", "json", "--json-schema", JSON.stringify(z.toJSONSchema(outputSchema)),
     "--model", model, "--settings", settings, "--mcp-config", config, "--strict-mcp-config",
     "--setting-sources", "", "--tools", "", "--disable-slash-commands",
     "--allowedTools", DAWN_TOOLS.map(t => "mcp__dawn__" + t).join(","),
@@ -41,7 +48,7 @@ export function claudeTransport(databaseUrl: string, command: string | string[] 
         command: process.execPath, args: [path.resolve("mcp-server/index.mjs"), file("context.json")],
         env: { DAWN_DATABASE_URL: databaseUrl },
       } } }));
-      const args = cliArguments(file("settings.json"), file("mcp.json"), maxUsd, model);
+      const args = cliArguments(file("settings.json"), file("mcp.json"), maxUsd, model, promptText());
       let exitCode: number | null = null;
       const raw = await new Promise<string>((resolve, reject) => {
         const [bin, ...prefix] = Array.isArray(command) ? command : [command];
@@ -66,7 +73,7 @@ export function claudeTransport(databaseUrl: string, command: string | string[] 
           exitCode = code;
           if (settled) return; settled = true; clearTimeout(timer); resolve(stdout);
         });
-        child.stdin.end(readFileSync(path.resolve("agent/prompts/suggestions-v1.txt"), "utf8"));
+        child.stdin.end(START_MESSAGE);
       });
       let parsed: z.infer<typeof envelope>;
       try { parsed = envelope.parse(JSON.parse(raw)); }

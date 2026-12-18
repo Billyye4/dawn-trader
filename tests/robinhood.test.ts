@@ -240,4 +240,71 @@ describe("RobinhoodProvider", () => {
     expect(calls.filter((c) => c.tool === "get_accounts")).toHaveLength(1);
     expect(calls.find((c) => c.tool === "get_portfolio")?.input).toEqual({ account_number: "FAKE0003" });
   });
+
+  /** Like fakeBridge, but keeps each bridge run's calls apart. */
+  function runsBridge(answer: (call: BridgeCall) => string) {
+    const runs: string[][] = [];
+    const read = (async (batch: BridgeCall[]) => {
+      runs.push(batch.map((c) => (c.tool === "get_equity_quotes" ? `quotes:${c.input.symbols}` : c.tool)));
+      return { results: batch.map((c) => ({ ...c, response: answer(c) })), costUsd: 0.001 };
+    }) as typeof bridgeRead;
+    return { runs, read };
+  }
+  const holdsAAA = (c: BridgeCall) => {
+    if (c.tool === "get_accounts") return accounts;
+    if (c.tool === "get_portfolio") return portfolio;
+    if (c.tool === "get_equity_positions") {
+      return wrap({ positions: [{ symbol: "AAA", quantity: "2.000000", average_buy_price: "90.000000", type: "long" }] });
+    }
+    return wrap({ results: String(c.input.symbols).split(",").map((s) => quote(s)) });
+  };
+
+  it("fetches quotes and the portfolio in one run when combined, splitting the cost", async () => {
+    const { runs, read } = runsBridge(holdsAAA);
+    const p = new RobinhoodProvider({}, () => NOW, read);
+
+    // First time: the account lookup, then one combined run; the held symbol
+    // isn't known yet, so its quote takes one more run.
+    p.combineNextQuotesWithPortfolio();
+    expect((await p.getQuotes(["BBB"])).map((q) => q.symbol)).toEqual(["BBB"]);
+    const first = await p.getPortfolio();
+    expect(first.positions).toEqual([{ symbol: "AAA", quantity: 2, avgCost: 90, marketValue: 200.8 }]);
+    expect(runs).toEqual([["get_accounts"], ["quotes:BBB", "get_portfolio", "get_equity_positions"], ["quotes:AAA"]]);
+    p.drainCost();
+
+    // After that: one run, with the held symbol quoted alongside the watchlist.
+    runs.length = 0;
+    p.combineNextQuotesWithPortfolio();
+    expect((await p.getQuotes(["BBB"])).map((q) => q.symbol)).toEqual(["BBB"]);
+    expect(p.drainCost()).toBeCloseTo(0.0005);
+    expect((await p.getPortfolio()).positions[0].marketValue).toBe(200.8);
+    expect(p.drainCost()).toBeCloseTo(0.0005);
+    expect(runs).toEqual([["quotes:BBB,AAA", "get_portfolio", "get_equity_positions"]]);
+  });
+
+  it("reports a failed combined run to both jobs without a second run", async () => {
+    let runs = 0;
+    const read = (async () => {
+      runs++;
+      throw new Error("down");
+    }) as typeof bridgeRead;
+    const p = new RobinhoodProvider({}, () => NOW, read);
+    p.combineNextQuotesWithPortfolio();
+    await expect(p.getQuotes(["BBB"])).rejects.toThrow("down");
+    await expect(p.getPortfolio()).rejects.toThrow("down");
+    expect(runs).toBe(1);
+  });
+
+  it("doesn't use a combined portfolio that has gone stale", async () => {
+    let now = NOW;
+    const { runs, read } = runsBridge(holdsAAA);
+    const p = new RobinhoodProvider({}, () => now, read);
+    p.combineNextQuotesWithPortfolio();
+    await p.getQuotes(["BBB"]);
+    now = new Date(NOW.getTime() + 10 * 60_000);
+    runs.length = 0;
+    const later = await p.getPortfolio();
+    expect(later.ts).toEqual(now);
+    expect(runs[0]).toEqual(["get_portfolio", "get_equity_positions"]);
+  });
 });
