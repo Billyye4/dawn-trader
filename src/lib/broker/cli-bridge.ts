@@ -90,8 +90,8 @@ const leanFlag = z.enum(["true", "false"]).default("true");
 
 /**
  * DAWN_BRIDGE_LEAN (default true) makes each run start only the Robinhood server,
- * from the run's own --mcp-config, with no plugins, skills, Chrome or default
- * system prompt, and with every tool Dawn doesn't use hidden from the model.
+ * from the run's own --mcp-config (no plugin servers), with no skills, Chrome or
+ * default system prompt, and with every tool Dawn doesn't use hidden from the model.
  * "false" is the fallback if the CLI can't find the Robinhood sign-in that way.
  */
 export function bridgeLean(): boolean {
