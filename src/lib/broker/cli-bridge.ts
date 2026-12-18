@@ -43,7 +43,12 @@ export interface BridgeOptions {
   hooksDir?: string;
   /** Keep the run directory for debugging. It may hold account data. */
   keepRunDir?: boolean;
-  /** Results larger than this many tokens are saved to a file instead of shown to the model. */
+  /**
+   * Results larger than this many tokens are saved to a file instead of shown to
+   * the model. Fixed-call runs default to 100, since only Dawn reads results;
+   * exploration runs to EXPLORE_INLINE_TOKENS, since the model needs earlier
+   * results (an account number) to make later calls.
+   */
   inlineTokens?: number;
 }
 
@@ -83,6 +88,9 @@ export const BRIDGE_SYSTEM_PROMPT =
 /** The system prompt for exploration runs (the probe), where the model picks the calls. */
 export const BRIDGE_EXPLORE_PROMPT =
   "Use the available MCP tools to carry out every step in the user message, using earlier results as inputs to later calls. Read only. Then stop. Do not summarize results.";
+
+/** Exploration runs show the model results up to this size; long price histories still go to a file. */
+export const EXPLORE_INLINE_TOKENS = 4000;
 
 /** Spending cap for one bridge run. A normal run costs well under a cent. */
 export const BRIDGE_MAX_RUN_USD = 0.05;
@@ -444,7 +452,7 @@ export async function bridgeExplore(
   if (bad.length > 0) throw new BridgeError(`Not a read tool Dawn allows: ${bad.join(", ")}`);
   const maxCalls = options.maxCalls ?? 6;
   const plan: Plan = { mode: "explore", tools: tools.map(mcpToolName), maxCalls };
-  const { collected, costUsd } = await run(plan, prompt, tools, maxCalls + 3, options);
+  const { collected, costUsd } = await run(plan, prompt, tools, maxCalls + 3, { inlineTokens: EXPLORE_INLINE_TOKENS, ...options });
   const prefix = `mcp__${SERVER}__`;
   return {
     costUsd,

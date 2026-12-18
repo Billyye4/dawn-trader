@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { decide, jsonEqual, safeId, spillPath } from "../agent/hooks/core.mjs";
 import { pathToFileURL } from "node:url";
-import { BRIDGE_EXPLORE_PROMPT, BRIDGE_SYSTEM_PROMPT, bridgeExplore, bridgeRead, BridgeError } from "@/lib/broker/cli-bridge";
+import { BRIDGE_EXPLORE_PROMPT, BRIDGE_SYSTEM_PROMPT, bridgeExplore, EXPLORE_INLINE_TOKENS, bridgeRead, BridgeError } from "@/lib/broker/cli-bridge";
 import { HIDDEN_TOOLS, ORDER_TOOLS, READ_TOOLS } from "@/lib/broker/tools";
 
 const Q = "mcp__robinhood-trading__get_equity_quotes";
@@ -249,7 +249,8 @@ describe("lean bridge runs", () => {
         "const args = process.argv.slice(2);",
         'const i = args.indexOf("--mcp-config");',
         'const mcp = i >= 0 ? JSON.parse(readFileSync(args[i + 1], "utf8")) : null;',
-        `writeFileSync(${JSON.stringify(path.join(dir, "captured.json"))}, JSON.stringify({ args, mcp }));`,
+        "const inline = process.env.MAX_MCP_OUTPUT_TOKENS;",
+        `writeFileSync(${JSON.stringify(path.join(dir, "captured.json"))}, JSON.stringify({ args, mcp, inline }));`,
         `await import(${JSON.stringify(pathToFileURL(path.resolve("tests/fixtures/fake-claude.mjs")).href)});`,
       ].join("\n"),
     );
@@ -308,9 +309,17 @@ describe("lean bridge runs", () => {
 
   it("gives exploration runs their own system prompt, so the model can chain calls", async () => {
     await bridgeExplore("probe", ["get_equity_quotes"], { command });
-    const { args } = JSON.parse(readFileSync(path.join(dir, "captured.json"), "utf8")) as { args: string[] };
+    const { args, inline } = JSON.parse(readFileSync(path.join(dir, "captured.json"), "utf8")) as { args: string[]; inline: string };
     expect(valueOf(args, "--system-prompt")).toBe(BRIDGE_EXPLORE_PROMPT);
     expect(BRIDGE_EXPLORE_PROMPT).not.toBe(BRIDGE_SYSTEM_PROMPT);
+    // The model has to see small results, like the account list, to chain calls.
+    expect(inline).toBe(String(EXPLORE_INLINE_TOKENS));
+  });
+
+  it("keeps fixed-call results out of the model's view", async () => {
+    await argsOfRun();
+    const { inline } = JSON.parse(readFileSync(path.join(dir, "captured.json"), "utf8")) as { inline: string };
+    expect(inline).toBe("100");
   });
 
   it("hides every Robinhood tool Dawn doesn't use", async () => {
