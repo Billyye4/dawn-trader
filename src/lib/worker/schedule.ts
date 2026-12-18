@@ -27,10 +27,13 @@ export interface ScheduleConfig {
   verifyEveryDays: number;
 }
 
+// Quotes and the portfolio share an interval so they come from one Claude CLI
+// run. Quotes only feed the dashboard and the agent's research (which fetches
+// fresh ones right before it runs); orders will always fetch their own.
 export const DEFAULT_SCHEDULE: ScheduleConfig = {
-  quotesEveryMin: 5,
+  quotesEveryMin: 15,
   portfolioEveryMin: 15,
-  quotesOffHoursEveryMin: 30,
+  quotesOffHoursEveryMin: 60,
   portfolioOffHoursEveryMin: 60,
   barsAfterEtMin: 16 * 60 + 30,
   barsMorningEtMin: 8 * 60,

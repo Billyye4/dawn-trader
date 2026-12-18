@@ -15,8 +15,27 @@ import {
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** After a failed attempt, wait this long before trying the same job again. */
 export const RETRY_AFTER_MS = 5 * 60 * 1000;
+/** Repeated failures double the wait, up to this. */
+export const MAX_RETRY_AFTER_MS = 60 * 60 * 1000;
 /** What `attempts` is keyed by: each job, plus the new-symbol backfill on its own. */
 export type AttemptKey = JobKind | "backfill";
+/** The last attempt at a job, and how many attempts in a row have failed. */
+export interface Attempt {
+  at: number;
+  failures: number;
+}
+/**
+ * How the bridge's error starts when the Claude CLI made no Robinhood call at
+ * all, which means the server isn't connected (src/lib/broker/cli-bridge.ts).
+ * Every other Robinhood job would fail the same way, so the tick stops there.
+ */
+export const NOT_CONNECTED = "No Robinhood tool was called";
+
+/** How long to wait after `failures` failed attempts in a row: 5, 10, 20, 40, then 60 minutes. */
+export function retryAfterMs(failures: number): number {
+  if (failures <= 0) return 0;
+  return Math.min(RETRY_AFTER_MS * 2 ** (failures - 1), MAX_RETRY_AFTER_MS);
+}
 /** How far back the first bar fetch goes; the backtest gate needs years of history. */
 const BACKFILL_DAYS = 3 * 365;
 /** Later fetches re-read two weeks, which also repairs a missed day or a revised bar. */
@@ -48,7 +67,7 @@ export async function tick(
   db: PrismaClient,
   provider: MarketDataProvider,
   now: Date,
-  attempts: Map<AttemptKey, number>,
+  attempts: Map<AttemptKey, Attempt>,
   backfilled: Set<string> = new Set(),
   cfg: ScheduleConfig = DEFAULT_SCHEDULE,
 ): Promise<IngestResult[]> {
@@ -61,9 +80,21 @@ export async function tick(
   const results: IngestResult[] = [];
   const due = dueJobs(now, last, cfg);
   const since = (days: number) => ({ from: new Date(now.getTime() - days * DAY_MS), to: now });
+  // A job that just ran successfully isn't due again until its interval
+  // passes, so only failures hold a job back here.
   const retryOk = (kind: AttemptKey) => {
     const tried = attempts.get(kind);
-    return tried === undefined || now.getTime() - tried >= RETRY_AFTER_MS;
+    return tried === undefined || now.getTime() - tried.at >= retryAfterMs(tried.failures);
+  };
+  const record = (kind: AttemptKey, failed: boolean) => {
+    const failures = failed ? (attempts.get(kind)?.failures ?? 0) + 1 : 0;
+    attempts.set(kind, { at: now.getTime(), failures });
+  };
+  let notConnected = false;
+  const finished = (kind: AttemptKey, result: IngestResult) => {
+    record(kind, result.status === "failed");
+    if (result.error?.startsWith(NOT_CONNECTED)) notConnected = true;
+    results.push(result);
   };
 
   // A symbol added since the last bar run has no history, so the screen can't
@@ -76,24 +107,29 @@ export async function tick(
   if (!due.includes("bars") && retryOk("backfill")) {
     const missing = (await withoutBars(db, symbols)).filter((symbol) => !backfilled.has(symbol));
     if (missing.length > 0) {
-      attempts.set("backfill", now.getTime());
       const result = await ingestDailyBars(db, { provider, now, symbols: missing, range: since(BACKFILL_DAYS) });
       if (result.status !== "failed") missing.forEach((symbol) => backfilled.add(symbol));
-      results.push(result);
+      finished("backfill", result);
     }
   }
 
-  for (const kind of due) {
-    if (!retryOk(kind)) continue;
-    attempts.set(kind, now.getTime());
-
+  const ready = due.filter(retryOk);
+  // Quotes and the portfolio due together share one Claude CLI run.
+  if (ready.includes("quotes") && ready.includes("portfolio")) provider.combineNextQuotesWithPortfolio?.();
+  for (const kind of ready) {
+    if (notConnected) {
+      // Every Robinhood job would fail the same way; count it as a failed
+      // attempt so it backs off too, without starting another CLI run.
+      record(kind, true);
+      continue;
+    }
     if (kind === "bars") {
       const days = (await withoutBars(db, symbols)).length === 0 ? REFRESH_DAYS : BACKFILL_DAYS;
-      results.push(await ingestDailyBars(db, { provider, now, symbols, range: since(days) }));
+      finished(kind, await ingestDailyBars(db, { provider, now, symbols, range: since(days) }));
     } else if (kind === "quotes") {
-      results.push(await ingestQuotes(db, { provider, now, symbols }));
+      finished(kind, await ingestQuotes(db, { provider, now, symbols }));
     } else {
-      results.push(await ingestPortfolio(db, { provider, now }));
+      finished(kind, await ingestPortfolio(db, { provider, now }));
     }
   }
   return results;

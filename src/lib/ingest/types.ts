@@ -81,4 +81,10 @@ export interface MarketDataProvider {
   getPortfolio(): Promise<PortfolioInput>;
   /** Claude usage since the last call, in dollars, for providers that use the CLI. */
   drainCost?(): number | null;
+  /**
+   * The next getQuotes call also fetches the portfolio, for the getPortfolio
+   * call that follows it, so both come from one Claude CLI run. Providers
+   * without a per-call cost can leave this out.
+   */
+  combineNextQuotesWithPortfolio?(): void;
 }

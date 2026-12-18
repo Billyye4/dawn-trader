@@ -22,7 +22,8 @@
     "backup": "tsx scripts/backup.ts",
     "demo": "tsx scripts/demo.ts",
     "prepare": "git config core.hooksPath .githooks",
-    "check:sensitive": "node scripts/check-sensitive.mjs"
+    "check:sensitive": "node scripts/check-sensitive.mjs",
+    "audit:privacy": "node scripts/audit-privacy.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.5.0",

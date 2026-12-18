@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { FakeProvider } from "@/lib/ingest/fake-provider";
 import { ingestDailyBars, ingestPortfolio, ingestQuotes } from "@/lib/ingest/ingest";
@@ -290,5 +293,69 @@ describe("worker tick", () => {
     expect((await tick(db, failing, t1, fresh, none)).map((r) => r.status)).toEqual(["failed"]);
     expect(await tick(db, failing, new Date(t1.getTime() + 60_000), fresh, none)).toEqual([]);
     expect(await tick(db, failing, new Date(t1.getTime() + RETRY_AFTER_MS), fresh, none)).toHaveLength(1);
+  });
+  it("waits longer after each failure in a row, up to an hour, and resets on success", async () => {
+    const { tick, retryAfterMs } = await import("@/lib/worker/tick");
+    expect([1, 2, 3, 4, 5, 6].map((n) => retryAfterMs(n) / 60_000)).toEqual([5, 10, 20, 40, 60, 60]);
+
+    const failing = stub({ fail: "down" });
+    const attempts = new Map();
+    const min = (m: number) => new Date(NOW.getTime() + m * 60_000);
+    expect(await tick(db, failing, NOW, attempts)).toHaveLength(3); // 1st failure
+    expect(await tick(db, failing, min(5), attempts)).toHaveLength(3); // 2nd, 5 min later
+    expect(await tick(db, failing, min(14), attempts)).toEqual([]); // waits 10 min now
+    expect(await tick(db, failing, min(15), attempts)).toHaveLength(3); // 3rd
+
+    const fake = new FakeProvider({ seed: 1, now: () => min(35) });
+    expect((await tick(db, fake, min(35), attempts)).every((r) => r.status === "ok")).toBe(true);
+    expect([...attempts.values()].every((a) => a.failures === 0)).toBe(true);
+  });
+
+  it("stops the tick's other Robinhood jobs when the server isn't connected", async () => {
+    const { tick, NOT_CONNECTED } = await import("@/lib/worker/tick");
+    const offline = stub({ fail: `${NOT_CONNECTED}, so the robinhood-trading server is most likely not connected.` });
+    const attempts = new Map();
+    const results = await tick(db, offline, NOW, attempts);
+    expect(results.map((r) => [r.kind, r.status])).toEqual([["bars", "failed"]]);
+    // The skipped jobs back off as if they had failed too.
+    expect(attempts.get("quotes")).toEqual({ at: NOW.getTime(), failures: 1 });
+    expect(attempts.get("portfolio")).toEqual({ at: NOW.getTime(), failures: 1 });
+  });
+
+  it("asks the provider to fetch quotes and the portfolio together when both are due", async () => {
+    const { tick } = await import("@/lib/worker/tick");
+    const fake = new FakeProvider({ seed: 1, now: () => NOW });
+    let combined = 0;
+    const provider: MarketDataProvider = {
+      name: "fake",
+      getDailyBars: (symbols, range) => fake.getDailyBars(symbols, range),
+      getQuotes: (symbols) => fake.getQuotes(symbols),
+      getPortfolio: () => fake.getPortfolio(),
+      combineNextQuotesWithPortfolio: () => void combined++,
+    };
+    await tick(db, provider, NOW, new Map());
+    expect(combined).toBe(1);
+  });
+
+  it("matches the bridge's not-connected error", async () => {
+    const { NOT_CONNECTED } = await import("@/lib/worker/tick");
+    const { bridgeRead } = await import("@/lib/broker/cli-bridge");
+    const dir = mkdtempSync(path.join(tmpdir(), "dawn-tick-"));
+    const scenario = path.join(dir, "scenario.json");
+    writeFileSync(scenario, JSON.stringify({ calls: [] }));
+    const previous = process.env.FAKE_CLAUDE_SCENARIO;
+    process.env.FAKE_CLAUDE_SCENARIO = scenario;
+    try {
+      await expect(
+        bridgeRead([{ tool: "get_equity_quotes", input: { symbols: "AAA" } }], {
+          command: [process.execPath, path.resolve("tests/fixtures/fake-claude.mjs")],
+          attempts: 1,
+        }),
+      ).rejects.toThrow(new RegExp("^" + NOT_CONNECTED));
+    } finally {
+      if (previous === undefined) delete process.env.FAKE_CLAUDE_SCENARIO;
+      else process.env.FAKE_CLAUDE_SCENARIO = previous;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

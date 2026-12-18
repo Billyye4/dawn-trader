@@ -9,8 +9,9 @@
 //    response shape. The gate blocks everything else, including orders.
 //
 // It prints shapes and date ranges only, never balances or account numbers.
-// Raw responses go to data/probe/ (git-ignored) for writing the provider mapping;
-// they contain account data, so don't commit or share them.
+// Raw responses are saved only with --save (npm run probe:robinhood -- --save),
+// to data/probe/ (git-ignored), for writing a provider mapping. They contain
+// account data, so don't commit or share them, and delete them when done.
 //
 // Cost: two short Claude runs on Haiku, usually a few cents.
 
@@ -78,6 +79,10 @@ async function main() {
     console.log(`   shape: ${JSON.stringify(shapeOf(value), null, 2).replaceAll("\n", "\n   ")}`);
   }
 
+  if (!process.argv.includes("--save")) {
+    console.log("\nRaw responses not saved. Add -- --save to keep them in data/probe/ (contains account data).");
+    return;
+  }
   const dir = path.resolve("data/probe");
   mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `probe-${new Date().toISOString().replaceAll(":", "-")}.json`);

@@ -69,6 +69,7 @@ The app runs at http://127.0.0.1:3000 and listens on localhost only.
 | `npm run db:generate` | Regenerate the Prisma client |
 | `npm run check:changelog` | Check CHANGELOG.md matches the package version |
 | `npm run check:sensitive` | Check staged changes for secrets, personal details, and real account data; `-- --all` checks all history. Runs on its own before every commit and push |
+| `npm run audit:privacy` | Check that nothing private is visible to others: every commit on every branch and tag, plus PR, issue, comment and release text on GitHub, secret-scanning alerts, CI artifacts and tracked files. Needs the `gh` CLI. Run it before each release |
 | `npm run worker` | Refresh market data on a schedule, back up nightly, check a backup weekly. It runs at below-normal priority and uses about 130 MB; `node --import tsx worker/index.ts` starts it without npm's extra process (about 60 MB) |
 | `npm run agent` | Request research suggestions; `-- --score` scores pending horizons without model calls |
 | `npm run screen` | Screen stored bars and persist both period backtests; `-- --as-of YYYY-MM-DD` creates a replay |
@@ -101,6 +102,13 @@ DAWN_AGENT_MAX_RUN_USD="0.50"
 Run on demand with `npm run agent` or the Agent button. The worker checks the pre-open and midday slots. `npm run agent -- --score` scores pending horizons without calling Claude. Fresh candidate and SPY quotes are required; missing, stale, or ineligible inputs are logged as skipped.
 
 Apply the new migration after backing up: `node node_modules/prisma/build/index.js migrate deploy`. See [phase 4 policy](docs/research/phase-4-agent.md) for exact scoring dates, budget behavior, stranded-run recovery and usage settlement. The live model integration and real-data track record remain unverified until exercised with eligible candidates.
+
+## Running in the background
+
+Dawn is meant to run all day without getting in the way.
+
+- **Worker:** `node --import tsx worker/index.ts` (or `npm run worker`, which adds npm's own process). It runs at below-normal priority and holds about 130 MB. It refreshes quotes and the portfolio together every 15 minutes while the market is open and hourly otherwise, one short Claude CLI run each time, and backs off up to an hour while Robinhood is unreachable.
+- **Dashboard:** for daily use, run `npm run build` once after pulling, then `npm start`. Measured on the demo database: about 140 MB and no idle CPU, against about 800 MB for `npm run dev`. Use `npm run dev` only while changing code.
 
 ## Cash reserve
 
