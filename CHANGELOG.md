@@ -24,6 +24,10 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 - The worker fetches history for a newly added symbol at its next tick, within a minute, instead of waiting for the next scheduled bar run after the close or the next morning. Only the new symbols are fetched, and each is asked for once per worker run unless the fetch fails, so a ticker Robinhood doesn't know isn't requested every few minutes.
 - ARCHITECTURE.md's Security section lists the GitHub protections (secret scanning, push protection, Dependabot alerts, and required CI checks on `main`), and the README says phase 5 waits for a few weeks of phase 4 scores.
 
+### Fixed
+
+- The Robinhood probe explores again in lean mode: exploration runs get their own system prompt instead of the one for fixed calls, which had stopped it after looking up accounts. It also says order tools are hidden by your Claude deny rules, as intended, instead of calling them missing.
+
 ### Security
 
 - Robinhood's order, account-changing, and banking tools are now denied in every Claude chat on the machine through the Claude user settings, and the Robinhood server is registered for the Dawn folder only. Before, any chat in the Dawn or home folder could see `place_equity_order`. Dawn's worker uses read tools only, so it's unaffected. ARCHITECTURE.md's Security section describes this and the disk encryption Dawn's data needs.

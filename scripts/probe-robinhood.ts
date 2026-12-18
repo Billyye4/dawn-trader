@@ -52,8 +52,18 @@ async function main() {
 
   console.log(`\n${status.tools.length} tools on the server.`);
   const known = new Set<string>([...READ_TOOLS, ...ORDER_TOOLS]);
-  const missing = [...known].filter((t) => !status.tools.includes(t));
-  if (missing.length > 0) console.log(`  Missing tools Dawn expects: ${missing.join(", ")}`);
+  const missingReads = READ_TOOLS.filter((t) => !status.tools.includes(t));
+  if (missingReads.length > 0) console.log(`  Missing read tools Dawn needs: ${missingReads.join(", ")}`);
+  // The CLI drops tools your permissions.deny rules block, so order tools are
+  // absent while those rules are in place. That's intended until phase 5.
+  const hiddenOrders = ORDER_TOOLS.filter((t) => !status.tools.includes(t));
+  if (hiddenOrders.length === ORDER_TOOLS.length) {
+    console.log("  Order tools are hidden by your Claude deny rules, as intended.");
+  } else if (hiddenOrders.length > 0) {
+    console.log(`  Some order tools are hidden (${hiddenOrders.join(", ")}), others aren't. Check your Claude deny rules.`);
+  } else {
+    console.log("  Order tools are visible: your Claude deny rules don't block them. Dawn's gate still blocks orders.");
+  }
   // Lean bridge runs hide HIDDEN_TOOLS from the model. A new tool on none of the
   // lists would still be sent, costing tokens, so add it to one. (Tools denied in
   // the CLI's permissions may not appear in this list at all.)

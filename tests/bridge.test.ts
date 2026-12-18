@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { decide, jsonEqual, safeId, spillPath } from "../agent/hooks/core.mjs";
 import { pathToFileURL } from "node:url";
-import { BRIDGE_SYSTEM_PROMPT, bridgeExplore, bridgeRead, BridgeError } from "@/lib/broker/cli-bridge";
+import { BRIDGE_EXPLORE_PROMPT, BRIDGE_SYSTEM_PROMPT, bridgeExplore, bridgeRead, BridgeError } from "@/lib/broker/cli-bridge";
 import { HIDDEN_TOOLS, ORDER_TOOLS, READ_TOOLS } from "@/lib/broker/tools";
 
 const Q = "mcp__robinhood-trading__get_equity_quotes";
@@ -304,6 +304,13 @@ describe("lean bridge runs", () => {
     expect(args.slice(0, fullArgs(args).length)).toEqual(fullArgs(args));
     // User settings still load, so the user's permissions.deny rules apply.
     expect(args).not.toContain("--setting-sources");
+  });
+
+  it("gives exploration runs their own system prompt, so the model can chain calls", async () => {
+    await bridgeExplore("probe", ["get_equity_quotes"], { command });
+    const { args } = JSON.parse(readFileSync(path.join(dir, "captured.json"), "utf8")) as { args: string[] };
+    expect(valueOf(args, "--system-prompt")).toBe(BRIDGE_EXPLORE_PROMPT);
+    expect(BRIDGE_EXPLORE_PROMPT).not.toBe(BRIDGE_SYSTEM_PROMPT);
   });
 
   it("hides every Robinhood tool Dawn doesn't use", async () => {

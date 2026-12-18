@@ -80,6 +80,10 @@ const cliResultSchema = z.object({
 export const BRIDGE_SYSTEM_PROMPT =
   "Make exactly the MCP tool calls listed in the user message, with the given inputs, then stop. Do not summarize results.";
 
+/** The system prompt for exploration runs (the probe), where the model picks the calls. */
+export const BRIDGE_EXPLORE_PROMPT =
+  "Use the available MCP tools to carry out every step in the user message, using earlier results as inputs to later calls. Read only. Then stop. Do not summarize results.";
+
 /** Spending cap for one bridge run. A normal run costs well under a cent. */
 export const BRIDGE_MAX_RUN_USD = 0.05;
 
@@ -105,7 +109,7 @@ function mcpConfig() {
 }
 
 /** The extra arguments for a lean run; mcpConfigPath is the run's mcp.json. */
-function leanArgs(mcpConfigPath: string): string[] {
+function leanArgs(mcpConfigPath: string, mode: Plan["mode"]): string[] {
   return [
     // Only the Robinhood server: no plugin or project servers start.
     "--strict-mcp-config",
@@ -114,7 +118,7 @@ function leanArgs(mcpConfigPath: string): string[] {
     "--disable-slash-commands",
     "--no-chrome",
     "--system-prompt",
-    BRIDGE_SYSTEM_PROMPT,
+    mode === "explore" ? BRIDGE_EXPLORE_PROMPT : BRIDGE_SYSTEM_PROMPT,
     // One comma-separated value, so this variadic option can't swallow the next flag.
     "--disallowedTools",
     HIDDEN_TOOLS.map(mcpToolName).join(","),
@@ -277,7 +281,7 @@ async function run(plan: Plan, prompt: string, tools: string[], maxTurns: number
       // User settings still load, so the user's permissions.deny rules apply.
       const mcpConfigPath = path.join(dir, "mcp.json");
       writeFileSync(mcpConfigPath, JSON.stringify(mcpConfig()));
-      args.push(...leanArgs(mcpConfigPath));
+      args.push(...leanArgs(mcpConfigPath, plan.mode));
     }
     const env = {
       ...process.env,
