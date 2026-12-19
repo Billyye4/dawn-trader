@@ -32,7 +32,12 @@ function provider(opts: { failFor?: string[]; offline?: boolean } = {}) {
       calls.push(symbols);
       if (opts.offline) throw new Error(`${NOT_CONNECTED}, so the server is most likely not connected.`);
       if (symbols.some((s) => opts.failFor?.includes(s))) throw new Error("upstream error");
-      return symbols.flatMap((s) => makeBars(s, range.from, range.to));
+      // Only the first and last few days of the range: enough to show how far back
+      // it reached, without writing 5 years of rows per symbol (slow on CI).
+      return symbols.flatMap((s) => [
+        ...makeBars(s, range.from, new Date(range.from.getTime() + 4 * DAY)),
+        ...makeBars(s, new Date(range.to.getTime() - 4 * DAY), range.to),
+      ]);
     },
     getQuotes: async () => [],
     getPortfolio: async () => { throw new Error("not used"); },
@@ -101,6 +106,20 @@ describe("fetchResearchHistory", () => {
     await fetchResearchHistory(db, provider().p, NOW, ["R00", "R01"]);
     const rows = await db.symbol.findMany({ orderBy: { symbol: "asc" } });
     expect(rows.map((r) => [r.symbol, r.onWatchlist])).toEqual([["R00", true], ["R01", false]]);
+  });
+
+  it("reports each chunk as it finishes, in order", async () => {
+    const seen: string[] = [];
+    const { p, calls } = provider();
+    await fetchResearchHistory(db, p, NOW, symbols, (c) => seen.push(`${c.symbols[0]}:${calls.length}`));
+    // Each report comes right after its own run, before the next run starts.
+    expect(seen).toEqual(["R00:1", "R10:2", "R20:3"]);
+  });
+
+  it("reports skipped chunks too", async () => {
+    const seen: boolean[] = [];
+    await fetchResearchHistory(db, provider({ offline: true }).p, NOW, symbols, (c) => seen.push(c.skipped));
+    expect(seen).toEqual([false, true, true]);
   });
 
   it("keeps going after a failed run", async () => {

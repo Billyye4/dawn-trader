@@ -44,4 +44,34 @@ The learn half, the test half and each calendar year are reported as well. They 
 
 ## Result
 
-Not run yet.
+Run once on 2026-12-19, after this note was committed and pushed ([PR #26](https://github.com/Billyye4/dawn-trader/pull/26)). `npm run research:fetch` stored 1,255 daily bars for each of the 50 symbols and SPY, from 2021-12-20 to 2026-12-18; no symbol was left out. `npm run research` gave:
+
+| | Closed trades | Mean net return per trade | 95% interval (clustered by week) |
+|---|---|---|---|
+| All 50 symbols | 2,425 | +0.20% | −0.18% to +0.58% |
+| Learn half | 1,196 | +0.13% | −0.32% to +0.58% |
+| Test half | 1,229 | +0.27% | −0.16% to +0.70% |
+| 2022 | 386 | −0.86% | −2.27% to +0.55% |
+| 2023 | 484 | +0.47% | −0.46% to +1.39% |
+| 2024 | 596 | +0.85% | +0.32% to +1.38% |
+| 2025 | 515 | +0.51% | −0.18% to +1.21% |
+| 2026 | 444 | −0.40% | −1.15% to +0.35% |
+
+- **Exits:** 830 targets, 1,102 stops and 493 time exits (34.2% target hits). 21 trades were still open and are excluded. The rule signalled on 16.3% of the bars that could enter.
+- **Random entries** (200 runs at the same 16.3% rate, same exits): median +0.28% per trade, 95th percentile +0.38%. The rule's +0.20% beat 13% of them.
+- **Excess over SPY:** −0.20% per trade, over all 2,425 trades.
+
+| Condition | Result |
+|---|---|
+| 1. 95% lower bound above 0 | No (−0.18%) |
+| 2. Mean above the random baseline's 95th percentile | No (+0.20% against +0.38%) |
+| 3. Mean excess over SPY above 0 | No (−0.20%) |
+
+**Verdict: no edge shown.**
+
+What it means:
+- **Not a sample-size problem.** With 2,425 trades the interval is narrow (about ±0.4%), so a +1% edge would have shown.
+- **The entry signal adds nothing.** Buying these same stocks on random days, with the same stops, targets and time limit, did better than the rule's signals in 87% of the runs. The small positive mean comes from holding large stocks over a rising five years, which the random entries get too.
+- **The two halves agree, and the years don't.** Neither half shows an edge. The years swing from −0.86% to +0.85% per trade, in step with the market.
+
+`trend-v1` stays unadopted and isn't a candidate for `validation-v2`'s forward test. A different rule set would be designed on the learn half only, get its own version and pre-registered note, be checked once on the test half, and only then go to the forward test. This note is closed: rerunning it with changed settings would be tuning.

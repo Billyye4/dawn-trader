@@ -49,21 +49,27 @@ export interface ChunkResult { symbols: string[]; result: IngestResult | null; s
  * provider call recorded as a "research-bars" run (never "bars", which the
  * worker's schedule reads). A failed chunk doesn't stop the others, unless
  * Robinhood isn't connected, when the rest would fail the same way.
+ * `onChunk` hears about each chunk as soon as it's done, so progress shows.
  */
 export async function fetchResearchHistory(
   db: PrismaClient, provider: MarketDataProvider, now: Date, symbols: readonly string[],
+  onChunk: (c: ChunkResult) => void = () => {},
 ): Promise<ChunkResult[]> {
   const range = { from: new Date(now.getTime() - HISTORY_DAYS * DAY_MS), to: now };
   const out: ChunkResult[] = [];
   let offline = false;
   for (const chunk of chunks(symbols)) {
     if (offline) {
-      out.push({ symbols: chunk, result: null, skipped: true });
+      const c = { symbols: chunk, result: null, skipped: true };
+      out.push(c);
+      onChunk(c);
       continue;
     }
     const result = await ingestDailyBars(db, { provider, now, symbols: chunk, range, kind: "research-bars" });
     if (result.error?.startsWith(NOT_CONNECTED)) offline = true;
-    out.push({ symbols: chunk, result, skipped: false });
+    const c = { symbols: chunk, result, skipped: false };
+    out.push(c);
+    onChunk(c);
   }
   return out;
 }

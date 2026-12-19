@@ -25,12 +25,13 @@ async function main() {
   if (missing.length === 0) return;
 
   let total = 0;
-  for (const c of await fetchResearchHistory(db, provider, now, missing)) {
+  console.log("Each line prints when its run finishes, about 10 to 30 seconds each.");
+  await fetchResearchHistory(db, provider, now, missing, (c) => {
     const label = `${c.symbols[0]}..${c.symbols.at(-1)} (${c.symbols.length})`;
     if (c.skipped || !c.result) {
       console.log(`${label}: skipped, Robinhood isn't connected`);
       process.exitCode = 1;
-      continue;
+      return;
     }
     const r = c.result;
     total += r.costUsd ?? 0;
@@ -38,7 +39,7 @@ async function main() {
     const cost = typeof r.costUsd === "number" ? ` ($${r.costUsd.toFixed(4)})` : "";
     console.log(`${label}: ${r.status}, ${r.written} bars written${extra}${cost}`);
     if (r.status === "failed") process.exitCode = 1;
-  }
+  });
   console.log(`Total: $${total.toFixed(4)}. Next: npm run research`);
   const still = await needsHistory(db, wanted, now);
   if (still.length) console.log(`Still without full history (recent listings are expected here): ${still.join(", ")}`);

@@ -78,6 +78,8 @@ These are decided by the user and written into this file before it's frozen:
 
 First the [`trend-v1` cross-check](trend-v1-cross-check.md) on `universe-v1`'s history. It answers in days whether `trend-v1` shows an edge on symbols nobody had looked at. Then this protocol is frozen and its forward test starts, for whichever rule set the cross-check leaves standing.
 
+The cross-check ran on 2026-12-19: no edge shown, so `trend-v1` doesn't go forward. v2 stays a draft until a new rule set, designed on the learn half and checked once on the test half, is ready for it.
+
 ## Result
 
 None yet. Draft only; no forward period has started.
