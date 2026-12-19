@@ -34,9 +34,23 @@ function Get-DatabaseFolder {
   return Split-Path -Parent ([System.IO.Path]::GetFullPath($file))
 }
 
+# The running worker's process id, or $null. A lock file left by a worker that
+# crashed or was killed names a process that's gone (or is no longer node), so
+# it doesn't count; the worker clears such a lock itself when it next starts.
+function Get-WorkerPid {
+  $lock = Join-Path $Repo "data\worker.lock"
+  if (-not (Test-Path $lock)) { return $null }
+  $text = (Get-Content $lock -Raw -ErrorAction SilentlyContinue)
+  $id = 0
+  if (-not [int]::TryParse(("" + $text).Trim(), [ref]$id) -or $id -le 0) { return $null }
+  $process = Get-Process -Id $id -ErrorAction SilentlyContinue
+  if ($process -and $process.ProcessName -eq "node") { return $id }
+  return $null
+}
+
 function Request-Stop {
   $lock = Join-Path $Repo "data\worker.lock"
-  if (-not (Test-Path $lock)) { Write-Output "The worker isn't running."; return }
+  if (-not (Get-WorkerPid)) { Write-Output "The worker isn't running."; return }
   New-Item -ItemType File -Force -Path (Join-Path $Repo "data\worker.stop") | Out-Null
   Write-Output "Asked the worker to stop; waiting for it to finish its current job..."
   for ($i = 0; $i -lt 120 -and (Test-Path $lock); $i++) { Start-Sleep -Seconds 2 }
@@ -69,7 +83,7 @@ if ($Start) {
 }
 
 if ($Install) {
-  if (Test-Path (Join-Path $Repo "data\worker.lock")) {
+  if (Get-WorkerPid) {
     Write-Output "A worker is already running. Stop it first (Ctrl+C in its window, or npm run worker:task -- -Stop), then run this again."
     exit 1
   }
@@ -99,4 +113,7 @@ if ($task) {
 } else {
   Write-Output "Status:    not installed. Run npm run worker:task -- -Install to set it up."
 }
-Write-Output "Worker:    $(if (Test-Path (Join-Path $Repo 'data\worker.lock')) { 'running (pid ' + (Get-Content (Join-Path $Repo 'data\worker.lock')) + ')' } else { 'not running' })"
+$workerPid = Get-WorkerPid
+if ($workerPid) { Write-Output "Worker:    running (pid $workerPid)" }
+elseif (Test-Path (Join-Path $Repo "data\worker.lock")) { Write-Output "Worker:    not running (an old lock file from a worker that crashed or was killed; it's cleared on the next start)" }
+else { Write-Output "Worker:    not running" }

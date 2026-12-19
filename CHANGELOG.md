@@ -38,6 +38,7 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ### Fixed
 
+- `npm run worker:task` no longer mistakes a lock file left by a crashed or killed worker for a running one. Before, `-Install` refused until you deleted `data/worker.lock` by hand, and `-Stop` waited four minutes for a worker that wasn't there. It now checks that the lock's process is alive and is node, and the status line says when a lock is stale.
 - A test run no longer leaves an empty `dawn-test-*` folder behind when Windows holds the template database for a moment after the run.
 - Robinhood added a `get_crypto_tax_lots` tool; it's now on Dawn's hidden list, so lean runs don't send its definition.
 - The Robinhood probe explores again in lean mode. Exploration runs now show the model results up to about 4,000 tokens (fixed-call fetches keep results out of its view at 100), so it can see the account list and go on to the portfolio and positions; they also get their own system prompt instead of the one for fixed calls. It also says order tools are hidden by your Claude deny rules, as intended, instead of calling them missing.
