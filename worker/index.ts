@@ -116,6 +116,7 @@ async function main() {
           const extra = r.error ? `, ${r.error}` : r.rejected.length ? `, ${r.rejected.length} rejected` : "";
           const cost = typeof r.costUsd === "number" ? ` ($${r.costUsd.toFixed(4)})` : "";
           log(`${r.kind}: ${r.status}, ${r.written} written${extra}${cost}`);
+          if (r.alert) log(`ALERT: ${r.alert}`);
         }
         try {
           const screenRun = await screenTick(db, new Date());

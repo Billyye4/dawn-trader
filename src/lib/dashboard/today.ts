@@ -1,6 +1,7 @@
 import { budgetUsage } from "@/lib/agent/budget";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { etParts, etToUtc, inRefreshWindow } from "@/lib/worker/schedule";
+import { approvalsReading, unexpectedOrders } from "./orders";
 
 // What the Today screen reads: the account, what happened recently, and
 // whether the data behind it can be trusted. Each takes the clock as an
@@ -187,7 +188,7 @@ export async function health(db: PrismaClient, now: Date): Promise<Health> {
   const latestMaint = (kind: string, status?: string) =>
     db.maintenanceRun.findFirst({ where: { kind, status, startedAt: { lte: now } }, orderBy: { startedAt: "desc" } });
 
-  const [quotes, quotesOk, any, backup, backupOk, verify, spend] = await Promise.all([
+  const [quotes, quotesOk, any, backup, backupOk, verify, spend, orders, approvals] = await Promise.all([
     latest("quotes"),
     latestOk("quotes"),
     db.ingestRun.findFirst({ where: { startedAt: { lte: now } }, orderBy: { startedAt: "desc" } }),
@@ -199,6 +200,8 @@ export async function health(db: PrismaClient, now: Date): Promise<Health> {
       _sum: { costUsd: true },
       _count: true,
     }),
+    unexpectedOrders(db),
+    approvalsReading(db, now),
   ]);
 
   const checks: HealthCheck[] = [];
@@ -233,6 +236,22 @@ export async function health(db: PrismaClient, now: Date): Promise<Health> {
           : any.provider === "robinhood"
             ? "Connected through the Claude CLI."
             : `Generated prices (${any.provider} provider), not a real broker.`,
+  });
+
+  // Orders: any in the agentic account that Dawn didn't place, and whether
+  // Robinhood holds orders for approval (docs/research/unattended-orders.md).
+  const approvalText =
+    approvals === null
+      ? "Robinhood's trade approvals setting hasn't been read yet."
+      : `Robinhood trade approvals are ${approvals.on ? "on" : "off"}.`;
+  checks.push({
+    name: "Orders",
+    at: approvals?.at ?? null,
+    ok: orders.total === 0,
+    text:
+      orders.total === 0
+        ? `No orders Dawn didn't place. ${approvalText}`
+        : `${orders.total} order${orders.total === 1 ? "" : "s"} Dawn didn't place. See the alert above. ${approvalText}`,
   });
 
   // Backups: one in the last day and a half.

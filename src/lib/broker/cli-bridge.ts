@@ -331,8 +331,12 @@ export interface ServerStatus {
 /**
  * Asks the CLI which Robinhood tools it has, from the init event of a one-turn
  * run. The gate denies every tool call, so the run can't do anything.
+ *
+ * With `withoutUserSettings`, the run loads no user, project or local settings
+ * (and only the Robinhood server), so the tools it lists are those left after
+ * managed settings alone. The probe uses this to check the managed-settings lock.
  */
-export async function serverStatus(options: BridgeOptions = {}): Promise<ServerStatus> {
+export async function serverStatus(options: BridgeOptions & { withoutUserSettings?: boolean } = {}): Promise<ServerStatus> {
   const command = options.command ?? defaultCommand();
   const version = await runCli(command, ["--version"], "", process.env, 30_000);
   const hooksDir = options.hooksDir ?? path.resolve("agent/hooks");
@@ -355,6 +359,11 @@ export async function serverStatus(options: BridgeOptions = {}): Promise<ServerS
       "--max-turns",
       "1",
     ];
+    if (options.withoutUserSettings) {
+      const mcpConfigPath = path.join(dir, "mcp.json");
+      writeFileSync(mcpConfigPath, JSON.stringify(mcpConfig()));
+      args.push("--setting-sources", "", "--strict-mcp-config", "--mcp-config", mcpConfigPath);
+    }
     const out = await runCli(command, args, "Reply with the word OK. Do not use any tools.", { ...process.env, DAWN_BRIDGE_DIR: dir }, options.timeoutMs ?? 120_000);
     const init = out.stdout
       .split("\n")

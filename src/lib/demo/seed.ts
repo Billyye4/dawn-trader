@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@/generated/prisma/client";
 import { FakeProvider } from "@/lib/ingest/fake-provider";
-import { ingestDailyBars, ingestPortfolio, ingestQuotes } from "@/lib/ingest/ingest";
+import { ingestDailyBars, ingestPortfolio, ingestQuotes, recordOrders } from "@/lib/ingest/ingest";
 import type { PortfolioInput } from "@/lib/ingest/types";
 import { etParts, etToUtc } from "@/lib/worker/schedule";
 
@@ -69,7 +69,8 @@ export class DemoProvider extends FakeProvider {
       return { symbol, quantity, avgCost: basis.close, marketValue: round2(last.close * quantity) };
     });
     const invested = positions.reduce((n, p) => n + p.marketValue, 0);
-    return { ts: now, accountValue: round2(CASH + invested), cash: CASH, buyingPower: CASH, positions };
+    // Robinhood's trade approvals stay on until phase 5 (docs/research/unattended-orders.md).
+    return { ts: now, accountValue: round2(CASH + invested), cash: CASH, buyingPower: CASH, positions, orders: [], tradeApprovals: true };
   }
 }
 
@@ -114,6 +115,15 @@ export async function seedDemo(db: PrismaClient, now: Date): Promise<{ bars: num
     await ingestQuotes(db, { provider: provider.at(at), now: at });
   }
   await ingestPortfolio(db, { provider: provider.at(now), now });
+
+  // One order Dawn didn't place, so the demo shows the unknown-order alert on
+  // Today. Marking it seen there clears it, as it would for a real one.
+  const placed = new Date(now.getTime() - 40 * 60_000);
+  await recordOrders(
+    db,
+    [{ brokerId: "demo-order-1", symbol: "KESTRL", side: "buy", quantity: 4, state: "filled", createdAt: placed, placedAgent: "other-agent", agentInitiated: true }],
+    new Date(now.getTime() - 30 * 60_000),
+  );
 
   await runScreen(db, { asOf: now });
   await seedAgentDemo(db, now);

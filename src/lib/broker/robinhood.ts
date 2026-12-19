@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { BarInput, PositionInput, QuoteInput } from "@/lib/ingest/types";
+import type { BarInput, OrderInput, PositionInput, QuoteInput } from "@/lib/ingest/types";
 
 // Parsers for Robinhood MCP responses, as recorded by the probe on 2026-12-04.
 // Each tool returns JSON text shaped { data: ..., guide: string }; `guide` is
@@ -121,6 +121,60 @@ export function parsePositions(response: unknown): Omit<PositionInput, "marketVa
   return positions
     .filter((p) => p.quantity > 0)
     .map((p) => ({ symbol: p.symbol, quantity: p.quantity, avgCost: p.average_buy_price }));
+}
+
+// get_equity_orders -------------------------------------------------------
+
+// Fields as recorded by the probe on 2026-12-19, from an account with past
+// orders. Robinhood lists the newest first; a non-empty `next` means older
+// pages exist. Dawn reads only the first page: new orders are always on it.
+const ordersData = z.object({
+  orders: z.array(
+    z.object({
+      id: z.string().min(1),
+      symbol: z.string().min(1),
+      side: z.string(),
+      state: z.string().min(1),
+      // Null for dollar-based orders until shares are known.
+      quantity: optionalPrice,
+      created_at: isoTime,
+      placed_agent: z.string().nullable().optional(),
+      agent_initiated: z.boolean().nullable().optional(),
+    }),
+  ),
+});
+
+/**
+ * The account's equity orders, for the unknown-order check. Account numbers,
+ * prices, fees and executions are dropped: Dawn only needs to know an order exists.
+ */
+export function parseOrders(response: unknown): OrderInput[] {
+  const { orders } = parse("get_equity_orders", response, ordersData);
+  return orders.map((o) => {
+    const side = o.side.toLowerCase();
+    if (side !== "buy" && side !== "sell") throw new ResponseError("get_equity_orders", `order side "${o.side.slice(0, 20)}" isn't supported`);
+    return {
+      brokerId: o.id,
+      symbol: o.symbol.toUpperCase(),
+      side,
+      quantity: o.quantity,
+      state: o.state,
+      createdAt: o.created_at,
+      placedAgent: o.placed_agent || null,
+      agentInitiated: o.agent_initiated ?? null,
+    };
+  });
+}
+
+// get_trade_approval_setting ----------------------------------------------
+
+const approvalSettingData = z.object({
+  setting: z.object({ human_must_approve_trades: z.boolean() }),
+});
+
+/** Whether Robinhood holds the agent's orders for your approval in its app. The account number in the response is dropped. */
+export function parseTradeApprovals(response: unknown): boolean {
+  return parse("get_trade_approval_setting", response, approvalSettingData).setting.human_must_approve_trades;
 }
 
 // get_equity_quotes -------------------------------------------------------
