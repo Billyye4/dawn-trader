@@ -23,6 +23,11 @@ export const envSchema = z.object({
   DAWN_AGENT_MODEL: z.string().min(1).default("sonnet"),
   DAWN_AGENT_MONTHLY_USD: z.coerce.number().finite().positive().max(1000).default(10),
   DAWN_AGENT_MAX_RUN_USD: z.coerce.number().finite().positive().max(50).default(0.5),
+  // Phase 5 hard ceilings: no setting in the app can go above them. Read once at
+  // startup; raising one means editing .env and restarting. While either is
+  // unset, the checklist approves no entry.
+  DAWN_MAX_ORDER_USD: z.coerce.number().finite().positive().max(1_000_000).optional(),
+  DAWN_MAX_DAILY_ORDER_USD: z.coerce.number().finite().positive().max(1_000_000).optional(),
   // Where nightly backups go. Default: a Dawn folder in your home directory. Keep it outside the repo.
   DAWN_BACKUP_DIR: z.string().min(1).optional(),
 });
