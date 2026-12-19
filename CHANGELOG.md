@@ -4,6 +4,10 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-19
+
+Work between phases 4 and 5: account safety, research tooling, keeping the worker running, and development practices. Nothing here places orders.
+
 ### Added
 
 - **Research list and the `trend-v1` cross-check.** `npm run research:fetch` fetches 5 years of daily bars for `universe-v1`, the 50 largest US stocks by market value, leaving out the 10 already examined. They're used only to test rules: they stay off the watchlist, and the screener, agent, Markets and the worker never use them. `npm run research` then runs the check pre-registered in docs/research/trend-v1-cross-check.md: `trend-v1` unchanged, all trades pooled with week-clustered intervals, against 200 random-entry runs with the same exits and against SPY. These fetches are recorded as research history, so they never count as the worker's daily bars run. `backtest()`'s trade loop is now `simulate()`, with the same results, so research runs can reuse precomputed signals. The first run (2026-12-19, 2,425 trades) found no edge: +0.20% per trade against +0.38% for random entries at their 95th percentile, and 0.20% behind SPY. `research:fetch` prints each run as it finishes.
@@ -24,6 +28,7 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ### Changed
 
+- docs/VERSIONING.md: a release between phases bumps the last number and can carry features that support the current phase, not only fixes. 0.6.0 stays reserved for phase 5.
 - The pre-push hook now runs the typecheck and the full test suite too (about 10 to 30 seconds), after the sensitive check, so a failing test stops a push instead of failing CI in public. Tests get a 15-second limit on CI and 5 seconds locally, since CI's machines are slower.
 - The Robinhood probe no longer saves its raw responses, which contain account data, unless you run it with `npm run probe:robinhood -- --save`.
 - Each Claude CLI run that reads Robinhood is much lighter: it loads only the Robinhood server (no plugin servers or skills), sends a one-line system prompt instead of Claude Code's default, and hides the Robinhood tools Dawn doesn't use. A trivial run went from about 12,400 input tokens to about 965, and each run is capped at $0.05. If the CLI can't find your Robinhood sign-in this way, set `DAWN_BRIDGE_LEAN=false` in `.env` to go back to the old arguments.
@@ -173,7 +178,8 @@ Phase 0: setup.
 - CI on every push: typecheck, lint, tests, production build, and a gitleaks secret scan.
 - `ARCHITECTURE.md` describing the design and build plan.
 
-[Unreleased]: https://github.com/Billyye4/dawn-trader/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Billyye4/dawn-trader/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/Billyye4/dawn-trader/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Billyye4/dawn-trader/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Billyye4/dawn-trader/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Billyye4/dawn-trader/compare/v0.2.0...v0.3.0

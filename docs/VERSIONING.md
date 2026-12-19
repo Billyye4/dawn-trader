@@ -24,7 +24,7 @@ Semantic versioning: `MAJOR.MINOR.PATCH`.
 | 0.6.0 | 5. Live with guardrails |
 | 1.0.0 | 6. Polish, ready to show |
 
-Fixes released between phases bump PATCH (0.2.0 → 0.2.1).
+Releases between phases bump PATCH (0.2.0 → 0.2.1). They carry fixes and features that support the current phase, such as safety checks, tooling and research, but never the next phase's own work; 0.5.1 is an example.
 
 ### From 1.0.0 on
 
