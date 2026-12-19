@@ -43,7 +43,12 @@ export interface BridgeOptions {
   hooksDir?: string;
   /** Keep the run directory for debugging. It may hold account data. */
   keepRunDir?: boolean;
-  /** Results larger than this many tokens are saved to a file instead of shown to the model. */
+  /**
+   * Results larger than this many tokens are saved to a file instead of shown to
+   * the model. Fixed-call runs default to 100, since only Dawn reads results;
+   * exploration runs to EXPLORE_INLINE_TOKENS, since the model needs earlier
+   * results (an account number) to make later calls.
+   */
   inlineTokens?: number;
 }
 
@@ -80,6 +85,13 @@ const cliResultSchema = z.object({
 export const BRIDGE_SYSTEM_PROMPT =
   "Make exactly the MCP tool calls listed in the user message, with the given inputs, then stop. Do not summarize results.";
 
+/** The system prompt for exploration runs (the probe), where the model picks the calls. */
+export const BRIDGE_EXPLORE_PROMPT =
+  "Use the available MCP tools to carry out every step in the user message, using earlier results as inputs to later calls. Read only. Then stop. Do not summarize results.";
+
+/** Exploration runs show the model results up to this size; long price histories still go to a file. */
+export const EXPLORE_INLINE_TOKENS = 4000;
+
 /** Spending cap for one bridge run. A normal run costs well under a cent. */
 export const BRIDGE_MAX_RUN_USD = 0.05;
 
@@ -105,7 +117,7 @@ function mcpConfig() {
 }
 
 /** The extra arguments for a lean run; mcpConfigPath is the run's mcp.json. */
-function leanArgs(mcpConfigPath: string): string[] {
+function leanArgs(mcpConfigPath: string, mode: Plan["mode"]): string[] {
   return [
     // Only the Robinhood server: no plugin or project servers start.
     "--strict-mcp-config",
@@ -114,7 +126,7 @@ function leanArgs(mcpConfigPath: string): string[] {
     "--disable-slash-commands",
     "--no-chrome",
     "--system-prompt",
-    BRIDGE_SYSTEM_PROMPT,
+    mode === "explore" ? BRIDGE_EXPLORE_PROMPT : BRIDGE_SYSTEM_PROMPT,
     // One comma-separated value, so this variadic option can't swallow the next flag.
     "--disallowedTools",
     HIDDEN_TOOLS.map(mcpToolName).join(","),
@@ -277,7 +289,7 @@ async function run(plan: Plan, prompt: string, tools: string[], maxTurns: number
       // User settings still load, so the user's permissions.deny rules apply.
       const mcpConfigPath = path.join(dir, "mcp.json");
       writeFileSync(mcpConfigPath, JSON.stringify(mcpConfig()));
-      args.push(...leanArgs(mcpConfigPath));
+      args.push(...leanArgs(mcpConfigPath, plan.mode));
     }
     const env = {
       ...process.env,
@@ -440,7 +452,7 @@ export async function bridgeExplore(
   if (bad.length > 0) throw new BridgeError(`Not a read tool Dawn allows: ${bad.join(", ")}`);
   const maxCalls = options.maxCalls ?? 6;
   const plan: Plan = { mode: "explore", tools: tools.map(mcpToolName), maxCalls };
-  const { collected, costUsd } = await run(plan, prompt, tools, maxCalls + 3, options);
+  const { collected, costUsd } = await run(plan, prompt, tools, maxCalls + 3, { inlineTokens: EXPLORE_INLINE_TOKENS, ...options });
   const prefix = `mcp__${SERVER}__`;
   return {
     costUsd,

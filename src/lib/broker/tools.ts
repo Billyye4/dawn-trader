@@ -45,6 +45,7 @@ export const HIDDEN_TOOLS = [
   "get_crypto_orders",
   "get_crypto_positions",
   "get_crypto_quotes",
+  "get_crypto_tax_lots",
   "get_currency_pairs",
   "get_earnings_calendar",
   "get_earnings_results",
