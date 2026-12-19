@@ -1,4 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterAll, describe, expect, it } from "vitest";
 import * as check from "../scripts/check-sensitive.mjs";
 
 // Fake credentials are assembled at runtime so this file never contains one
@@ -16,8 +20,16 @@ const problems = (input: Partial<Parameters<typeof check.findProblems>[0]>) => c
 
 describe("files that must never be committed", () => {
   it("blocks env files, databases, local data, keys, and transcripts", () => {
-    const bad = [".env", ".env.local", "config/.env.production", "dawn.db", "data/demo.db", "data/probe/run.json", "x.sqlite-wal", "certs/server.pem", "id_ed25519", "session.jsonl", ".claude/settings.local.json", ".sensitive-terms"];
+    const bad = [".env", ".env.local", "config/.env.production", "dawn.db", "data/demo.db", "data/probe/run.json", "x.sqlite-wal", "certs/server.pem", "id_ed25519", "session.jsonl", ".claude/settings.local.json", ".codex/config.toml", "sub/.codex/config.toml", ".sensitive-terms"];
     expect(problems({ files: bad }).map((p) => p.file)).toEqual(bad);
+  });
+
+  it("says why a Codex settings file is blocked", () => {
+    expect(problems({ files: [".codex/config.toml"] })[0].why).toMatch(/Codex/);
+  });
+
+  it("doesn't block files that only mention codex in their name", () => {
+    expect(problems({ files: ["docs/codex-notes.md", "src/codex.ts"] })).toEqual([]);
   });
 
   it("allows the example env file and ordinary source", () => {
@@ -88,6 +100,75 @@ describe("real account data", () => {
     expect(hit("112345.60")).toBe(0);
     expect(hit("12345.601")).toBe(0);
     expect(hit("12345")).toBe(0);
+  });
+});
+
+describe("the live database, wherever DATABASE_URL puts it", () => {
+  const dirs: string[] = [];
+  afterAll(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
+  const temp = () => {
+    const d = mkdtempSync(path.join(tmpdir(), "dawn-sens-"));
+    dirs.push(d);
+    return d;
+  };
+
+  /** A made-up portfolio database with one snapshot and one position. */
+  function makeDb(file: string, accountValue: number) {
+    const db = new DatabaseSync(file);
+    db.exec("CREATE TABLE PortfolioSnapshot (accountValue REAL, cash REAL, buyingPower REAL); CREATE TABLE Position (avgCost REAL, marketValue REAL);");
+    db.prepare("INSERT INTO PortfolioSnapshot VALUES (?, ?, ?)").run(accountValue, 111.11, 222.22);
+    db.prepare("INSERT INTO Position VALUES (?, ?)").run(33.33, 444.44);
+    db.close();
+  }
+
+  it("prefers DATABASE_URL from the environment, then .env", () => {
+    const root = temp();
+    expect(check.databaseFile(root, { DATABASE_URL: "file:./dawn.db" })).toBe(path.join(root, "dawn.db"));
+    writeFileSync(path.join(root, ".env"), 'NODE_ENV=development\nDATABASE_URL="file:../elsewhere/live.db"\n');
+    expect(check.databaseFile(root, {})).toBe(path.resolve(root, "../elsewhere/live.db"));
+    expect(check.databaseFile(root, { DATABASE_URL: "file:./other.db" })).toBe(path.join(root, "other.db"));
+  });
+
+  it("handles single quotes, no quotes, absolute paths and query strings", () => {
+    const root = temp();
+    const outside = path.join(temp(), "live.db");
+    writeFileSync(path.join(root, ".env"), `DATABASE_URL='file:${outside}?mode=ro'\n`);
+    expect(check.databaseFile(root, {})).toBe(outside);
+    writeFileSync(path.join(root, ".env"), `DATABASE_URL=file:${outside}\n`);
+    expect(check.databaseFile(root, {})).toBe(outside);
+  });
+
+  it("ignores a missing, empty or non-file URL", () => {
+    const root = temp();
+    expect(check.databaseFile(root, {})).toBeNull();
+    expect(check.databaseFile(root, { DATABASE_URL: "postgres://x/y" })).toBeNull();
+    expect(check.databaseFile(root, { DATABASE_URL: "file:" })).toBeNull();
+    writeFileSync(path.join(root, ".env"), "# DATABASE_URL is set elsewhere\n");
+    expect(check.databaseFile(root, {})).toBeNull();
+  });
+
+  it("reads dollar figures from a database outside the repo, and blocks them", () => {
+    const root = temp();
+    const live = path.join(temp(), "live.db");
+    makeDb(live, 9876.54);
+    const { amounts } = check.readLocalData(root, { DATABASE_URL: `file:${live}` });
+    expect(amounts).toEqual(expect.arrayContaining([9876.54, 111.11, 222.22, 33.33, 444.44]));
+    expect(problems({ lines: [line("total: 9,876.54")], amounts }).length).toBe(1);
+  });
+
+  it("doesn't read the same database twice, and skips a demo database", () => {
+    const root = temp();
+    makeDb(path.join(root, "dawn.db"), 1234.56);
+    const same = check.readLocalData(root, { DATABASE_URL: "file:./dawn.db" }).amounts;
+    expect(same.filter((a: number) => a === 1234.56)).toHaveLength(1);
+    const demo = path.join(temp(), "demo.db");
+    makeDb(demo, 5555.55);
+    expect(check.readLocalData(root, { DATABASE_URL: `file:${demo}` }).amounts).not.toContain(5555.55);
+  });
+
+  it("treats a missing database file as nothing to compare", () => {
+    const root = temp();
+    expect(check.readLocalData(root, { DATABASE_URL: `file:${path.join(root, "gone.db")}` }).amounts).toEqual([]);
   });
 });
 

@@ -60,6 +60,10 @@ next-env.d.ts
 # local Claude Code settings (personal permissions, never shared)
 .claude/settings.local.json
 
+# local Codex settings (Codex may copy the Robinhood server here from Claude Code;
+# only the Claude CLI should have it)
+/.codex/
+
 # Electron build output (phase 6)
 /dist/
 /release/

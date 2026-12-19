@@ -8,7 +8,7 @@
 // What it blocks:
 //   1. Files that must never be committed: .env files (except .env.example),
 //      databases, the data/ folder, keys and certificates, Claude transcripts,
-//      local Claude settings, and the local terms file below.
+//      local Claude and Codex settings, and the local terms file below.
 //   2. Credentials: private keys, cloud and API tokens, JWTs, and assignments
 //      like password = "...".
 //   3. Personal details: your home folder path, your git email unless it's a
@@ -16,7 +16,8 @@
 //      git-ignored; put your personal email or name there).
 //   4. Real account data, when it's on this machine: account numbers and other
 //      identifiers from the probe's saved responses (data/probe), and dollar
-//      figures from your portfolio snapshots (dawn.db and data/*.db). These
+//      figures from your portfolio snapshots (the database DATABASE_URL names,
+//      even outside the repo, plus dawn.db and data/*.db). These
 //      findings never print the value, only where it is.
 //
 // A line with the comment "check-sensitive: allow" is skipped. Use it only for
@@ -38,6 +39,7 @@ const FORBIDDEN_FILES = [
   { re: /(^|\/)id_(rsa|ed25519|ecdsa)(\.pub)?$/, why: "SSH key" },
   { re: /\.jsonl$/i, why: "transcript or log (Claude transcripts can hold account data)" },
   { re: /(^|\/)\.claude\/settings\.local\.json$/, why: "local Claude settings" },
+  { re: /(^|\/)\.codex\//, why: "local Codex settings (Codex can register the Robinhood server there)" },
   { re: /(^|\/)\.sensitive-terms$/, why: "the local list of sensitive terms" },
 ];
 
@@ -189,7 +191,32 @@ export function addedLines(patch) {
   return lines;
 }
 
-export function readLocalData(root) {
+/**
+ * The live database's file, from DATABASE_URL in the environment or in the
+ * repo's .env, resolved against the repo like Prisma does. It can live outside
+ * the repo (for example to keep it away from sandboxed tools), and its dollar
+ * figures must still be checked. Null if it isn't a SQLite file: URL.
+ *
+ * @param {string} root
+ * @param {Record<string, string | undefined>} [env]
+ */
+export function databaseFile(root, env = process.env) {
+  let url = env.DATABASE_URL;
+  const envFile = path.join(root, ".env");
+  if (!url && existsSync(envFile)) {
+    const m = readFileSync(envFile, "utf8").match(/^\s*DATABASE_URL\s*=\s*(["']?)(.*?)\1\s*$/m);
+    url = m?.[2];
+  }
+  if (!url || !url.startsWith("file:")) return null;
+  const file = url.slice("file:".length).split("?")[0];
+  return file ? path.resolve(root, file) : null;
+}
+
+/**
+ * @param {string} root
+ * @param {Record<string, string | undefined>} [env]
+ */
+export function readLocalData(root, env = process.env) {
   const identifiers = new Set();
   const amounts = [];
   const probeDir = path.join(root, "data", "probe");
@@ -206,6 +233,8 @@ export function readLocalData(root) {
     }
   }
   const dbs = [path.join(root, "dawn.db")];
+  const live = databaseFile(root, env);
+  if (live && !/demo/i.test(path.basename(live)) && !dbs.includes(live)) dbs.push(live);
   const dataDir = path.join(root, "data");
   if (existsSync(dataDir)) {
     for (const name of readdirSync(dataDir)) if (/\.db$/.test(name) && !/demo/i.test(name)) dbs.push(path.join(dataDir, name));
@@ -231,9 +260,14 @@ export function readLocalData(root) {
 }
 
 function requireSqlite(root) {
-  // better-sqlite3 is a project dependency (via the Prisma adapter).
-  const req = (globalThis.process.getBuiltinModule?.("module") ?? null)?.createRequire(path.join(root, "package.json"));
-  return req("better-sqlite3");
+  // better-sqlite3 is a project dependency (via the Prisma adapter). Look next
+  // to the repo first, then next to this script.
+  const { createRequire } = globalThis.process.getBuiltinModule("module");
+  try {
+    return createRequire(path.join(root, "package.json"))("better-sqlite3");
+  } catch {
+    return createRequire(import.meta.url)("better-sqlite3");
+  }
 }
 
 export function readExtraTerms(root) {

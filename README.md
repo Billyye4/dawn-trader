@@ -76,6 +76,7 @@ The app runs at http://127.0.0.1:3000 and listens on localhost only.
 | `npm run watchlist` | List the watchlist; `-- add SPY QQQ` or `-- remove QQQ` to change it |
 | `npm run backup` | Back up now; `-- verify` checks the newest backup restores, `-- list` lists them |
 | `npm run demo` | Rebuild the demo database and start the app on it at port 3001; `-- --seed-only` just rebuilds it |
+| `npm run refresh` | Refresh quotes and the portfolio once, now, whatever the schedule says (one Claude CLI run). It also runs the unknown-order check, so use it to check the account on a weekend, when the worker doesn't refresh. Safe while the worker runs |
 | `npm run probe:robinhood` | Check the Claude CLI and Robinhood setup with read-only calls, and the managed-settings lock if it's installed |
 | `npm run lock:managed` | Build the optional managed-settings lock (`data/managed-settings.json`) and print the two admin commands that install it |
 
@@ -108,7 +109,7 @@ Apply the new migration after backing up: `node node_modules/prisma/build/index.
 
 Dawn is meant to run all day without getting in the way.
 
-- **Worker:** `node --import tsx worker/index.ts` (or `npm run worker`, which adds npm's own process). It runs at below-normal priority and holds about 130 MB. It refreshes quotes and the portfolio together every 15 minutes while the market is open and hourly otherwise, one short Claude CLI run each time, and backs off up to an hour while Robinhood is unreachable.
+- **Worker:** `node --import tsx worker/index.ts` (or `npm run worker`, which adds npm's own process). It runs at below-normal priority and holds about 130 MB. It refreshes quotes and the portfolio together every 15 minutes while the market is open and hourly otherwise, one short Claude CLI run each time, and backs off up to an hour while Robinhood is unreachable. It doesn't refresh from Friday 8 PM to Sunday 8 PM ET, when Robinhood is closed; `npm.cmd run refresh` refreshes once by hand.
 - **Dashboard:** for daily use, run `npm run build` once after pulling, then `npm start`. Measured on the demo database: about 140 MB and no idle CPU, against about 800 MB for `npm run dev`. Use `npm run dev` only while changing code.
 
 ## If something looks wrong
