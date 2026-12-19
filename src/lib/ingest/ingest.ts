@@ -12,7 +12,9 @@ import {
 // Every row is validated before it is written; a bad row is skipped and counted,
 // never "fixed". Writes are upserts on the natural key, so a rerun is harmless.
 
-export type IngestKind = "bars" | "quotes" | "portfolio";
+// "research-bars" is history for the research list (src/lib/research/universe.ts).
+// It has its own kind so it never counts as the worker's scheduled bars run.
+export type IngestKind = "bars" | "quotes" | "portfolio" | "research-bars";
 export type IngestStatus = "ok" | "partial" | "failed";
 
 export interface Rejection {
@@ -127,11 +129,11 @@ export interface IngestOptions {
 
 export async function ingestDailyBars(
   db: PrismaClient,
-  options: IngestOptions & { range: DateRange },
+  options: IngestOptions & { range: DateRange; kind?: "bars" | "research-bars" },
 ): Promise<IngestResult> {
   const now = options.now ?? new Date();
   const { provider, range } = options;
-  return recorded(db, "bars", provider, now, async () => {
+  return recorded(db, options.kind ?? "bars", provider, now, async () => {
     const symbols = options.symbols ?? (await watchlist(db));
     if (symbols.length === 0) return { written: 0, rejected: [] };
     await ensureSymbols(db, symbols);
