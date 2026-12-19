@@ -9,6 +9,7 @@ import {
   latestPositions,
   thin,
 } from "@/lib/dashboard/today";
+import { unexpectedOrders } from "@/lib/dashboard/orders";
 import { DEMO_SYMBOLS, seedDemo } from "@/lib/demo/seed";
 import { ago, etWhen, signedMoney, signedPercent } from "@/lib/format";
 import { sessionLabel } from "@/lib/market-session";
@@ -159,7 +160,7 @@ describe("health", () => {
   it("flags everything before the worker has run", async () => {
     const h = await health(db, NOW);
     expect(h.ok).toBe(false);
-    expect(h.checks.map((c) => c.name)).toEqual(["Prices", "Broker", "Backup", "Restore check"]);
+    expect(h.checks.map((c) => c.name)).toEqual(["Prices", "Broker", "Orders", "Backup", "Restore check"]);
     expect(h.spend).toEqual({ monthUsd: 0, runs: 0 });
   });
 
@@ -222,5 +223,12 @@ describe("demo seed", () => {
     const h = await health(db, NOW);
     expect(h.checks.find((c) => c.name === "Broker")?.text).toMatch(/^Generated prices/);
     expect(await db.ingestRun.count({ where: { status: { not: "ok" } } })).toBe(0);
+    // One made-up order Dawn didn't place, so the demo shows the alert, and the
+    // approvals setting reads as on.
+    const orders = await unexpectedOrders(db);
+    expect(orders.total).toBe(1);
+    expect(orders.orders[0]).toMatchObject({ symbol: "KESTRL", side: "buy", quantity: 4 });
+    expect(DEMO_SYMBOLS.map((s) => s.symbol)).toContain(orders.orders[0].symbol);
+    expect(h.checks.find((c) => c.name === "Orders")).toMatchObject({ ok: false, text: expect.stringContaining("trade approvals are on") });
   });
 });

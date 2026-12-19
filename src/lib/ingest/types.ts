@@ -51,17 +51,36 @@ export const positionSchema = z.object({
   marketValue: z.number().finite().nonnegative(),
 });
 
+/** An equity order in the agentic account, for the unknown-order check. */
+export const orderSchema = z.object({
+  brokerId: z.string().min(1).max(100),
+  symbol: symbolSchema,
+  side: z.enum(["buy", "sell"]),
+  quantity: z.number().finite().positive().nullable(),
+  state: z.string().min(1).max(40),
+  createdAt: z.date(),
+  /** Robinhood's placed_agent: "user" or the agent's name. */
+  placedAgent: z.string().min(1).max(60).nullable(),
+  /** Whether an agent started the order, even if you approved it in the app. */
+  agentInitiated: z.boolean().nullable(),
+});
+
 export const portfolioSchema = z.object({
   ts: z.date(),
   accountValue: z.number().finite().nonnegative(),
   cash: z.number().finite(),
   buyingPower: z.number().finite().nonnegative(),
   positions: z.array(positionSchema),
+  /** The account's recent equity orders; absent when the provider doesn't read them. */
+  orders: z.array(orderSchema).optional(),
+  /** Robinhood's trade approvals setting; absent when not read. */
+  tradeApprovals: z.boolean().optional(),
 });
 
 export type BarInput = z.infer<typeof barSchema>;
 export type QuoteInput = z.infer<typeof quoteSchema>;
 export type PositionInput = z.infer<typeof positionSchema>;
+export type OrderInput = z.infer<typeof orderSchema>;
 export type PortfolioInput = z.infer<typeof portfolioSchema>;
 
 export interface DateRange {

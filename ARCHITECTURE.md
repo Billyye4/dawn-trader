@@ -209,13 +209,15 @@ The only component that can approve an order. Pure function: it takes the propos
 9. Concentration: the position after fill stays under the maximum share of equity.
 10. Open positions under the maximum.
 11. Realized loss and order count over the last 24 hours under their limits.
-12. Your approval exists and has not expired, or auto-trading is on and the entry is within the auto-trading limits (below).
+12. **Price collar:** the limit price is within a set percentage of the last trade, so a bad quote or a bug can't send an order far from the market (SEC Rule 15c3-5's erroneous-order control).
+13. **Throttle:** fewer than a set number of orders in the last 10 minutes, on top of the 24-hour count.
+14. Your approval exists and has not expired, or auto-trading is on and the entry is within the auto-trading limits (below).
 
 **Entry warnings** are shown in the inbox but don't block the order:
 
 - **Wash sale:** the symbol was sold at a loss in the last 30 days. Buying it back now means that loss can't be deducted yet (see Stats and taxes).
 
-**Exit rules:** position is held, quantity does not exceed what is held, a fresh quote confirms the stop or target was crossed, and no exit order for it is already open.
+**Exit rules:** position is held, quantity does not exceed what is held, a fresh quote confirms the stop or target was crossed, the exit's limit price passes the price collar, and no exit order for it is already open.
 
 A failed rule blocks the order and is written to `RiskEvent`. There is no override path in code; changing a limit is done in the risk panel and is itself logged.
 
@@ -248,6 +250,9 @@ Takes a checklist-approved order and submits exactly that.
 - Limit orders only. Entries use the checked limit price; exits use a marketable limit just through the bid so a falling stock still fills.
 - Every submission carries an idempotency key derived from the suggestion id; the executor refuses a second submit.
 - After submission it polls order status until filled, cancelled, or rejected, writing each transition.
+- Robinhood may hold an order for your approval in its app, even with its trade approvals setting off ("certain trades may still require your approval"). The executor recognizes that state through `get_trade_approvals` (moved to the read list in phase 5), shows "Waiting for your approval in Robinhood", never resubmits, and cancels the order when the suggestion expires.
+- It refuses to submit while Dawn's last reading of Robinhood's trade approvals setting is more than a day old, so a broken connection shows before an order is tried.
+- Anything unexpected in an order run turns the kill switch on: the gate denies a call, a result arrives that the gate never claimed, or the broker's preview differs from the approved row.
 
 ### 8. Exit monitor
 
@@ -263,7 +268,7 @@ Because it runs locally, it only protects positions while the machine is on. The
 - **Screener:** every screened symbol for a run with its score, indicator values, backtest hit rate and sample count (labeled in-sample), and the exact rule that passed it over.
 - **Suggestions inbox:** each proposal with thesis, risks, the computed order, and the checklist result. Approve shows the exact order and asks for a second confirm.
 - **Agent log:** runs, cost, failures.
-- **Risk panel:** limits, today's usage against them, the log of limit changes, the auto-trading switch, and the kill switch. The kill switch stops agent runs and new entries; exits keep running so open positions stay protected. A separate "halt everything" also stops exits.
+- **Risk panel:** limits, today's usage against them, the log of limit changes, the auto-trading switch, and the kill switch. The kill switch stops agent runs and new entries and cancels Dawn's own unfilled entry orders; exits and broker-side stops keep running so open positions stay protected. It turns on by itself, with a notification, on an order Dawn didn't place (see Security > Account) or anything unexpected in an order run (see component 7). A separate "halt everything" also stops exits.
 - **Stats and taxes:** see component 10.
 - **Health panel:** time of the last data refresh, agent run, and backup, and whether the broker connection is up. Anything stale is shown as a warning.
 
@@ -431,6 +436,7 @@ Dawn is local-only and unsigned. "Local" does not mean "safe": any program on th
 
 - Approving an entry, raising any risk limit, turning auto-trading on, and turning the kill switch off require a local PIN, stored as a salted hash (argon2id) in the OS credential store.
 - Raising a limit or turning auto-trading on takes effect at the next regular-session open, not immediately. Lowering a limit, turning auto-trading off, or turning the kill switch on is immediate and needs no PIN. Making things safer is never slower than making them riskier.
+- **Hard ceilings** sit above every limit in the app: a maximum order value and a maximum total order value per 24 hours, read once from `.env` when the app and worker start. No setting, PIN or request can go above them; raising one means editing `.env` and restarting. They hold even if the app's own pages or database are tampered with.
 - The approval, risk-event, and limit-change tables are append-only, and each row stores a hash of the previous row. A startup check verifies the chain, so after-the-fact edits to the audit trail are detectable.
 
 ### Secrets and data at rest
@@ -482,14 +488,19 @@ Signing would prove a binary came from you and wasn't altered. Without it:
 - The agent gets no general web or shell tools. Its tools are the read-only Robinhood tools and the read-only Dawn tool server.
 - Robinhood's MCP can read every account you hold, not only the agentic trading account, including account numbers. Dawn never stores or logs account numbers, the probe redacts them, and banking tools are on no list.
 - Bridge runs give the relaying model nothing to decide: the gate allows only the exact planned calls, and Dawn reads raw results from the recorder hook, not the model's text.
-- Adding the Robinhood server to the Claude CLI also gives its tools to ordinary Claude chats in that folder. So the server is registered for the Dawn folder only, never user-wide. The Claude user settings (`~/.claude/settings.json`, `permissions.deny`) deny every Robinhood tool that places, cancels, reviews, or exercises orders; changes watchlists, alerts, scans, or charts; or reads banking and credit data. Deny rules beat the bridge's `--allowedTools`, and the bridge only uses `READ_TOOLS`, so ingest is unaffected. The phase 5 executor will run with its own settings sources, as the agent does, instead of lifting the rule for every chat.
+- The Robinhood sign-in belongs to the Claude CLI. On Windows it's saved in `%USERPROFILE%\.claude\.credentials.json` as plain JSON, protected only by your user folder's permissions, and it refreshes itself. A program running as you can read it and call Robinhood without Claude, which no Claude setting or hook can stop. So the account's balance, the unknown-order check, revoking fast and disk encryption matter more than any rule inside Claude. `claude mcp remove` deletes the local copy without revoking it; disconnecting the agent in the Robinhood app does revoke it.
+- **Managed-settings lock** (optional): `npm run lock:managed` builds an admin-only Claude Code settings file (`C:\Program Files\ClaudeCode\managed-settings.json`) that denies the 40 Robinhood tools Dawn never uses (`LOCKED_TOOLS`: other order types, approval decisions, watchlist, alert, scanner and chart changes, banking reads). Your user deny rules can be edited by any program running as you; this file needs an administrator, and nothing a user, project or command-line flag sets can lift it. It leaves out Dawn's read and equity order tools, so it doesn't change what Dawn can do, and it doesn't protect a stolen sign-in. The probe checks it's current and in effect without your user settings. An invalid file stops every Claude Code session from starting, so the script checks it before you copy it.
+- Adding the Robinhood server to the Claude CLI also gives its tools to ordinary Claude chats in that folder. So the server is registered for the Dawn folder only, never user-wide. Only the Claude CLI gets it: other agents don't have these deny rules. Codex can copy Claude Code's servers into its own settings (`~/.codex/config.toml` and the project's `.codex/config.toml`), which happened on 2026-12-19; remove the `robinhood-trading` entry from both if it appears. `.codex/` is git-ignored and the sensitive check blocks it. The Claude user settings (`~/.claude/settings.json`, `permissions.deny`) deny every Robinhood tool that places, cancels, reviews, or exercises orders; changes watchlists, alerts, scans, or charts; or reads banking and credit data. Deny rules beat the bridge's `--allowedTools`, and the bridge only uses `READ_TOOLS`, so ingest is unaffected. The phase 5 executor will run with its own settings sources, as the agent does, instead of lifting the rule for every chat.
 - Each bridge run loads only the `robinhood-trading` server, from its own `--mcp-config` with `--strict-mcp-config`, so no plugin or other MCP server starts. It also passes `--disable-slash-commands`, a one-line `--system-prompt` instead of Claude Code's default, `--disallowedTools` for every Robinhood tool Dawn doesn't use (`HIDDEN_TOOLS` in `src/lib/broker/tools.ts`; the probe reports any server tool on no list), and `--max-budget-usd 0.05`. User settings still load, so the deny rules above still apply. A trivial run sends about 965 input tokens instead of about 12,400. `DAWN_BRIDGE_LEAN=false` restores the old arguments, in case the CLI can't find the Robinhood sign-in this way.
 
 ### Account
 
-- The trading account is small and separately funded. Its balance is the outermost loss limit.
+- The trading account is small and separately funded. Its balance is the outermost loss limit. Only you can fund it, in the Robinhood app, and the agent connection can't move money. Fund it only to its target, with no recurring or instant deposits.
 - A cash reserve (Settings > Cash reserve, $20 by default) is kept back for the Claude subscription. Today reminds you before the billing day to withdraw it in the Robinhood app; Dawn never moves money. From phase 5, checklist rule 8 keeps orders from spending it. Raising the reserve applies at once. Lowering it will follow the risk-limit rule (PIN, next session), because it frees cash for orders; until phase 5 there are no orders, so both apply at once.
-- Turn on Robinhood's two-factor sign-in and its approval setting for agentic trades, and two-factor sign-in on GitHub and on the email used for Claude.
+- Turn on Robinhood's two-factor sign-in, and two-factor sign-in on GitHub and on the email used for Claude.
+- **Robinhood's trade approvals** (decided 2026-12-19): on until the phase 5 executor goes live, then off. With them on, every order, exits included, waits for a tap in the Robinhood app, and a stop that waits for a human is not a stop. They're all-or-nothing, so they can't be kept for entries alone. What replaces them is in [docs/research/unattended-orders.md](docs/research/unattended-orders.md): the unknown-order check, Robinhood's own push notification for every agent trade, the price collar and throttle, hard ceilings, and the kill switch's automatic triggers. Today shows the setting's current state.
+- **Unknown orders.** Each portfolio refresh also reads the account's equity orders. Any order Dawn didn't place shows as a red banner on Today until you mark it seen, and in the worker log. You never trade by hand in this account (confirmed 2026-12-19), so any such order is treated as an incident. From phase 5 it also turns the kill switch on and auto-trading off.
+- **If something looks wrong:** first disconnect the agent in the Robinhood app, which works even if this PC is compromised; then run `claude mcp logout robinhood-trading`, which asks Robinhood to revoke the sign-in; change your Robinhood password ("secure your account" signs out every device); check Activity for orders; and reconnect through `/mcp` only once the PC is clean.
 - The app runs as a normal user, never as administrator.
 
 ### Repository
@@ -576,7 +587,7 @@ dawn-trader/
 | 1. Market data | MCP probe, ingest, schema, worker, nightly backups, tests | Watchlist bars and portfolio snapshots refresh on schedule, and a backup restores | Done, 0.2.0 |
 | 2. Dashboard | Watchlist, chart, portfolio, health panel, first demo seed | You can open it each morning and trust the numbers | Built and released in 0.3.0. Not yet run on real data: the live database is empty until the worker runs, and a few mornings of real numbers are the last check |
 | 3. Screen and backtest | Indicators, rule set, backtest gate with costs and holdout, screener view, replay | Every watchlist symbol shows a score, a hit-rate range, and why it passed or failed | Released in 0.4.0. Automated tests and manual demo checks pass, including run-selection fixes; real-data research and rule adoption remain pending |
-| 4. Agent, suggestions only | Runner, tool server, inbox, scoring, baseline picks, cost limit | Suggestions accumulate with scores next to the baselines; nothing can execute | Released in 0.5.0. Synthetic tests and demo fixtures pass; the first live-model run and a real-data track record are pending, and the strict validation gate is expected to block most symbols |
+| 4. Agent, suggestions only | Runner, tool server, inbox, scoring, baseline picks, cost limit | Suggestions accumulate with scores next to the baselines; nothing can execute | Released in 0.5.0. Synthetic tests and demo fixtures pass; the first live-model run and a real-data track record are pending, and the strict validation gate is expected to block most symbols. Added since: the unknown-order check and the trade approvals reading (see Security > Account) |
 | 4b. Earnings scoring | Cycle goal on Today (done), dollar scoring of picks, champion and challenger loop (see "Earnings scoring and self-improvement") | Picks show dollar results next to the baselines, and a challenger can be shadowed and promoted with your approval | Goal panel built; the rest waits for open question 5 |
 | 5. Live with guardrails | Checklist with property tests, approvals, executor, exit monitor, kill switch, notifications, P/L stats, then auto-trading | One small approved entry and its exit go end to end and show on the chart and in the stats; auto-trading comes last in the phase, off by default | Not started |
 | 6. Polish | Electron shell, tax view, finished demo mode, README, screenshots or demo video, full CI | Ready to show in an interview | Not started |
@@ -591,23 +602,25 @@ From Robinhood's agentic trading documentation, 2026-12-04; the probe checks it 
 |---|---|---|
 | `get_accounts`, `get_portfolio`, `get_equity_positions` | read | ingest |
 | `get_equity_quotes` (up to 20 symbols), `get_equity_historicals` | read | ingest, agent |
-| `get_equity_tradability`, `get_equity_orders` | read | checklist, executor status polling |
+| `get_equity_tradability`, `get_equity_orders` | read | checklist, executor status polling, the unknown-order check |
+| `get_trade_approval_setting` | read | ingest (shown on Today) |
+| `get_trade_approvals` | read | executor, phase 5 (orders Robinhood holds for approval) |
 | `get_index_quotes`, `get_index_historicals` | read | stats (SPY benchmark) |
 | `review_equity_order` | read (simulates an order) | executor, before each order |
 | `place_equity_order`, `cancel_equity_order` | write (orders) | executor only, phase 5 |
 | Fundamentals, financials, earnings, analyst ratings, SEC filings | read | candidates for the agent; not on any list yet |
 | `get_equity_tax_lots`, `get_realized_pnl`, `get_pnl_trade_history` | read | candidates for the tax check; not on any list yet |
-| Options, crypto, advanced orders, watchlist and alert changes, scanner, trade approvals | read and write | not used |
+| Options, crypto, advanced orders, watchlist and alert changes, scanner, deciding trade approvals | read and write | not used; the writes are denied in your Claude settings and by the optional managed-settings lock |
 | Banking (`get_bank_accounts`, card and banking transactions) | read | never used |
 
-Order types: market (share or dollar amounts), limit, stop limit, and stop market, for long equities. Robinhood's own "Trade approvals" setting for the MCP account is off by default; Dawn's approvals don't depend on it.
+Order types: market (share or dollar amounts), limit, stop limit, and stop market, for long equities. Robinhood's own "Trade approvals" setting for the MCP account is off by default and all-or-nothing; Dawn's approvals don't depend on it. See Security > Account for when it's on.
 
 ## Open questions
 
 1. ~~How much daily history does `get_equity_historicals` return?~~ Five years (span `5year`), enough for the backtest gate. No separate market data API needed.
 2. ~~Can a non-Claude MCP client authenticate to the Robinhood MCP?~~ Settled: everything goes through the Claude CLI (see "Broker access"). The server does offer standard MCP OAuth with dynamic client registration, if that's ever needed.
 3. ~~Does the Robinhood MCP support broker-side stop orders?~~ Yes: stop market and stop limit orders. Each entry gets one.
-4. Does the Robinhood MCP report all account activity? Orders, tax lots, and realized P/L have tools; dividends, deposits, and fees appear only in banking tools, which Dawn doesn't use. Reconciliation will likely need Robinhood's CSV export for those.
+4. Does the Robinhood MCP report all account activity? Orders, tax lots, and realized P/L have tools; dividends, deposits, and fees appear only in banking tools, which Dawn doesn't use. Reconciliation will likely need Robinhood's CSV export for those. Orders are settled: `get_equity_orders` lists them newest first, with who placed them (`placed_agent`, `agent_initiated`) and a `next` cursor for older pages (probe, 2026-12-19). The unknown-order check reads only the first page, where new orders always are.
 5. Starting rule set, score threshold, Wilson gate minimum, round-trip cost estimate, holdout cutoff, and stop/target ATR multiples. Phase 3 froze first answers as `trend-v1`/`validation-v1` (see the [validation protocol](docs/research/phase-3-validation.md)). Open: the gate needs the Wilson lower bound at 0.50 or more, which with 20 trades means hitting the 3×ATR target about 75% of the time, while break-even against a 2×ATR stop is about 40%. Expect it to block nearly every symbol, so the agent will mostly log "skipped". Loosening it needs a new validation version and a new unseen period, not an edit to `validation-v1`.
 6. ~~How often should the agent run, and what monthly Claude budget is acceptable?~~ Phase 4 defaults: weekday 08:30 and 12:30 ET slots, $10 a month and $0.50 a run, off until `DAWN_AGENT_ENABLED` is set. Revisit once there's a real track record.
 7. Which symbols and hours does Robinhood's extended and overnight trading cover through the MCP, and are stop orders accepted outside regular hours?

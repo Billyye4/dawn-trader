@@ -3,9 +3,11 @@ import type { BridgeCall, bridgeRead } from "@/lib/broker/cli-bridge";
 import {
   agenticAccountNumber,
   parseDailyBars,
+  parseOrders,
   parsePortfolio,
   parsePositions,
   parseQuotes,
+  parseTradeApprovals,
   spanFor,
 } from "@/lib/broker/robinhood";
 import { RobinhoodProvider } from "@/lib/ingest/robinhood-provider";
@@ -56,6 +58,36 @@ const portfolio = wrap({
   buying_power: { buying_power: "638.330000", unleveraged_buying_power: "638.330000", display_currency: "USD" },
   crypto_buying_power: { buying_power: "638.330000" },
 });
+
+/** One equity order in the shape the probe recorded on 2026-12-19. All values are made up. */
+const rawOrder = (over: object = {}) => ({
+  id: "0000aaaa-0000-0000-0000-000000000001",
+  ref_id: "0000bbbb-0000-0000-0000-000000000001",
+  instrument_id: "0000cccc-0000-0000-0000-000000000001",
+  symbol: "AAA",
+  side: "buy",
+  type: "market",
+  state: "filled",
+  quantity: "2.00000000",
+  cumulative_quantity: "2.00000000",
+  price: null,
+  stop_price: null,
+  average_price: "100.40000000",
+  fees: "0.00",
+  dollar_based_amount: null,
+  time_in_force: "gfd",
+  market_hours: "regular_hours",
+  trigger: "immediate",
+  placed_agent: "user",
+  agent_initiated: false,
+  created_at: "2026-10-14T14:05:12.345678Z",
+  last_transaction_at: "2026-10-14T14:05:12.401Z",
+  executions: [{ id: "0000dddd-0000-0000-0000-000000000001", price: "100.40000000", quantity: "2.00000000", timestamp: "2026-10-14T14:05:12.401Z", fees: "0.00" }],
+  ...over,
+});
+const noOrders = wrap({ orders: [] });
+const approvals = (on: boolean) =>
+  wrap({ setting: { account_number: "FAKE0003", human_must_approve_trades: on, updated_at: "2026-12-01T12:00:00Z" } });
 
 const quote = (symbol: string, over: object = {}) => ({
   symbol,
@@ -178,6 +210,78 @@ describe("response parsers", () => {
   });
 });
 
+describe("parseOrders", () => {
+  it("keeps only what the unknown-order check needs", () => {
+    const [o] = parseOrders(wrap({ orders: [rawOrder()] }));
+    expect(o).toEqual({
+      brokerId: "0000aaaa-0000-0000-0000-000000000001",
+      symbol: "AAA",
+      side: "buy",
+      quantity: 2,
+      state: "filled",
+      createdAt: new Date("2026-10-14T14:05:12.345678Z"),
+      placedAgent: "user",
+      agentInitiated: false,
+    });
+    // No prices, fees, executions or other ids leave the parser.
+    expect(Object.keys(o).sort()).toEqual(["agentInitiated", "brokerId", "createdAt", "placedAgent", "quantity", "side", "state", "symbol"]);
+  });
+
+  it("reads an empty list", () => {
+    expect(parseOrders(noOrders)).toEqual([]);
+  });
+
+  it("keeps a dollar-based order with no share quantity yet", () => {
+    const [o] = parseOrders(wrap({ orders: [rawOrder({ quantity: null, dollar_based_amount: "50.00", cumulative_quantity: "0" })] }));
+    expect(o.quantity).toBeNull();
+  });
+
+  it("records who placed it, and missing agent fields as null", () => {
+    const [a, b] = parseOrders(
+      wrap({ orders: [rawOrder({ placed_agent: "some-agent", agent_initiated: true }), rawOrder({ id: "x2", placed_agent: undefined, agent_initiated: undefined })] }),
+    );
+    expect(a).toMatchObject({ placedAgent: "some-agent", agentInitiated: true });
+    expect(b).toMatchObject({ placedAgent: null, agentInitiated: null });
+  });
+
+  it("normalizes the side and symbol case", () => {
+    const [o] = parseOrders(wrap({ orders: [rawOrder({ side: "SELL", symbol: "aaa" })] }));
+    expect(o).toMatchObject({ side: "sell", symbol: "AAA" });
+  });
+
+  it("ignores a next-page cursor", () => {
+    expect(parseOrders(wrap({ orders: [rawOrder()], next: "opaque-cursor" }))).toHaveLength(1);
+  });
+
+  it.each([
+    ["an unknown side", { side: "short" }, /order side "short" isn't supported/],
+    ["a missing id", { id: undefined }, /unexpected shape at data\.orders\.0\.id/],
+    ["an empty id", { id: "" }, /data\.orders\.0\.id/],
+    ["a bad time", { created_at: "yesterday" }, /not a time: yesterday/],
+    ["a non-numeric quantity", { quantity: "two" }, /data\.orders\.0\.quantity/],
+  ])("fails loudly on %s", (_name, over, message) => {
+    expect(() => parseOrders(wrap({ orders: [rawOrder(over)] }))).toThrow(message);
+  });
+
+  it("fails on a changed envelope or an error message", () => {
+    expect(() => parseOrders(wrap({ results: [] }))).toThrow(/get_equity_orders: unexpected shape at data\.orders/);
+    expect(() => parseOrders("FORBIDDEN: account not accessible")).toThrow(/get_equity_orders: not JSON/);
+  });
+});
+
+describe("parseTradeApprovals", () => {
+  it("reads the setting both ways", () => {
+    expect(parseTradeApprovals(approvals(true))).toBe(true);
+    expect(parseTradeApprovals(approvals(false))).toBe(false);
+  });
+
+  it("fails on a missing or non-boolean setting", () => {
+    expect(() => parseTradeApprovals(wrap({ setting: {} }))).toThrow(/get_trade_approval_setting: unexpected shape at data\.setting\.human_must_approve_trades/);
+    expect(() => parseTradeApprovals(wrap({ setting: { human_must_approve_trades: "true" } }))).toThrow(/human_must_approve_trades/);
+    expect(() => parseTradeApprovals(wrap({}))).toThrow(/data\.setting/);
+  });
+});
+
 describe("RobinhoodProvider", () => {
   const NOW = new Date("2026-12-04T22:15:00Z");
 
@@ -224,6 +328,8 @@ describe("RobinhoodProvider", () => {
       if (c.tool === "get_equity_positions") {
         return wrap({ positions: [{ symbol: "AAA", quantity: "2.000000", average_buy_price: "90.000000", type: "long" }] });
       }
+      if (c.tool === "get_equity_orders") return wrap({ orders: [rawOrder()] });
+      if (c.tool === "get_trade_approval_setting") return approvals(true);
       return wrap({ results: [quote("AAA")] });
     });
     const p = new RobinhoodProvider({}, () => NOW, read);
@@ -236,9 +342,24 @@ describe("RobinhoodProvider", () => {
       cash: 638.33,
       buyingPower: 638.33,
       positions: [{ symbol: "AAA", quantity: 2, avgCost: 90, marketValue: 200.8 }],
+      orders: [
+        {
+          brokerId: "0000aaaa-0000-0000-0000-000000000001",
+          symbol: "AAA",
+          side: "buy",
+          quantity: 2,
+          state: "filled",
+          createdAt: new Date("2026-10-14T14:05:12.345678Z"),
+          placedAgent: "user",
+          agentInitiated: false,
+        },
+      ],
+      tradeApprovals: true,
     });
     expect(calls.filter((c) => c.tool === "get_accounts")).toHaveLength(1);
-    expect(calls.find((c) => c.tool === "get_portfolio")?.input).toEqual({ account_number: "FAKE0003" });
+    for (const tool of ["get_portfolio", "get_equity_positions", "get_equity_orders", "get_trade_approval_setting"]) {
+      expect(calls.find((c) => c.tool === tool)?.input).toEqual({ account_number: "FAKE0003" });
+    }
   });
 
   /** Like fakeBridge, but keeps each bridge run's calls apart. */
@@ -256,8 +377,11 @@ describe("RobinhoodProvider", () => {
     if (c.tool === "get_equity_positions") {
       return wrap({ positions: [{ symbol: "AAA", quantity: "2.000000", average_buy_price: "90.000000", type: "long" }] });
     }
+    if (c.tool === "get_equity_orders") return noOrders;
+    if (c.tool === "get_trade_approval_setting") return approvals(false);
     return wrap({ results: String(c.input.symbols).split(",").map((s) => quote(s)) });
   };
+  const ACCOUNT_CALLS = ["get_portfolio", "get_equity_positions", "get_equity_orders", "get_trade_approval_setting"];
 
   it("fetches quotes and the portfolio in one run when combined, splitting the cost", async () => {
     const { runs, read } = runsBridge(holdsAAA);
@@ -269,7 +393,9 @@ describe("RobinhoodProvider", () => {
     expect((await p.getQuotes(["BBB"])).map((q) => q.symbol)).toEqual(["BBB"]);
     const first = await p.getPortfolio();
     expect(first.positions).toEqual([{ symbol: "AAA", quantity: 2, avgCost: 90, marketValue: 200.8 }]);
-    expect(runs).toEqual([["get_accounts"], ["quotes:BBB", "get_portfolio", "get_equity_positions"], ["quotes:AAA"]]);
+    expect(first.orders).toEqual([]);
+    expect(first.tradeApprovals).toBe(false);
+    expect(runs).toEqual([["get_accounts"], ["quotes:BBB", ...ACCOUNT_CALLS], ["quotes:AAA"]]);
     p.drainCost();
 
     // After that: one run, with the held symbol quoted alongside the watchlist.
@@ -279,7 +405,7 @@ describe("RobinhoodProvider", () => {
     expect(p.drainCost()).toBeCloseTo(0.0005);
     expect((await p.getPortfolio()).positions[0].marketValue).toBe(200.8);
     expect(p.drainCost()).toBeCloseTo(0.0005);
-    expect(runs).toEqual([["quotes:BBB,AAA", "get_portfolio", "get_equity_positions"]]);
+    expect(runs).toEqual([["quotes:BBB,AAA", ...ACCOUNT_CALLS]]);
   });
 
   it("reports a failed combined run to both jobs without a second run", async () => {
@@ -305,6 +431,6 @@ describe("RobinhoodProvider", () => {
     runs.length = 0;
     const later = await p.getPortfolio();
     expect(later.ts).toEqual(now);
-    expect(runs[0]).toEqual(["get_portfolio", "get_equity_positions"]);
+    expect(runs[0]).toEqual(ACCOUNT_CALLS);
   });
 });

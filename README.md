@@ -34,7 +34,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and build plan, [CHANGELOG
 
 ## Status
 
-Version 0.5.0. Market data, dashboard, phase 3 screening/backtesting, and the phase 4 suggestions agent are built. Screener shows versioned scores, rule failures, in-sample and retrospective holdout results, stored runs, and replay. Automated tests and manual demo checks pass, including the follow-up run-selection fixes. Data comes from Robinhood through read-only Claude CLI calls; nothing can place an order yet. Real-data validation and rule adoption remain pending. Phase 4 adds the read-only suggestions agent, inbox, scoring against baselines, and budget controls; it is off by default, and its first live-model run and real-data track record are still pending. The validation gate is strict enough that most symbols are expected to be blocked (open question 5 in ARCHITECTURE.md). The worker has been running on real Robinhood data since 2026-12-17. Today shows a cash reserve for the Claude subscription (changeable in Settings), a reminder before its billing day, and the cycle's earnings goal. Next is phase 5, live trading with guardrails. It doesn't start until its checklist tests pass and a few weeks of phase 4 scores exist, so the agent's suggestions have a track record before any of them can lead to an order. See the build order in [ARCHITECTURE.md](ARCHITECTURE.md#build-order).
+Version 0.5.0. Market data, dashboard, phase 3 screening/backtesting, and the phase 4 suggestions agent are built. Screener shows versioned scores, rule failures, in-sample and retrospective holdout results, stored runs, and replay. Automated tests and manual demo checks pass, including the follow-up run-selection fixes. Data comes from Robinhood through read-only Claude CLI calls; nothing can place an order yet. Real-data validation and rule adoption remain pending. Phase 4 adds the read-only suggestions agent, inbox, scoring against baselines, and budget controls; it is off by default, and its first live-model run and real-data track record are still pending. The validation gate is strict enough that most symbols are expected to be blocked (open question 5 in ARCHITECTURE.md). The worker has been running on real Robinhood data since 2026-12-17. Today shows a cash reserve for the Claude subscription (changeable in Settings), a reminder before its billing day, and the cycle's earnings goal. Each portfolio refresh also reads the agentic account's orders and Robinhood's trade approvals setting: any order Dawn didn't place shows as a red alert on Today until you mark it seen (see [If something looks wrong](#if-something-looks-wrong)). Next is phase 5, live trading with guardrails. It doesn't start until its checklist tests pass and a few weeks of phase 4 scores exist, so the agent's suggestions have a track record before any of them can lead to an order. See the build order in [ARCHITECTURE.md](ARCHITECTURE.md#build-order).
 
 To look around without a Robinhood account, run `npm run demo`: it builds a separate database of made-up companies with generated prices and opens the app at http://127.0.0.1:3001, with a "Demo data" banner on every screen.
 
@@ -76,7 +76,9 @@ The app runs at http://127.0.0.1:3000 and listens on localhost only.
 | `npm run watchlist` | List the watchlist; `-- add SPY QQQ` or `-- remove QQQ` to change it |
 | `npm run backup` | Back up now; `-- verify` checks the newest backup restores, `-- list` lists them |
 | `npm run demo` | Rebuild the demo database and start the app on it at port 3001; `-- --seed-only` just rebuilds it |
-| `npm run probe:robinhood` | Check the Claude CLI and Robinhood setup with read-only calls |
+| `npm run refresh` | Refresh quotes and the portfolio once, now, whatever the schedule says (one Claude CLI run). It also runs the unknown-order check, so use it to check the account on a weekend, when the worker doesn't refresh. Safe while the worker runs |
+| `npm run probe:robinhood` | Check the Claude CLI and Robinhood setup with read-only calls, and the managed-settings lock if it's installed |
+| `npm run lock:managed` | Build the optional managed-settings lock (`data/managed-settings.json`) and print the two admin commands that install it |
 
 ## Phase 3
 
@@ -107,12 +109,26 @@ Apply the new migration after backing up: `node node_modules/prisma/build/index.
 
 Dawn is meant to run all day without getting in the way.
 
-- **Worker:** `node --import tsx worker/index.ts` (or `npm run worker`, which adds npm's own process). It runs at below-normal priority and holds about 130 MB. It refreshes quotes and the portfolio together every 15 minutes while the market is open and hourly otherwise, one short Claude CLI run each time, and backs off up to an hour while Robinhood is unreachable.
+- **Worker:** `node --import tsx worker/index.ts` (or `npm run worker`, which adds npm's own process). It runs at below-normal priority and holds about 130 MB. It refreshes quotes and the portfolio together every 15 minutes while the market is open and hourly otherwise, one short Claude CLI run each time, and backs off up to an hour while Robinhood is unreachable. It doesn't refresh from Friday 8 PM to Sunday 8 PM ET, when Robinhood is closed; `npm.cmd run refresh` refreshes once by hand.
 - **Dashboard:** for daily use, run `npm run build` once after pulling, then `npm start`. Measured on the demo database: about 140 MB and no idle CPU, against about 800 MB for `npm run dev`. Use `npm run dev` only while changing code.
+
+## If something looks wrong
+
+Dawn places no orders before phase 5, and you don't trade by hand in the agentic account, so an order on Today's red alert that you don't recognize means something else used the account's agent connection. Robinhood also sends a push notification for every agent trade. In order:
+
+1. **Disconnect the agent in the Robinhood app:** your MCP account's tab, then tap the connected agent. This works even if this PC is compromised.
+2. Run `claude mcp logout robinhood-trading`, which asks Robinhood to revoke the Claude CLI's saved sign-in. (`claude mcp remove` only deletes the local copy.)
+3. Change your Robinhood password. Robinhood's "secure your account" option signs out every device.
+4. Check Activity in the Robinhood app for orders, then mark them seen on Today.
+5. Reconnect through `/mcp` in `claude` only once the PC is clean, then run `npm.cmd run probe:robinhood`.
+
+Why: on Windows the Claude CLI keeps the Robinhood sign-in as a plain file under your user folder, and it refreshes itself. A program running as you could copy it and trade without going through Claude. BitLocker protects that file if the PC or drive is stolen; the account's small balance, Robinhood's alerts, Dawn's alert and disconnecting fast limit the damage otherwise. See [docs/research/unattended-orders.md](docs/research/unattended-orders.md).
+
+**Optional managed-settings lock.** `npm.cmd run lock:managed` builds an admin-only Claude Code settings file that denies the 40 Robinhood tools Dawn never uses (other order types, approval decisions, watchlist, alert, scanner and chart changes, banking reads). Your normal Claude settings can be edited by any program running as you; this file needs an administrator, and nothing else can lift it. It doesn't change what Dawn can do, and it doesn't protect a stolen sign-in. Install it from an admin PowerShell with the two commands the script prints, then run the probe, which checks it's in effect. If the file is ever damaged, every Claude Code session refuses to start until you fix or delete it (as administrator).
 
 ## Cash reserve
 
-Settings > Cash reserve sets the cash kept back for your Claude subscription ($20 by default), its billing day, and how early Today reminds you to withdraw it. Dawn never moves money. Today also shows this billing cycle's earnings goal. After pulling this change, back up (`npm run backup`) and apply the new migration with `node node_modules/prisma/build/index.js migrate deploy`; until then, Today and Settings fail to load.
+Settings > Cash reserve sets the cash kept back for your Claude subscription ($20 by default), its billing day, and how early Today reminds you to withdraw it. Dawn never moves money. Today also shows this billing cycle's earnings goal. After pulling this change, back up (`npm run backup`) and apply the new migration with `node node_modules/prisma/build/index.js migrate deploy`; until then, Today and Settings fail to load. The unknown-order check adds one more migration (`broker_orders`): after pulling it, back up and run the same command, or Today and the worker fail.
 
 ## Secrets
 

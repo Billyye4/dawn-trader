@@ -4,22 +4,25 @@
 //
 // 1. Checks the CLI is installed and the robinhood-trading server is signed in.
 // 2. Lists the server's tools and compares them with Dawn's allowlists.
-// 3. Lets the model make a few read-only calls (history and a quote for SPY,
-//    the portfolio, positions) so Dawn can learn each tool's arguments and
-//    response shape. The gate blocks everything else, including orders.
+// 3. Checks the managed-settings lock (npm run lock:managed), if installed.
+// 4. Lets the model make a few read-only calls (history and a quote for SPY,
+//    the portfolio, positions, recent orders, the trade approval setting) so
+//    Dawn can learn each tool's arguments and response shape. The gate blocks
+//    everything else, including placing orders.
 //
 // It prints shapes and date ranges only, never balances or account numbers.
 // Raw responses are saved only with --save (npm run probe:robinhood -- --save),
 // to data/probe/ (git-ignored), for writing a provider mapping. They contain
 // account data, so don't commit or share them, and delete them when done.
 //
-// Cost: two short Claude runs on Haiku, usually a few cents.
+// Cost: two short Claude runs on Haiku (three with the lock), usually a few cents.
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { bridgeExplore, BridgeError, serverStatus } from "../src/lib/broker/cli-bridge";
 import { dateSpans, parsedOrRaw, redactInput, shapeOf } from "../src/lib/broker/shape";
-import { HIDDEN_TOOLS, ORDER_TOOLS, READ_TOOLS } from "../src/lib/broker/tools";
+import { checkManagedLock, MANAGED_SETTINGS_PATH } from "../src/lib/broker/managed-lock";
+import { HIDDEN_TOOLS, LOCKED_TOOLS, ORDER_TOOLS, READ_TOOLS } from "../src/lib/broker/tools";
 
 const PROBE_TOOLS = [
   "get_equity_historicals",
@@ -27,12 +30,18 @@ const PROBE_TOOLS = [
   "get_accounts",
   "get_portfolio",
   "get_equity_positions",
+  "get_equity_orders",
+  "get_trade_approval_setting",
 ];
+
+/** Tools whose guide text is printed, while Dawn's parser for them is new. */
+const GUIDE_TOOLS = new Set(["get_equity_orders", "get_trade_approval_setting"]);
 
 const PROMPT = `You are helping a program learn the Robinhood MCP tools. Using only the tools available:
 1. Get daily price history for SPY covering as many years as the tool allows.
 2. Get the current quote for SPY.
 3. Find the agentic trading account, then get its portfolio and its equity positions.
+4. For that account, get its recent equity orders, and the trade approval setting.
 Do not place, review, or cancel any order. When done, reply with the single word DONE.`;
 
 async function main() {
@@ -74,8 +83,10 @@ async function main() {
   }
   console.log(`  ${status.tools.join(", ")}`);
 
+  await checkLock();
+
   console.log("\nRunning read-only calls (orders are blocked)…");
-  const run = await bridgeExplore(PROMPT, PROBE_TOOLS, { maxCalls: 8 });
+  const run = await bridgeExplore(PROMPT, PROBE_TOOLS, { maxCalls: 10 });
   console.log(`  ${run.results.length} calls, cost ${run.costUsd === null ? "unknown" : `$${run.costUsd.toFixed(4)}`}`);
 
   for (const r of run.results) {
@@ -87,6 +98,12 @@ async function main() {
       console.log(`   dates: ${span.count} rows at ${span.path}, ${span.first} → ${span.last}`);
     }
     console.log(`   shape: ${JSON.stringify(shapeOf(value), null, 2).replaceAll("\n", "\n   ")}`);
+    const guide = (value as { guide?: unknown } | null)?.guide;
+    if (GUIDE_TOOLS.has(r.tool) && typeof guide === "string") {
+      // Robinhood's advice to the model, which describes the fields. Long digit
+      // runs are masked in case it ever quotes an account number.
+      console.log(`   guide: ${guide.replace(/\d{5,}/g, "[redacted]").replaceAll("\n", "\n          ")}`);
+    }
   }
 
   if (!process.argv.includes("--save")) {
@@ -98,6 +115,38 @@ async function main() {
   const file = path.join(dir, `probe-${new Date().toISOString().replaceAll(":", "-")}.json`);
   writeFileSync(file, JSON.stringify({ status, results: run.results }, null, 2));
   console.log(`\nRaw responses saved to ${path.relative(process.cwd(), file)} (git-ignored, contains account data).`);
+}
+
+/**
+ * Reports the managed-settings lock: whether the file is installed and current,
+ * and whether it takes effect on its own (a run without your user settings, where
+ * only managed deny rules apply, must not list any locked tool).
+ */
+async function checkLock() {
+  const installed = existsSync(MANAGED_SETTINGS_PATH) ? readFileSync(MANAGED_SETTINGS_PATH, "utf8") : null;
+  const check = checkManagedLock(installed);
+  console.log("\nManaged-settings lock:");
+  if (check.state === "missing") {
+    console.log("  Not installed. Optional: npm.cmd run lock:managed explains how.");
+    return;
+  }
+  if (check.state === "invalid") {
+    console.log(`  ${MANAGED_SETTINGS_PATH} is ${check.detail}. Claude Code won't start until it's fixed or removed.`);
+    process.exitCode = 1;
+    return;
+  }
+  if (check.blocksDawn.length > 0) console.log(`  It denies tools Dawn needs: ${check.blocksDawn.join(", ")}. Rebuild it with npm.cmd run lock:managed.`);
+  if (check.missing.length > 0) console.log(`  Out of date, missing: ${check.missing.join(", ")}. Rebuild and reinstall with npm.cmd run lock:managed.`);
+  const bare = await serverStatus({ withoutUserSettings: true });
+  const leaked = LOCKED_TOOLS.filter((t) => bare.tools.includes(t));
+  if (bare.status !== "connected") {
+    console.log(`  Couldn't check it takes effect: without your user settings the server is ${bare.status}.`);
+  } else if (leaked.length > 0) {
+    console.log(`  Not in effect: without your user settings these locked tools still appear: ${leaked.join(", ")}.`);
+    process.exitCode = 1;
+  } else {
+    console.log(`  Locked by managed settings: ${check.locked} tools, in effect even without your user settings.`);
+  }
 }
 
 main().catch((err) => {

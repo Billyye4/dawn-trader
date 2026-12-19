@@ -57,6 +57,27 @@ async function withoutBars(db: PrismaClient, symbols: string[]): Promise<string[
   return symbols.filter((symbol) => !have.has(symbol));
 }
 
+/** The symbols every refresh covers: the watchlist, plus SPY for the benchmark. */
+export async function refreshSymbols(db: PrismaClient): Promise<string[]> {
+  const rows = await db.symbol.findMany({ where: { onWatchlist: true }, select: { symbol: true } });
+  return [...new Set([...rows.map((s) => s.symbol), "SPY"])];
+}
+
+/**
+ * Quotes and the portfolio once, now, whatever the schedule says: one Claude CLI
+ * run for both, as in a normal tick. For `npm run refresh`, to see fresh data
+ * or run the unknown-order check outside the refresh window (weekends).
+ * The portfolio is skipped if the quotes run couldn't reach Robinhood, since
+ * it would fail the same way.
+ */
+export async function refreshNow(db: PrismaClient, provider: MarketDataProvider, now: Date): Promise<IngestResult[]> {
+  const symbols = await refreshSymbols(db);
+  provider.combineNextQuotesWithPortfolio?.();
+  const quotes = await ingestQuotes(db, { provider, now, symbols });
+  if (quotes.error?.startsWith(NOT_CONNECTED)) return [quotes];
+  return [quotes, await ingestPortfolio(db, { provider, now })];
+}
+
 /**
  * One pass of the worker: runs every job that is due, one after another.
  * `attempts` remembers recent attempts across ticks so a failing job retries
@@ -76,7 +97,7 @@ export async function tick(
     quotes: await lastSuccess(db, "quotes"),
     portfolio: await lastSuccess(db, "portfolio"),
   };
-  const symbols = [...new Set([...(await db.symbol.findMany({ where: { onWatchlist: true }, select: { symbol: true } })).map(s => s.symbol), "SPY"])];
+  const symbols = await refreshSymbols(db);
   const results: IngestResult[] = [];
   const due = dueJobs(now, last, cfg);
   const since = (days: number) => ({ from: new Date(now.getTime() - days * DAY_MS), to: now });

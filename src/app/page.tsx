@@ -5,10 +5,12 @@ import { ChartCandlestick, CircleAlert, CircleCheck, DatabaseBackup, Layers, Ref
 import { AreaLine } from "@/components/charts/AreaLine";
 import { Empty, Panel, pnlClass } from "@/components/screen";
 import { db } from "@/lib/db";
+import { placedBy, unexpectedOrders } from "@/lib/dashboard/orders";
 import { accountSummary, health, latestPositions, recentActivity, type ActivityItem } from "@/lib/dashboard/today";
 import { ago, cost, etLongDate, etWhen, money, signedMoney, signedPercent } from "@/lib/format";
 import { cycleGoal, getReserve, reserveStatus, type CycleGoal, type ReserveStatus } from "@/lib/reserve";
 import { etParts } from "@/lib/worker/schedule";
+import { UnexpectedOrdersAlert } from "./UnexpectedOrdersAlert";
 
 // Today: what changed and whether to trust it (docs/DESIGN.md, "Today").
 // Proposals and risk usage join in phases 4 and 5.
@@ -32,18 +34,33 @@ async function Today() {
   // Read the database on every request, not once at build time.
   await connection();
   const now = new Date();
-  const [summary, activity, status, positions, reserve] = await Promise.all([
+  const [summary, activity, status, positions, reserve, orders] = await Promise.all([
     accountSummary(db, now),
     recentActivity(db, now),
     health(db, now),
     latestPositions(db, now),
     getReserve(db),
+    unexpectedOrders(db),
   ]);
   const held = summary ? reserveStatus(summary.cash, now, reserve) : null;
   const goal = summary ? cycleGoal(now, reserve, summary.value) : null;
 
   return (
     <div className="flex flex-col gap-7">
+      {orders.total > 0 && (
+        <UnexpectedOrdersAlert
+          total={orders.total}
+          orders={orders.orders.map((o) => ({
+            id: o.id,
+            symbol: o.symbol,
+            side: o.side,
+            quantity: o.quantity,
+            state: o.state,
+            when: etWhen(o.createdAt, now),
+            by: placedBy(o),
+          }))}
+        />
+      )}
       <section aria-label="Account" className="flex flex-col gap-4">
         <span className="text-muted-foreground">
           {greeting(now)} · {etLongDate(now)}
