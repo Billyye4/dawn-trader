@@ -27,7 +27,8 @@
     "demo": "tsx scripts/demo.ts",
     "prepare": "git config core.hooksPath .githooks",
     "check:sensitive": "node scripts/check-sensitive.mjs",
-    "audit:privacy": "node scripts/audit-privacy.mjs"
+    "audit:privacy": "node scripts/audit-privacy.mjs",
+    "audit:all": "tsx scripts/audit-all.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.5.0",
@@ -53,6 +54,7 @@
     "dotenv": "^18.0.10",
     "eslint": "^10",
     "eslint-config-next": "16.5.2",
+    "fast-check": "3.23.2",
     "prisma": "^7.10.1",
     "tailwindcss": "4.3.5",
     "tsx": "^4.23.16",

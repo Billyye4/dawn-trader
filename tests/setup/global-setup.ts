@@ -24,5 +24,7 @@ export default function setup(project: TestProject) {
     { env: { ...process.env, DATABASE_URL: `file:${file.replaceAll("\\", "/")}` }, stdio: "pipe" },
   );
   project.provide("templateDb", file);
-  return () => rmSync(dir, { recursive: true, force: true });
+  // Retries: on Windows a just-closed SQLite file can stay locked for a moment,
+  // which used to leave empty dawn-test-* folders behind.
+  return () => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }

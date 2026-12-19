@@ -400,7 +400,7 @@ Designed, not built. It starts after open question 5 (the validation gate) is se
 
 The research that matters is whether the system works, so it is run like experiments, not tinkering.
 
-- **Hypothesis first.** Before an experiment runs, its pass criterion is written down, for example "rule set v2 beats v1 on the holdout by at least X, or it is dropped". Writing it first stops a pattern being found in noise.
+- **Hypothesis first.** Before an experiment runs, its pass criterion is written down, for example "rule set v2 beats v1 on the holdout by at least X, or it is dropped". Writing it first stops a pattern being found in noise. [docs/research/TEMPLATE.md](docs/research/TEMPLATE.md) is the form: the question, data, method and pass mark, committed and pushed before the data is fetched, so the commit date proves the order.
 - **Research log.** One short note per question in `docs/research/`: the question, sources, what was tried, the result, and the decision. Decisions also get a line in this document.
 - **Repeatable.** Every result carries its rule-set or prompt version (see `docs/VERSIONING.md`), and replay can rerun any past day, so any number can be reproduced.
 
@@ -507,6 +507,8 @@ Signing would prove a binary came from you and wasn't altered. Without it:
 
 - Secrets live outside the repo. `.gitignore` covers `.env` and database files from the first commit, and `.env.example` lists variable names with no values.
 - `scripts/check-sensitive.mjs` runs before every commit and every push (git hooks in `.githooks/`, turned on by `npm install`) and over the whole history in CI. It blocks env files, databases, the `data/` folder, keys, and transcripts; credentials; your home folder path, a non-noreply git email, and anything listed in the git-ignored `.sensitive-terms`; and real account data from this machine (account identifiers from the probe's saved responses and dollar figures from your snapshots), reporting where without printing the value.
+- The pre-push hook also runs the typecheck and the full test suite, about 10 to 30 seconds, so a failing test stops at your PC instead of in public CI. CI gets three times the local test time limit (15 seconds against 5), since its machines are about 2 to 3 times slower; a test that starts processes or writes thousands of rows sets its own limit.
+- `npm run audit:all` runs the whole audit in one command before each commit, push and PR: quality, then privacy and security in the repo and on this PC. It's read-only and prints to the terminal only.
 - gitleaks also runs in CI on every push.
 - On GitHub (set 2026-12-16): secret scanning and push protection are on, and Dependabot alerts report vulnerable dependencies. `main` is protected: the `check` and `secrets` CI jobs must pass before a pull request merges, and force pushes and deleting the branch are blocked. Reviews aren't required, since there is one maintainer.
 - History was audited by hand on 2026-12-04, through commit 4cbbfe0: no secrets, personal details, or real account data in any commit or tag. Every commit since has passed the pre-commit and pre-push checks, and CI reruns the check over all history on each push.
@@ -549,7 +551,7 @@ dawn-trader/
       replay/           # rerun a past day from stored data
   worker/               # scheduler process, backups, notifications
   scripts/              # MCP probe, watchlist, backup, demo seed, changelog and sensitive-content checks
-  .githooks/            # pre-commit and pre-push: the sensitive-content check
+  .githooks/            # pre-commit: the sensitive-content check; pre-push: it again, plus typecheck and tests
   docs/
     VERSIONING.md
     research/           # one note per research question
@@ -565,7 +567,7 @@ dawn-trader/
 ## Testing
 
 - **Checklist:** a test for every rule, including boundary values, and that the first failing rule is the one reported. This is the code that most needs to be right.
-- **Checklist properties:** property-based tests with fast-check generate thousands of random proposals and account states and assert that no approved order ever breaks a limit: never over the per-order maximum, buying power, concentration, or open-position count, never leaving cash below the reserve, never fractional, never on a symbol off the allowlist. This is a stronger guarantee than examples alone.
+- **Checklist properties:** property-based tests with fast-check generate thousands of random proposals and account states and assert that no approved order ever breaks a limit: never over the per-order maximum, buying power, concentration, or open-position count, never leaving cash below the reserve, never fractional, never on a symbol off the allowlist. This is a stronger guarantee than examples alone. The practice is already in use (`tests/properties.test.ts`) for the code that guards money and privacy today: the cash reserve, billing dates, ET time conversion, backtest fills, the sensitive check and the Robinhood deny lists. Each property was checked by planting a bug in the code it guards and confirming the test fails (13 of 13 caught).
 - **Indicators:** known inputs against hand-checked values.
 - **Backtest:** the look-ahead test (truncating future bars leaves past signals unchanged), a small synthetic series with a known hit rate, the same-day stop-and-target case, and Wilson lower bounds against published values.
 - **Tax:** FIFO lot matching, short and long term at the one-year boundary, and wash sales (inside and just outside the 30-day window, partial quantities), all against hand-worked examples.

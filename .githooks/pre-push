@@ -1,4 +1,23 @@
 #!/bin/sh
-# Checks every commit about to be pushed, in case one skipped the pre-commit
-# check. Git passes the refs being pushed on stdin. See scripts/check-sensitive.mjs.
-exec node scripts/check-sensitive.mjs --pre-push
+# Runs before every push, so a problem stops here instead of in CI, in public.
+#
+# 1. The sensitive check on every commit being pushed, in case one skipped the
+#    pre-commit check. Git passes the refs being pushed on stdin.
+#    See scripts/check-sensitive.mjs.
+# 2. Typecheck and the full test suite (about 10 to 30 seconds), as CI runs them.
+#
+# Lint and the build stay in CI and `npm run audit:all`. Don't skip this hook
+# with --no-verify: fix what it finds.
+input=$(cat)
+printf '%s\n' "$input" | node scripts/check-sensitive.mjs --pre-push || exit 1
+
+echo "pre-push: typecheck and tests (about 10 to 30 seconds)..."
+npm run --silent typecheck >/dev/null 2>&1 || { echo "pre-push: typecheck failed. Run npm run typecheck to see why."; exit 1; }
+npm test --silent >"${TMPDIR:-/tmp}/dawn-pre-push-tests.log" 2>&1 || {
+  grep -E "FAIL|×|Error" "${TMPDIR:-/tmp}/dawn-pre-push-tests.log" | head -20
+  echo "pre-push: tests failed. Run npm test to see the full output."
+  rm -f "${TMPDIR:-/tmp}/dawn-pre-push-tests.log"
+  exit 1
+}
+grep -E "Tests +[0-9]" "${TMPDIR:-/tmp}/dawn-pre-push-tests.log" | sed 's/\x1b\[[0-9;]*m//g; s/^ */pre-push: /'
+rm -f "${TMPDIR:-/tmp}/dawn-pre-push-tests.log"
