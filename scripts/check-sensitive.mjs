@@ -4,6 +4,8 @@
 //   node scripts/check-sensitive.mjs --pre-push   check the commits being pushed (the pre-push hook; reads git's stdin)
 //   node scripts/check-sensitive.mjs --range A..B check the commits in a range
 //   node scripts/check-sensitive.mjs --all        check every commit in history (CI, and audits)
+//   node scripts/check-sensitive.mjs --worktree   check everything not yet committed: staged,
+//                                                 unstaged and new files (npm run audit:all)
 //
 // What it blocks:
 //   1. Files that must never be committed: .env files (except .env.example),
@@ -168,6 +170,14 @@ function git(args, input) {
   return execFileSync("git", args, { encoding: "utf8", maxBuffer: 1 << 30, input });
 }
 
+/** Every line of a new file, as added lines (binary files and the lockfile are skipped). */
+export function fileLines(file, text) {
+  if (file === "package-lock.json" || text.includes("\u0000")) return [];
+  const lines = text.split(/\r?\n/);
+  if (lines.at(-1) === "") lines.pop(); // the final newline ends a line, it doesn't start one
+  return lines.map((line, i) => ({ file, line: i + 1, text: line }));
+}
+
 /** Parses `git diff`/`git log -p` output (with -U0) into added lines, skipping the lockfile. */
 export function addedLines(patch) {
   const lines = [];
@@ -292,7 +302,18 @@ export function pushRanges(stdin) {
   return ranges;
 }
 
-function collect(mode, arg) {
+function collect(mode, arg, root) {
+  if (mode === "worktree") {
+    // Read-only: compares the working tree with HEAD and never touches the index.
+    const changed = git(["diff", "HEAD", "--name-only", "--diff-filter=ACMR"]).split("\n").filter(Boolean);
+    const untracked = git(["ls-files", "--others", "--exclude-standard"]).split("\n").filter(Boolean);
+    const lines = addedLines(git(["diff", "HEAD", "-U0", "--no-color", "--no-ext-diff"]));
+    for (const file of untracked) {
+      const full = path.join(root, file);
+      if (statSync(full).isFile()) lines.push(...fileLines(file, readFileSync(full, "utf8")));
+    }
+    return { files: [...changed, ...untracked], lines, what: "the uncommitted changes" };
+  }
   if (mode === "staged") {
     return {
       files: git(["diff", "--cached", "--name-only", "--diff-filter=ACMR"]).split("\n").filter(Boolean),
@@ -316,10 +337,11 @@ function main() {
   let mode = "staged";
   let arg = null;
   if (args.includes("--all")) mode = "all";
+  else if (args.includes("--worktree")) mode = "worktree";
   else if (args.includes("--range")) [mode, arg] = ["range", args[args.indexOf("--range") + 1]];
   else if (args.includes("--pre-push")) [mode, arg] = ["push", readFileSync(0, "utf8")];
 
-  const { files, lines, what } = collect(mode, arg);
+  const { files, lines, what } = collect(mode, arg, root);
   let gitEmail = "";
   try {
     gitEmail = git(["config", "user.email"]).trim();

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -189,6 +190,58 @@ describe("git plumbing", () => {
       { file: "src/a.ts", line: 10, text: "one" },
       { file: "src/a.ts", line: 11, text: "two" },
     ]);
+  });
+
+  it("reads every line of a new file, skipping binaries and the lockfile", () => {
+    expect(check.fileLines("notes.md", "one\r\ntwo")).toEqual([
+      { file: "notes.md", line: 1, text: "one" },
+      { file: "notes.md", line: 2, text: "two" },
+    ]);
+    expect(check.fileLines("x.txt", "a\n")).toHaveLength(1);
+    expect(check.fileLines("empty.txt", "")).toEqual([]);
+    expect(check.fileLines("image.png", "PNG\u0000data")).toEqual([]);
+    expect(check.fileLines("package-lock.json", "{}")).toEqual([]);
+  });
+
+  // Starts git and node processes: slower than the rest, so its own limit.
+  it("checks uncommitted changes with --worktree, new files included, without staging them", { timeout: 30_000 }, () => {
+    const repo = mkdtempSync(path.join(tmpdir(), "dawn-worktree-"));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+    const runCheck = () => {
+      try {
+        return { code: 0, out: execFileSync(process.execPath, [path.resolve("scripts/check-sensitive.mjs"), "--worktree"], { cwd: repo, encoding: "utf8", stdio: "pipe" }) };
+      } catch (err) {
+        const e = err as { status: number; stderr: string };
+        return { code: e.status, out: e.stderr };
+      }
+    };
+    try {
+      git("init", "-q");
+      git("config", "user.email", "test@example.invalid");
+      git("config", "user.name", "Test");
+      writeFileSync(path.join(repo, "a.txt"), "hello\n");
+      git("add", "a.txt");
+      git("commit", "-q", "-m", "first");
+
+      // A changed tracked file and a new untracked one, both clean.
+      writeFileSync(path.join(repo, "a.txt"), "hello\nworld\n");
+      writeFileSync(path.join(repo, "b.txt"), "fine\n");
+      const clean = runCheck();
+      expect(clean.code).toBe(0);
+      expect(clean.out).toContain("2 files, 2 added lines in the uncommitted changes");
+
+      // A secret in a file git doesn't know about yet is still caught, by file and line.
+      writeFileSync(path.join(repo, "c.txt"), `ok\ntoken ${fake.github}\n`);
+      const dirty = runCheck();
+      expect(dirty.code).toBe(1);
+      expect(dirty.out).toContain("c.txt:2");
+      expect(dirty.out).not.toContain(fake.github);
+
+      // Nothing was staged.
+      expect(git("diff", "--cached", "--name-only")).toBe("");
+    } finally {
+      rmSync(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   });
 
   it("turns pre-push input into commit ranges", () => {
