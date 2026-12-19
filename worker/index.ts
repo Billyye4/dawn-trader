@@ -11,10 +11,12 @@
 // so it doesn't slow down other work on the machine.
 //
 // One instance at a time (a lock file in data/). Ctrl+C stops it cleanly.
+// Every minute it rewrites a heartbeat file next to the database, which Today
+// reads to show whether it's running, stopped or stuck.
 // It logs one line per job: what ran and how it went, never prices or balances.
 
 import "dotenv/config";
-import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { constants, setPriority } from "node:os";
 import path from "node:path";
 import { db } from "@/lib/db";
@@ -26,9 +28,15 @@ import { maintenanceTick, tick, type Attempt, type AttemptKey } from "@/lib/work
 import { agentMaintenance } from "@/lib/agent/maintenance";
 import { agentConfig } from "@/lib/agent/config";
 import { screenTick } from "@/lib/screen/run";
+import { HEARTBEAT_EVERY_MS, heartbeatFileFor, writeHeartbeat, type Heartbeat } from "@/lib/worker/heartbeat";
 
 const TICK_MS = 30_000;
 const LOCK = path.resolve("data/worker.lock");
+/** Creating this file asks a running worker to stop cleanly within one tick (npm run worker:task -- -Stop). */
+const STOP = path.resolve("data/worker.stop");
+
+/** Not a failure: the worker is already up, so a scheduled start has nothing to do. */
+class AlreadyRunning extends Error {}
 
 function isAlive(pid: number): boolean {
   try {
@@ -51,7 +59,7 @@ function lock(): void {
     } catch {
       const pid = Number(readFileSync(LOCK, "utf8"));
       if (Number.isInteger(pid) && pid > 0 && isAlive(pid)) {
-        throw new Error(`Another worker is running (pid ${pid}).`);
+        throw new AlreadyRunning(`Another worker is running (pid ${pid}).`);
       }
       rmSync(LOCK, { force: true });
     }
@@ -75,6 +83,7 @@ function runInBackground(): void {
 async function main() {
   const provider = makeProvider();
   lock();
+  rmSync(STOP, { force: true }); // an old request isn't for this run
   runInBackground();
   let stopping = false;
   let wake: (() => void) | null = null;
@@ -89,12 +98,33 @@ async function main() {
   agentConfig();
   const backups = backupFolderFor(env.DATABASE_URL);
   log(`worker started, provider ${provider.name}, backups in ${backups}`);
+
+  // The heartbeat beats on its own timer, so a long tick still shows as alive,
+  // and records when the current tick began, so a stuck one shows too.
+  const heartbeatFile = heartbeatFileFor(env.DATABASE_URL);
+  const beat: Heartbeat = { pid: process.pid, startedAt: new Date().toISOString(), at: "", tickStartedAt: null, stoppedAt: null };
+  const pulse = () => {
+    if (!heartbeatFile) return;
+    try {
+      writeHeartbeat(heartbeatFile, { ...beat, at: new Date().toISOString() });
+    } catch (error) {
+      log("heartbeat failed: " + (error instanceof Error ? error.message : String(error)));
+    }
+  };
+  pulse();
+  const heartbeat = setInterval(pulse, HEARTBEAT_EVERY_MS);
   const attempts = new Map<AttemptKey, Attempt>();
   const backfilled = new Set<string>();
   let scoreStamp = "";
   const maintenanceAttempts = new Map<MaintenanceKind, number>();
   try {
     while (!stopping) {
+      if (existsSync(STOP)) {
+        rmSync(STOP, { force: true });
+        log("stop requested");
+        break;
+      }
+      beat.tickStartedAt = new Date().toISOString();
       try {
         for (const r of await tick(db, provider, new Date(), attempts, backfilled)) {
           const extra = r.error ? `, ${r.error}` : r.rejected.length ? `, ${r.rejected.length} rejected` : "";
@@ -123,6 +153,7 @@ async function main() {
         // A database error shouldn't kill the worker; the next tick tries again.
         log(`tick failed: ${err instanceof Error ? err.message : err}`);
       }
+      beat.tickStartedAt = null;
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, TICK_MS);
         wake = () => {
@@ -132,6 +163,10 @@ async function main() {
       });
     }
   } finally {
+    clearInterval(heartbeat);
+    beat.tickStartedAt = null;
+    beat.stoppedAt = new Date().toISOString();
+    pulse();
     rmSync(LOCK, { force: true });
     await db.$disconnect();
     log("worker stopped");
@@ -140,5 +175,7 @@ async function main() {
 
 main().catch((err) => {
   console.error(err instanceof Error ? err.message : err);
-  process.exitCode = 1;
+  // A second copy (say, started at login while one already runs) isn't a
+  // crash, so it exits 0 and Task Scheduler doesn't keep retrying it.
+  process.exitCode = err instanceof AlreadyRunning ? 0 : 1;
 });

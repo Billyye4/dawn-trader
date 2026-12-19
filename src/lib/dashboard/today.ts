@@ -1,3 +1,4 @@
+import { workerCheck, type WorkerState } from "@/lib/worker/heartbeat";
 import { budgetUsage } from "@/lib/agent/budget";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { etParts, etToUtc, inRefreshWindow } from "@/lib/worker/schedule";
@@ -182,7 +183,8 @@ export interface Health {
 
 const HOUR_MS = 3_600_000;
 
-export async function health(db: PrismaClient, now: Date): Promise<Health> {
+/** `worker` is the heartbeat's reading (see worker/heartbeat.ts); left out, there's no Worker line. */
+export async function health(db: PrismaClient, now: Date, worker?: WorkerState): Promise<Health> {
   const latest = (kind: string) =>
     db.ingestRun.findFirst({ where: { kind, startedAt: { lte: now } }, orderBy: { startedAt: "desc" } });
   const latestOk = (kind: string) =>
@@ -207,6 +209,9 @@ export async function health(db: PrismaClient, now: Date): Promise<Health> {
   ]);
 
   const checks: HealthCheck[] = [];
+
+  // Worker: is it running at all? Prices can look fine for days on a weekend.
+  if (worker) checks.push(workerCheck(worker, now));
 
   // Prices: fresh enough for the session we're in.
   const pricesAt = quotesOk?.startedAt ?? null;
