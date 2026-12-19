@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { connection } from "next/server";
 import { Suspense } from "react";
-import { ChartCandlestick, CircleAlert, CircleCheck, DatabaseBackup, Layers, RefreshCw, ShieldCheck } from "lucide-react";
+import { ChartCandlestick, CircleAlert, CircleCheck, DatabaseBackup, FlaskConical, Layers, RefreshCw, ShieldCheck } from "lucide-react";
 import { AreaLine } from "@/components/charts/AreaLine";
 import { Empty, Panel, pnlClass } from "@/components/screen";
 import { db } from "@/lib/db";
@@ -253,11 +253,11 @@ function GoalPanel({ goal, value }: { goal: CycleGoal; value: number }) {
   );
 }
 
-const ICONS = { quotes: RefreshCw, portfolio: Layers, bars: ChartCandlestick, backup: DatabaseBackup, verify: ShieldCheck };
+const ICONS = { quotes: RefreshCw, portfolio: Layers, bars: ChartCandlestick, "research-bars": FlaskConical, backup: DatabaseBackup, verify: ShieldCheck };
 
 function ActivityRow({ item, now }: { item: ActivityItem; now: Date }) {
   const failed = item.status === "failed";
-  const Icon = failed ? CircleAlert : ICONS[item.kind];
+  const Icon = failed ? CircleAlert : ICONS[item.kind] ?? CircleCheck;
   return (
     <li className="flex items-center gap-3.5 py-2.5">
       <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-full bg-card">

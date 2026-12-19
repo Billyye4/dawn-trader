@@ -41,21 +41,20 @@ function checkConfig(cfg: ValidationConfig) {
 }
 
 /**
- * Signal logic only gets prefixes. Each period has its own observation boundary:
- * training outcomes never read across the cutoff. One position at a time per period.
+ * The trades for `available` (oldest first), asking `signalAt(i)` for the
+ * signal on bar i, which must see only bars 0..i. backtest() passes prefixes;
+ * research code passes precomputed signals, so repeated runs over the same
+ * bars don't recompute every indicator.
  */
-export function backtest(
-  bars: readonly PriceBar[], period: Period, cfg: ValidationConfig = VALIDATION,
-  signal: (prefix: readonly PriceBar[]) => ScreenSignal = screen,
-): Backtest {
-  validateBars(bars);
-  checkConfig(cfg);
+export function simulate(
+  available: readonly PriceBar[], period: Period, cfg: ValidationConfig,
+  signalAt: (i: number) => ScreenSignal,
+): Trade[] {
   const cutoff = new Date(cfg.cutoff);
-  const available = period === "in-sample" ? bars.filter(b => b.ts < cutoff) : bars;
   const trades: Trade[] = [];
   for (let i = 0; i < available.length; i++) {
     if (period === "holdout" && available[i].ts < cutoff) continue;
-    const pick = signal(available.slice(0, i + 1));
+    const pick = signalAt(i);
     if (!pick.passed || pick.indicators.atr14 === null) continue;
     const next = available[i + 1];
     const t: Trade = { signalAt: available[i].ts.toISOString(), entryAt: next?.ts.toISOString() ?? null,
@@ -84,6 +83,21 @@ export function backtest(
     trades.push(t);
     i = end; // no new signal on the exit bar; re-enter earliest the following signal day
   }
+  return trades;
+}
+
+/**
+ * Signal logic only gets prefixes. Each period has its own observation boundary:
+ * training outcomes never read across the cutoff. One position at a time per period.
+ */
+export function backtest(
+  bars: readonly PriceBar[], period: Period, cfg: ValidationConfig = VALIDATION,
+  signal: (prefix: readonly PriceBar[]) => ScreenSignal = screen,
+): Backtest {
+  validateBars(bars);
+  checkConfig(cfg);
+  const available = period === "in-sample" ? bars.filter(b => b.ts < new Date(cfg.cutoff)) : bars;
+  const trades = simulate(available, period, cfg, (i) => signal(available.slice(0, i + 1)));
   const closed = trades.filter(t => t.outcome !== "pending");
   const samples = closed.length, hits = closed.filter(t => t.outcome === "target").length;
   const interval = wilson(hits, samples);
