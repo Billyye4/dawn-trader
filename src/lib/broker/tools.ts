@@ -1,6 +1,7 @@
-// Robinhood MCP tools Dawn may use, by purpose. Anything not listed here is
-// never called: banking, crypto, options, watchlist and alert changes, trade
-// approvals, and every write except the order tools.
+// Robinhood MCP tools Dawn may use, by purpose. Dawn calls only READ_TOOLS and,
+// from phase 5, ORDER_TOOLS. It never calls banking, crypto, options, watchlist
+// and alert changes, trade approval decisions, or any other write. It does read
+// the trade approval setting, to show whether Robinhood holds orders for you.
 //
 // The full tool list is in ARCHITECTURE.md, "MCP tool inventory". Re-check these
 // lists whenever Robinhood changes its tools.
@@ -22,6 +23,7 @@ export const READ_TOOLS = [
   "get_equity_orders",
   "get_index_quotes",
   "get_index_historicals",
+  "get_trade_approval_setting",
 ] as const;
 
 /**
@@ -30,14 +32,8 @@ export const READ_TOOLS = [
  */
 export const ORDER_TOOLS = ["review_equity_order", "place_equity_order", "cancel_equity_order"] as const;
 
-/**
- * Every other tool on the server. The bridge passes these to --disallowedTools so
- * their definitions are never sent to the model; it needs only the tools a run
- * calls. scripts/probe-robinhood.ts reports any server tool that is in none of
- * READ_TOOLS, ORDER_TOOLS and HIDDEN_TOOLS.
- */
-export const HIDDEN_TOOLS = [
-  // Reads Dawn doesn't use (yet).
+/** Reads Dawn doesn't use (yet). Hidden from the model, but not denied. */
+export const UNUSED_READ_TOOLS = [
   "get_advanced_orders",
   "get_alert_log",
   "get_alerts",
@@ -84,19 +80,27 @@ export const HIDDEN_TOOLS = [
   "get_sec_filing_facts",
   "get_sec_filing_facts_catalog",
   "get_sec_filing_index",
-  "get_trade_approval_setting",
   "get_trade_approvals",
   "get_watchlist_items",
   "get_watchlists",
   "preview_scan",
   "run_scan",
   "search",
-  // Banking: never used.
+] as const;
+
+/** Banking and credit card reads. Dawn never uses them. */
+export const BANKING_TOOLS = [
   "get_bank_accounts",
   "get_banking_transactions",
   "get_credit_card_account",
   "get_credit_transactions",
-  // Orders other than equities, and trade approvals.
+] as const;
+
+/**
+ * Every write tool except Dawn's equity order tools: other order types, trade
+ * approval decisions, and watchlist, alert, scanner and chart changes.
+ */
+export const OTHER_WRITE_TOOLS = [
   "place_advanced_order",
   "place_crypto_order",
   "place_option_order",
@@ -109,7 +113,6 @@ export const HIDDEN_TOOLS = [
   "exercise_option",
   "preview_crypto_order",
   "decline_trade_approval",
-  // Watchlist, alert, scanner and chart changes.
   "add_to_watchlist",
   "add_option_to_watchlist",
   "remove_from_watchlist",
@@ -135,6 +138,21 @@ export const HIDDEN_TOOLS = [
   "delete_legend_drawing",
   "set_legend_chart_settings",
 ] as const;
+
+/**
+ * Tools no Claude session on this machine should ever use: the managed-settings
+ * lock (scripts/make-managed-settings.ts) denies these. ORDER_TOOLS are left out
+ * because the phase 5 executor needs them; your user deny rules cover those.
+ */
+export const LOCKED_TOOLS = [...BANKING_TOOLS, ...OTHER_WRITE_TOOLS] as const;
+
+/**
+ * Every other tool on the server. The bridge passes these to --disallowedTools so
+ * their definitions are never sent to the model; it needs only the tools a run
+ * calls. scripts/probe-robinhood.ts reports any server tool that is in none of
+ * READ_TOOLS, ORDER_TOOLS and HIDDEN_TOOLS.
+ */
+export const HIDDEN_TOOLS = [...UNUSED_READ_TOOLS, ...LOCKED_TOOLS] as const;
 
 export type ReadTool = (typeof READ_TOOLS)[number];
 

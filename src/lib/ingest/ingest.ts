@@ -5,6 +5,7 @@ import {
   quoteSchema,
   type DateRange,
   type MarketDataProvider,
+  type OrderInput,
 } from "./types";
 
 // Ingest pulls from a provider and writes to SQLite. No model is involved.
@@ -28,6 +29,8 @@ export interface IngestResult {
   error?: string;
   /** Claude usage for this run, if the provider reports it. */
   costUsd?: number | null;
+  /** Something you should look at even though the run succeeded, e.g. an order Dawn didn't place. */
+  alert?: string;
 }
 
 /** Allowed clock difference between the broker and this machine. */
@@ -71,7 +74,7 @@ async function recorded(
   kind: IngestKind,
   provider: MarketDataProvider,
   now: Date,
-  work: () => Promise<{ written: number; rejected: Rejection[] }>,
+  work: () => Promise<{ written: number; rejected: Rejection[]; alert?: string }>,
 ): Promise<IngestResult> {
   const run = await db.ingestRun.create({
     data: { kind, provider: provider.name, startedAt: now, status: "running" },
@@ -79,7 +82,7 @@ async function recorded(
   provider.drainCost?.(); // start this run's cost from zero
   const cost = () => (provider.drainCost ? provider.drainCost() : null);
   try {
-    const { written, rejected } = await work();
+    const { written, rejected, alert } = await work();
     const costUsd = cost();
     const status: IngestStatus = rejected.length === 0 ? "ok" : "partial";
     await db.ingestRun.update({
@@ -90,10 +93,10 @@ async function recorded(
         written,
         rejected: rejected.length,
         costUsd,
-        detail: summarize(rejected),
+        detail: [alert, summarize(rejected)].filter(Boolean).join(" | ") || null,
       },
     });
-    return { runId: run.id, kind, status, written, rejected, costUsd };
+    return { runId: run.id, kind, status, written, rejected, costUsd, ...(alert ? { alert } : {}) };
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     const costUsd = cost();
@@ -254,9 +257,32 @@ export async function ingestPortfolio(
         accountValue: p.accountValue,
         cash: p.cash,
         buyingPower: p.buyingPower,
+        tradeApprovals: p.tradeApprovals ?? null,
         positions: { create: p.positions },
       },
     });
-    return { written: 1, rejected: [] };
+    const unexpected = p.orders ? await recordOrders(db, p.orders, now) : 0;
+    const alert = unexpected > 0 ? `${unexpected} new order${unexpected === 1 ? "" : "s"} Dawn didn't place; see Today` : undefined;
+    return { written: 1, rejected: [], alert };
   });
+}
+
+/**
+ * Upserts the account's orders by Robinhood's id and returns how many were new
+ * and not placed by Dawn. Before phase 5 Dawn places no orders, so every new
+ * order counts. A known order only gets its state and last-seen time updated,
+ * so marking it seen sticks.
+ */
+export async function recordOrders(db: PrismaClient, orders: OrderInput[], now: Date): Promise<number> {
+  let unexpected = 0;
+  for (const o of orders) {
+    const existing = await db.brokerOrder.findUnique({ where: { brokerId: o.brokerId }, select: { placedByDawn: true } });
+    if (existing) {
+      await db.brokerOrder.update({ where: { brokerId: o.brokerId }, data: { state: o.state, lastSeenAt: now } });
+      continue;
+    }
+    await db.brokerOrder.create({ data: { ...o, firstSeenAt: now, lastSeenAt: now } });
+    unexpected++;
+  }
+  return unexpected;
 }

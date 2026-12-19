@@ -16,6 +16,7 @@
     "check:changelog": "node scripts/check-changelog.mjs",
     "worker": "node --import tsx worker/index.ts",
     "probe:robinhood": "tsx scripts/probe-robinhood.ts",
+    "lock:managed": "tsx scripts/make-managed-settings.ts",
     "watchlist": "tsx scripts/watchlist.ts",
     "screen": "tsx scripts/screen.ts",
     "agent": "tsx scripts/agent.ts",

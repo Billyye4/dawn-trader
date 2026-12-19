@@ -2,9 +2,11 @@ import { bridgeRead, type BridgeCall, type BridgeOptions } from "@/lib/broker/cl
 import {
   agenticAccountNumber,
   parseDailyBars,
+  parseOrders,
   parsePortfolio,
   parsePositions,
   parseQuotes,
+  parseTradeApprovals,
   QUOTE_BATCH,
   ResponseError,
   spanFor,
@@ -18,15 +20,43 @@ const COMBINED_FRESH_MS = 2 * 60 * 1000;
 type Cost = number | null;
 const addCost = (a: Cost, b: Cost): Cost => (a === null || b === null ? null : a + b);
 
+/** The raw account responses one portfolio read collects, in call order. */
+interface AccountResponses {
+  portfolio: unknown;
+  positions: unknown;
+  orders: unknown;
+  approvals: unknown;
+}
+
 /** What a combined quotes-and-portfolio run left for the getPortfolio call after it. */
 type Pending =
-  | { at: number; portfolio: unknown; positions: unknown; quotes: QuoteInput[]; cost: Cost }
+  | ({ at: number; quotes: QuoteInput[]; cost: Cost } & AccountResponses)
   | { at: number; error: unknown };
+
+/**
+ * The account calls of every portfolio read: the portfolio, positions, recent
+ * orders (for the unknown-order check) and the trade approvals setting. All four
+ * go in the same CLI run, so the order check costs no extra run.
+ */
+function accountCalls(account_number: string): BridgeCall[] {
+  return [
+    { tool: "get_portfolio", input: { account_number } },
+    { tool: "get_equity_positions", input: { account_number } },
+    { tool: "get_equity_orders", input: { account_number } },
+    { tool: "get_trade_approval_setting", input: { account_number } },
+  ];
+}
+
+function accountResponses(responses: unknown[]): AccountResponses {
+  const [portfolio, positions, orders, approvals] = responses;
+  return { portfolio, positions, orders, approvals };
+}
 
 /**
  * Market data from the Robinhood MCP, through the Claude CLI bridge. Each method
  * is one bridge run (two for a portfolio with positions, unless their quotes
- * came with the last quote run), with every call spelled out in advance.
+ * came with the last quote run), with every call spelled out in advance. A
+ * portfolio read also brings the account's orders and the trade approvals setting.
  */
 export class RobinhoodProvider implements MarketDataProvider {
   readonly name = "robinhood";
@@ -113,17 +143,12 @@ export class RobinhoodProvider implements MarketDataProvider {
       const quoted = [...new Set([...symbols, ...this.held])];
       const quoteCalls = RobinhoodProvider.quoteCalls(quoted);
       const before = this.spent;
-      const responses = await this.call([
-        ...quoteCalls,
-        { tool: "get_portfolio", input: { account_number } },
-        { tool: "get_equity_positions", input: { account_number } },
-      ]);
+      const responses = await this.call([...quoteCalls, ...accountCalls(account_number)]);
       const run = before === null || this.spent === null ? null : this.spent - before;
       const share = run === null ? null : run / 2;
       this.spent = run === null ? null : (before as number) + (run - (share as number));
       const quotes = responses.slice(0, quoteCalls.length).flatMap(parseQuotes);
-      const [portfolio, positions] = responses.slice(quoteCalls.length);
-      this.pending = { at, portfolio, positions, quotes, cost: share };
+      this.pending = { at, quotes, cost: share, ...accountResponses(responses.slice(quoteCalls.length)) };
       const asked = new Set(symbols);
       return quotes.filter((q) => asked.has(q.symbol));
     } catch (error) {
@@ -139,21 +164,19 @@ export class RobinhoodProvider implements MarketDataProvider {
     if (pending && this.now().getTime() - pending.at <= COMBINED_FRESH_MS) {
       if ("error" in pending) throw pending.error;
       this.spent = addCost(this.spent, pending.cost);
-      return this.portfolioFrom(new Date(pending.at), pending.portfolio, pending.positions, pending.quotes);
+      return this.portfolioFrom(new Date(pending.at), pending, pending.quotes);
     }
     const ts = this.now();
     const account_number = await this.accountNumber();
-    const [portfolioResponse, positionsResponse] = await this.call([
-      { tool: "get_portfolio", input: { account_number } },
-      { tool: "get_equity_positions", input: { account_number } },
-    ]);
-    return this.portfolioFrom(ts, portfolioResponse, positionsResponse, []);
+    return this.portfolioFrom(ts, accountResponses(await this.call(accountCalls(account_number))), []);
   }
 
   /** Values each position at its latest quote, fetching any quote `known` lacks. */
-  private async portfolioFrom(ts: Date, portfolioResponse: unknown, positionsResponse: unknown, known: QuoteInput[]): Promise<PortfolioInput> {
-    const portfolio = parsePortfolio(portfolioResponse);
-    const held = parsePositions(positionsResponse);
+  private async portfolioFrom(ts: Date, account: AccountResponses, known: QuoteInput[]): Promise<PortfolioInput> {
+    const portfolio = parsePortfolio(account.portfolio);
+    const held = parsePositions(account.positions);
+    const orders = parseOrders(account.orders);
+    const tradeApprovals = parseTradeApprovals(account.approvals);
     this.held = held.map((p) => p.symbol);
 
     // Positions carry no price, so value them at the latest quote.
@@ -167,6 +190,6 @@ export class RobinhoodProvider implements MarketDataProvider {
       if (last === undefined) throw new ResponseError("get_equity_quotes", `no quote for held symbol ${p.symbol}`);
       return { ...p, marketValue: Math.round(p.quantity * last * 100) / 100 };
     });
-    return { ts, ...portfolio, positions };
+    return { ts, ...portfolio, positions, orders, tradeApprovals };
   }
 }

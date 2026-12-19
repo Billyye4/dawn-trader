@@ -65,6 +65,9 @@ model PortfolioSnapshot {
   accountValue Float
   cash         Float
   buyingPower  Float
+  // Robinhood's trade approvals setting for the agentic account at this read;
+  // null when it wasn't read (older rows, or providers without the setting).
+  tradeApprovals Boolean?
 
   positions Position[]
 }
@@ -251,4 +254,26 @@ model CashReserveChange {
   newDueDay      Int
   oldRemindDays  Int?
   newRemindDays  Int
+}
+
+// Equity orders in the agentic account, as read with each portfolio refresh.
+// Dawn places none before phase 5 and you never trade there by hand, so any row
+// with placedByDawn false is shown on Today until you mark it seen
+// (docs/research/unattended-orders.md). Never holds account numbers.
+model BrokerOrder {
+  id             Int       @id @default(autoincrement())
+  brokerId       String    @unique // Robinhood's order id
+  symbol         String
+  side           String // "buy" or "sell"
+  quantity       Float? // null for dollar-amount orders
+  state          String // Robinhood's state, e.g. "queued", "filled", "cancelled"
+  createdAt      DateTime // when Robinhood created it
+  placedAgent    String? // Robinhood's placed_agent: "user" or the agent's name
+  agentInitiated Boolean? // Robinhood's agent_initiated: an agent started it, even if you approved it in the app
+  firstSeenAt    DateTime
+  lastSeenAt     DateTime
+  placedByDawn   Boolean   @default(false) // set by the phase 5 executor for its own orders
+  acknowledgedAt DateTime? // when you marked it seen on Today
+
+  @@index([placedByDawn, acknowledgedAt])
 }

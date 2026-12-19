@@ -116,6 +116,9 @@ export class FakeProvider implements MarketDataProvider {
         { symbol: "FAKE", quantity: 10, avgCost: 101.2, marketValue: 1_043.5 },
         { symbol: "DEMO", quantity: 5, avgCost: 600.1, marketValue: 3_084.25 },
       ],
+      // A fake account never has orders Dawn didn't place. The approvals setting
+      // is left unread: generated data says nothing about a real account.
+      orders: [],
     };
   }
 }
