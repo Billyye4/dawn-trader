@@ -4,6 +4,14 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Added
+
+- The phase 5 checklist, built and tested but not yet used: `checkEntry` and `checkExit` in `src/lib/checklist/` approve an order or name the first rule it fails, in the order ARCHITECTURE documents. Starting limits agreed 2026-12-19 (1% risk per trade, $100 per order, 25% per symbol, 3 symbols, and more), kept in one validated object so they can be edited later. Hard ceilings `DAWN_MAX_ORDER_USD` and `DAWN_MAX_DAILY_ORDER_USD` in `.env`: while they're unset, no entry is approved. 39 tests, including property tests over 5,000 generated entries that caught 19 of 19 planted bugs. Nothing places orders yet.
+
+### Changed
+
+- The open-positions limit is now a limit on distinct symbols held; buying more of a symbol already held uses no new slot.
+
 ## [0.5.1] - 2026-12-19
 
 Work between phases 4 and 5: account safety, research tooling, keeping the worker running, and development practices. Nothing here places orders.
