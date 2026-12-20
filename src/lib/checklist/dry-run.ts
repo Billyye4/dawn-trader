@@ -1,0 +1,159 @@
+import type { PrismaClient } from "@/generated/prisma/client";
+import { getReserve } from "@/lib/reserve";
+import { checkEntry, dollars, ENTRY_RULES, type EntryResult, type EntryRule, type EntryState } from "./checklist";
+import type { Ceilings, ResolvedLimits } from "./limits";
+
+// The checklist as a dry run on each agent suggestion, for the inbox: what it
+// would decide against your account at the moment the suggestion was made.
+// Nothing is stored and nothing is sent. It runs when the page loads, with the
+// limits in force now, so editing a limit rechecks every past suggestion.
+//
+// Four things only exist when an order is about to be sent, so the dry run
+// assumes them and the page says so: a fresh quote (it checks as of the
+// quote's own time), regular hours, your approval, and the kill switch off.
+// Everything else is checked for real.
+
+export const ASSUMED_RULES: ReadonlySet<EntryRule> = new Set(["killSwitch", "session", "approval"]);
+
+/** Suggested ceilings, used by the dry run while .env sets none (ARCHITECTURE.md open question 9). */
+export const SUGGESTED_CEILINGS: Ceilings = { maxOrderCents: 10_000, maxDailyOrderCents: 30_000 };
+
+/** The 14 documented rules, as the inbox names them. */
+export const RULE_LABELS: Partial<Record<EntryRule, string>> = {
+  killSwitch: "Kill switch",
+  session: "Trading session",
+  allowlist: "Allowlist (your watchlist)",
+  eligible: "Screen and backtest gate",
+  quote: "Quote and spread",
+  levels: "Stop, target and reward-to-risk",
+  size: "Size within risk per trade",
+  orderValue: "Order value, cash reserve and 24-hour ceiling",
+  concentration: "Share of the account in one symbol",
+  symbolsHeld: "Number of symbols held",
+  dailyLimits: "Orders and losses in 24 hours",
+  collar: "Price collar",
+  throttle: "Orders in 10 minutes",
+  approval: "Your approval",
+};
+const SHOWN_RULES = ENTRY_RULES.filter((r) => r in RULE_LABELS);
+
+export type Mark = "passed" | "assumed" | "failed" | "not reached";
+
+export interface DryRunRows {
+  suggestion: { symbol: string; stop: number; target: number; priceObservedAt: Date };
+  quote: { last: number; bid: number | null; ask: number | null; ts: Date } | null;
+  snapshot: { accountValue: number; buyingPower: number; positions: { symbol: string; quantity: number; marketValue: number }[] } | null;
+  /** The suggestion's screen row said eligible; null when there's no row. */
+  eligible: boolean | null;
+  watchlist: readonly string[];
+  reserveCents: number;
+}
+
+export type DryRun =
+  | { kind: "unavailable"; reason: string }
+  | {
+      kind: "checked";
+      result: EntryResult;
+      marks: { rule: EntryRule; label: string; mark: Mark }[];
+      /** Dollars lost if the stop is hit, and the order's share of equity, for an approved order. */
+      riskCents: number | null;
+      equityShareBps: number | null;
+      ceilings: "env" | "suggested";
+    };
+
+export const cents = (dollarAmount: number) => Math.round(dollarAmount * 100);
+
+/** Robinhood can report fractional shares; the checklist counts whole ones, so any holding counts as at least 1. */
+const wholeShares = (quantity: number) => (quantity > 0 ? Math.max(1, Math.floor(quantity)) : 0);
+
+export function dryRunEntry(rows: DryRunRows, limits: ResolvedLimits, envCeilings: Ceilings | null): DryRun {
+  const { suggestion: s, quote: q, snapshot } = rows;
+  if (!snapshot) return { kind: "unavailable", reason: "No account snapshot from before this suggestion, so there's nothing to size against." };
+  if (!q) return { kind: "unavailable", reason: "No quote from the hour before this suggestion." };
+  const askCents = q.ask !== null && q.ask > 0 ? cents(q.ask) : 0;
+  const state: EntryState = {
+    now: q.ts, // a fresh quote is assumed: the check runs as of the quote's own time
+    killSwitch: false,
+    session: "regular",
+    enabledSessions: { extended: false, overnight: false },
+    symbolTradable: true,
+    allowlist: rows.watchlist,
+    eligible: rows.eligible === true,
+    quote: { lastCents: cents(q.last), bidCents: q.bid === null ? 0 : cents(q.bid), askCents, at: q.ts },
+    equityCents: cents(snapshot.accountValue),
+    buyingPowerCents: cents(snapshot.buyingPower),
+    reserveCents: rows.reserveCents,
+    holdings: snapshot.positions.map((p) => ({ symbol: p.symbol, quantity: wholeShares(p.quantity), marketValueCents: cents(p.marketValue) })),
+    last24h: { orders: 0, orderValueCents: 0, realizedLossCents: 0 }, // Dawn has placed no orders yet
+    ordersLast10m: 0,
+    approval: { expiresAt: new Date(q.ts.getTime() + 60_000) },
+    autoTrading: { on: false, entriesToday: 0 },
+    soldAtLossLast30d: [],
+  };
+  const proposal = { symbol: s.symbol, limitCents: askCents || cents(q.last), stopCents: cents(s.stop), targetCents: cents(s.target) };
+  const result = checkEntry(proposal, state, limits, envCeilings ?? SUGGESTED_CEILINGS);
+  // Rules before the failed one passed (or were assumed); later ones weren't reached.
+  // A failure before rule 1 (bad input, limits or ceilings) reaches none of them.
+  const failedAt = result.ok ? SHOWN_RULES.length : SHOWN_RULES.indexOf(result.rule);
+  const markFor = (rule: EntryRule, i: number): Mark =>
+    failedAt === -1 || i > failedAt ? "not reached" : i === failedAt ? "failed" : ASSUMED_RULES.has(rule) ? "assumed" : "passed";
+  const marks = SHOWN_RULES.map((rule, i) => ({ rule, label: RULE_LABELS[rule]!, mark: markFor(rule, i) }));
+  const riskCents = result.ok ? result.order.quantity * (proposal.limitCents - proposal.stopCents) : null;
+  const equityShareBps = result.ok && state.equityCents > 0 ? Math.round((result.order.valueCents * 10_000) / state.equityCents) : null;
+  return { kind: "checked", result, marks, riskCents, equityShareBps, ceilings: envCeilings ? "env" : "suggested" };
+}
+
+export interface DryRunSummary {
+  total: number;
+  passed: number;
+  unavailable: number;
+  /** Blocking rules, most common first. */
+  blocks: { rule: EntryRule; label: string; count: number }[];
+}
+
+export function summarize(runs: readonly DryRun[]): DryRunSummary {
+  const counts = new Map<EntryRule, number>();
+  let passed = 0;
+  let unavailable = 0;
+  for (const r of runs) {
+    if (r.kind === "unavailable") unavailable++;
+    else if (r.result.ok) passed++;
+    else counts.set(r.result.rule, (counts.get(r.result.rule) ?? 0) + 1);
+  }
+  const blocks = [...counts]
+    .map(([rule, count]) => ({ rule, label: RULE_LABELS[rule] ?? rule, count }))
+    .sort((a, b) => b.count - a.count || ENTRY_RULES.indexOf(a.rule) - ENTRY_RULES.indexOf(b.rule));
+  return { total: runs.length, passed, unavailable, blocks };
+}
+
+/** One line for an approved dry run, e.g. "Would pass: 3 shares at $20.01 ($60.03)". */
+export function approvedLine(r: Extract<DryRun, { kind: "checked" }>): string | null {
+  if (!r.result.ok) return null;
+  const o = r.result.order;
+  return `Would pass: ${o.quantity} ${o.quantity === 1 ? "share" : "shares"} at ${dollars(o.limitCents)} (${dollars(o.valueCents)})`;
+}
+
+type SuggestionRow = { id: number; symbol: string; stop: number; target: number; priceObservedAt: Date; createdAt: Date; run: { screenRunId: number | null } };
+
+/** Loads each suggestion's rows: the last snapshot before it, the quote it saw, and its screen result. */
+export async function loadDryRuns(db: PrismaClient, suggestions: readonly SuggestionRow[], limits: ResolvedLimits, envCeilings: Ceilings | null): Promise<Map<number, DryRun>> {
+  const [watched, reserve] = await Promise.all([
+    db.symbol.findMany({ where: { onWatchlist: true }, select: { symbol: true } }),
+    getReserve(db),
+  ]);
+  const watchlist = watched.map((w) => w.symbol);
+  const out = new Map<number, DryRun>();
+  for (const s of suggestions) {
+    const [quote, snapshot, screen] = await Promise.all([
+      db.quote.findFirst({
+        where: { symbol: s.symbol, ts: { gte: new Date(s.priceObservedAt.getTime() - 60 * 60_000), lte: s.priceObservedAt } },
+        orderBy: { ts: "desc" },
+      }),
+      db.portfolioSnapshot.findFirst({ where: { ts: { lte: s.createdAt } }, orderBy: { ts: "desc" }, include: { positions: true } }),
+      s.run.screenRunId === null ? null
+        : db.screenResult.findUnique({ where: { screenRunId_symbol: { screenRunId: s.run.screenRunId, symbol: s.symbol } }, select: { eligible: true } }),
+    ]);
+    out.set(s.id, dryRunEntry({ suggestion: s, quote, snapshot, eligible: screen?.eligible ?? null, watchlist, reserveCents: reserve.amountCents }, limits, envCeilings));
+  }
+  return out;
+}
