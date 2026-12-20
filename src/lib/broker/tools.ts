@@ -12,7 +12,7 @@ export const SERVER = "robinhood-trading";
 /** The server's URL, for the bridge's own --mcp-config (see cli-bridge.ts). */
 export const SERVER_URL = "https://agent.robinhood.com/mcp/trading";
 
-/** Read-only tools for ingest and the agent. */
+/** Read-only tools for ingest. (The agent never gets Robinhood tools; it reads Dawn's database.) */
 export const READ_TOOLS = [
   "get_accounts",
   "get_portfolio",
@@ -24,6 +24,7 @@ export const READ_TOOLS = [
   "get_index_quotes",
   "get_index_historicals",
   "get_trade_approval_setting",
+  "get_earnings_calendar",
 ] as const;
 
 /**
@@ -43,7 +44,6 @@ export const UNUSED_READ_TOOLS = [
   "get_crypto_quotes",
   "get_crypto_tax_lots",
   "get_currency_pairs",
-  "get_earnings_calendar",
   "get_earnings_results",
   "get_equity_analyst_ratings",
   "get_equity_fundamentals",

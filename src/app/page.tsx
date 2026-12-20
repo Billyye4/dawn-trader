@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { connection } from "next/server";
 import { Suspense } from "react";
-import { ChartCandlestick, CircleAlert, CircleCheck, DatabaseBackup, FlaskConical, Layers, OctagonAlert, RefreshCw, ShieldCheck } from "lucide-react";
+import { CalendarClock, ChartCandlestick, CircleAlert, CircleCheck, DatabaseBackup, FlaskConical, Layers, OctagonAlert, RefreshCw, ShieldCheck } from "lucide-react";
 import { AreaLine } from "@/components/charts/AreaLine";
 import { Empty, Panel, pnlClass } from "@/components/screen";
 import { db } from "@/lib/db";
@@ -284,7 +284,7 @@ function GoalPanel({ goal, value }: { goal: CycleGoal; value: number }) {
   );
 }
 
-const ICONS = { quotes: RefreshCw, portfolio: Layers, bars: ChartCandlestick, "research-bars": FlaskConical, backup: DatabaseBackup, verify: ShieldCheck };
+const ICONS = { quotes: RefreshCw, portfolio: Layers, bars: ChartCandlestick, "research-bars": FlaskConical, earnings: CalendarClock, backup: DatabaseBackup, verify: ShieldCheck };
 
 function ActivityRow({ item, now }: { item: ActivityItem; now: Date }) {
   const failed = item.status === "failed";

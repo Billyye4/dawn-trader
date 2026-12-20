@@ -8,10 +8,15 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 - The phase 5 checklist, built and tested: `checkEntry` and `checkExit` in `src/lib/checklist/` approve an order or name the first rule it fails, in the order ARCHITECTURE documents. Starting limits agreed 2026-12-19 (1% risk per trade, $100 per order, 25% per symbol, 3 symbols, and more), kept in one validated object so they can be edited later. Hard ceilings `DAWN_MAX_ORDER_USD` and `DAWN_MAX_DAILY_ORDER_USD` in `.env`: while they're unset, no entry is approved. 39 tests, including property tests over 5,000 generated entries that caught 19 of 19 planted bugs. Nothing places orders yet.
 - The inbox shows a checklist dry run on each agent suggestion: the order the checklist would size (shares, limit price, dollars at risk, share of the account) or the rule that blocks it, every rule with a mark, and a summary of how often each rule blocks, to show whether the starting limits suit your account. It's computed when the page loads with the limits in force now; nothing is stored or sent. It assumes a fresh quote, regular hours, your approval and the kill switch off, and says so. The demo's agent fixtures now carry a quote, so the demo shows it.
+- **Earnings-date rule.** Checklist rule 5 blocks a new entry when the symbol reports earnings from today through a blackout window (7 calendar days by default, editable from 1 to 14), because a report can move the price past the stop overnight. The worker fetches Robinhood's earnings calendar at 7:30 AM ET each weekday, before the agent's first run, for the watchlist and held symbols: one `get_earnings_calendar` call covering a week back to 23 days ahead, in its own short Claude CLI run, logged on Today like the other fetches. The rule fails closed: no calendar, one older than 4 days, or one that doesn't cover the whole window blocks too, and a symbol whose fetched data fails validation keeps its old coverage until that goes stale. Exits are never blocked, the agent's tools and prompt are unchanged, and the inbox dry run shows the new rule. Later rules move down one number (the cash reserve is now rule 9). The probe now also reads the calendar, and the response parser matches the real response it recorded. 24 new tests plus new rule, property and schedule tests; a mutation check caught 23 of 23 planted bugs. It adds a migration (`earnings`): back up, then run `node node_modules/prisma/build/index.js migrate deploy` before restarting the worker.
 
 ### Changed
 
 - The open-positions limit is now a limit on distinct symbols held; buying more of a symbol already held uses no new slot.
+
+### Fixed
+
+- ARCHITECTURE.md said the agent could use read-only Robinhood tools. It can't: its only tools are the four read-only Dawn tools, which read Dawn's database.
 
 ## [0.5.1] - 2026-12-19
 

@@ -6,10 +6,12 @@
 // Friday 8 PM ET, which covers Robinhood's overnight, pre-market, regular, and
 // after-hours sessions; more often in regular hours, less often outside them.
 // Daily bars refresh after each weekday's close and again the next morning.
+// The earnings calendar refreshes once each weekday morning, before the
+// agent's first run.
 // The database is backed up nightly and a backup is restore-checked weekly.
 // Holidays aren't modeled; a run on a holiday is harmless.
 
-export type JobKind = "bars" | "quotes" | "portfolio";
+export type JobKind = "bars" | "quotes" | "portfolio" | "earnings";
 
 export interface ScheduleConfig {
   /** Refresh intervals during regular hours (9:30 AM to 4 PM ET, weekdays). */
@@ -22,6 +24,8 @@ export interface ScheduleConfig {
   barsAfterEtMin: number;
   /** ET wall time for a second bar fetch the morning after a trading day. */
   barsMorningEtMin: number;
+  /** ET wall time of the weekday earnings calendar fetch. */
+  earningsEtMin: number;
   /** ET wall time after which the nightly backup runs. */
   backupAfterEtMin: number;
   verifyEveryDays: number;
@@ -37,6 +41,7 @@ export const DEFAULT_SCHEDULE: ScheduleConfig = {
   portfolioOffHoursEveryMin: 60,
   barsAfterEtMin: 16 * 60 + 30,
   barsMorningEtMin: 8 * 60,
+  earningsEtMin: 7 * 60 + 30,
   backupAfterEtMin: 60,
   verifyEveryDays: 7,
 };
@@ -114,6 +119,17 @@ export function lastBarCutoff(now: Date, cfg: ScheduleConfig = DEFAULT_SCHEDULE)
   throw new Error("No weekday in the last week");
 }
 
+/** The most recent weekday earnings fetch time at or before `now`. */
+export function lastEarningsCutoff(now: Date, cfg: ScheduleConfig = DEFAULT_SCHEDULE): Date {
+  for (let back = 0; back < 8; back++) {
+    const day = etParts(new Date(now.getTime() - back * 24 * 60 * MIN));
+    if (day.weekday < 1 || day.weekday > 5) continue;
+    const cutoff = etToUtc(day.date, cfg.earningsEtMin);
+    if (cutoff.getTime() <= now.getTime()) return cutoff;
+  }
+  throw new Error("No weekday in the last week");
+}
+
 export type MaintenanceKind = "backup" | "verify";
 
 /**
@@ -159,5 +175,7 @@ export function dueJobs(
   if ((open && older(lastSuccess.portfolio, portfolioEvery)) || lastSuccess.portfolio === null) {
     due.push("portfolio");
   }
+  // Last, so a combined quotes-and-portfolio run stays back to back.
+  if (lastSuccess.earnings === null || lastSuccess.earnings < lastEarningsCutoff(now, cfg)) due.push("earnings");
   return due;
 }

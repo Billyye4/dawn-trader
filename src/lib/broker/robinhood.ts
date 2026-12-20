@@ -292,3 +292,54 @@ export function parseDailyBars(response: unknown): BarInput[] {
       }));
   });
 }
+
+// get_earnings_calendar ---------------------------------------------------
+
+// Checked against a real response from the probe (2026-12-20): data.results[]
+// of { symbol, year, quarter, eps: { estimate, actual }, report: { date,
+// timing, verified } }. Dawn keeps only the symbol and report; extra fields are
+// dropped. next_start_date appears only when a window runs past 31 days.
+// Anything else fails loudly, which blocks entries rather than reading a date
+// wrong.
+const earningsData = z.object({
+  results: z.array(
+    z.object({
+      symbol: z.string().min(1),
+      report: z
+        .object({
+          date: z.string().nullable().optional(),
+          timing: z.string().nullable().optional(),
+          verified: z.boolean().nullable().optional(),
+        })
+        .nullable()
+        .optional(),
+    }),
+  ),
+  next_start_date: z.string().nullable().optional(),
+});
+
+export interface ParsedEarnings {
+  events: { symbol: string; reportDate: string; timing: "am" | "pm" | null; verified: boolean | null }[];
+  /** Set when the window was cut short: the first date the response doesn't cover. */
+  nextStartDate: string | null;
+}
+
+/**
+ * Report events in Dawn's shape. An event without a date says nothing about
+ * when the company reports, so it's dropped; ingest then validates each date.
+ */
+export function parseEarningsCalendar(response: unknown): ParsedEarnings {
+  const { results, next_start_date } = parse("get_earnings_calendar", response, earningsData);
+  const events = results.flatMap((r): ParsedEarnings["events"] => {
+    const date = r.report?.date;
+    if (!date) return [];
+    const timing = r.report?.timing?.toLowerCase();
+    return [{
+      symbol: r.symbol.toUpperCase(),
+      reportDate: date.slice(0, 10),
+      timing: timing === "am" || timing === "pm" ? timing : null,
+      verified: r.report?.verified ?? null,
+    }];
+  });
+  return { events, nextStartDate: next_start_date ? next_start_date.slice(0, 10) : null };
+}

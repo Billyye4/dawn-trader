@@ -1,6 +1,10 @@
 import type { PrismaClient } from "@/generated/prisma/client";
+import { addDays, etDate } from "@/lib/et-date";
 import {
   barSchema,
+  earningsEventSchema,
+  etDateSchema,
+  type EarningsEventInput,
   portfolioSchema,
   quoteSchema,
   type DateRange,
@@ -14,7 +18,7 @@ import {
 
 // "research-bars" is history for the research list (src/lib/research/universe.ts).
 // It has its own kind so it never counts as the worker's scheduled bars run.
-export type IngestKind = "bars" | "quotes" | "portfolio" | "research-bars";
+export type IngestKind = "bars" | "quotes" | "portfolio" | "research-bars" | "earnings";
 export type IngestStatus = "ok" | "partial" | "failed";
 
 export interface Rejection {
@@ -287,4 +291,74 @@ export async function recordOrders(db: PrismaClient, orders: OrderInput[], now: 
     unexpected++;
   }
   return unexpected;
+}
+
+/** Days of past reports each earnings fetch re-reads, so the inbox's dry runs of the last week's suggestions are covered. */
+export const EARNINGS_BACK_DAYS = 7;
+/**
+ * Days ahead each fetch covers: with the days back, 31 days, one calendar call.
+ * It leaves room for the longest blackout (14 days) on a Tuesday after a
+ * Monday holiday, when the newest fetch is Friday's.
+ */
+export const EARNINGS_AHEAD_DAYS = 23;
+
+/**
+ * The earnings calendar for the symbols, from a week back to about three weeks
+ * ahead. For each symbol whose data all checked out, the reports in that window
+ * are replaced and its coverage is recorded. A symbol with any bad row keeps
+ * its old coverage (which goes stale), so the checklist blocks it rather than
+ * reading "no report" from data that failed validation.
+ */
+export async function ingestEarnings(db: PrismaClient, options: IngestOptions): Promise<IngestResult> {
+  const now = options.now ?? new Date();
+  const { provider } = options;
+  return recorded(db, "earnings", provider, now, async () => {
+    if (!provider.getEarnings) throw new Error(`The ${provider.name} provider has no earnings calendar.`);
+    const symbols = options.symbols ?? (await watchlist(db));
+    if (symbols.length === 0) return { written: 0, rejected: [] };
+    const today = etDate(now);
+    const window = { from: addDays(today, -EARNINGS_BACK_DAYS), through: addDays(today, EARNINGS_AHEAD_DAYS) };
+    const calendar = await provider.getEarnings(symbols, window);
+    const through = etDateSchema.safeParse(calendar.through);
+    if (calendar.from !== window.from || !through.success || through.data < window.from || through.data > window.through) {
+      throw new Error("The earnings calendar came back for a different window than asked.");
+    }
+    const asked = new Set(symbols);
+    const rejected: Rejection[] = [];
+    const bad = new Set<string>();
+    let unattributed = false;
+    const valid = new Map<string, EarningsEventInput>();
+    for (const item of calendar.events) {
+      const parsed = earningsEventSchema.safeParse(item);
+      if (!parsed.success) {
+        const symbol = symbolOf(item);
+        rejected.push({ symbol, reason: describe(parsed.error.issues) });
+        if (symbol && asked.has(symbol)) bad.add(symbol);
+        else unattributed = true;
+      } else if (!asked.has(parsed.data.symbol)) {
+        rejected.push({ symbol: parsed.data.symbol, reason: "symbol was not requested" });
+      } else if (parsed.data.reportDate < window.from || parsed.data.reportDate > through.data) {
+        rejected.push({ symbol: parsed.data.symbol, reason: `report date ${parsed.data.reportDate} is outside the window asked for` });
+        bad.add(parsed.data.symbol);
+      } else {
+        valid.set(`${parsed.data.symbol} ${parsed.data.reportDate}`, parsed.data);
+      }
+    }
+    // A bad row we can't tie to a symbol could belong to any of them.
+    const covered = unattributed ? [] : symbols.filter((symbol) => !bad.has(symbol));
+    const coveredSet = new Set(covered);
+    const events = [...valid.values()].filter((e) => coveredSet.has(e.symbol));
+    await db.$transaction([
+      db.earningsEvent.deleteMany({
+        where: { symbol: { in: covered }, reportDate: { gte: window.from, lte: through.data } },
+      }),
+      db.earningsEvent.createMany({ data: events.map((e) => ({ ...e, fetchedAt: now })) }),
+      ...covered.map((symbol) => {
+        const values = { fromDate: window.from, throughDate: through.data, fetchedAt: now };
+        return db.earningsCoverage.upsert({ where: { symbol }, create: { symbol, ...values }, update: values });
+      }),
+    ]);
+    if (unattributed) rejected.push({ reason: "a row without a usable symbol, so no symbol's coverage was updated" });
+    return { written: events.length, rejected };
+  });
 }

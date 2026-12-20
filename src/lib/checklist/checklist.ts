@@ -1,3 +1,4 @@
+import { addDays, etDate, isEtDate } from "@/lib/et-date";
 import { effectiveOrderMax, type Ceilings, type ResolvedLimits, type RiskLimits } from "./limits";
 
 // The phase 5 checklist (ARCHITECTURE.md, "6. Checklist"): the only code that
@@ -35,6 +36,18 @@ export interface Holding {
   marketValueCents: number;
 }
 
+/**
+ * What Dawn knows about a symbol's earnings reports: the window its latest
+ * calendar fetch covered (ET dates, inclusive), when that was, and every
+ * report date stored inside it. Null when the calendar was never fetched.
+ */
+export interface EarningsKnowledge {
+  fetchedAt: Date;
+  coveredFrom: string;
+  coveredThrough: string;
+  reportDates: readonly string[];
+}
+
 export interface EntryState {
   now: Date;
   killSwitch: boolean;
@@ -45,6 +58,7 @@ export interface EntryState {
   allowlist: readonly string[];
   /** Passed this run's screen and the backtest gate. */
   eligible: boolean;
+  earnings: EarningsKnowledge | null;
   quote: Quote;
   equityCents: number;
   buyingPowerCents: number;
@@ -76,6 +90,7 @@ export const ENTRY_RULES = [
   "session",
   "allowlist",
   "eligible",
+  "earnings",
   "quote",
   "levels",
   "size",
@@ -99,6 +114,10 @@ const fail = (rule: EntryRule, detail: string, warnings: Warning[] = []): EntryR
 const whole = (...values: number[]) => values.every((v) => Number.isSafeInteger(v));
 const share = (cents: number, bps: number) => Math.floor((cents * bps) / 10_000);
 export const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** "2027-01-28" as "Jan 28, 2027". */
+export const longDate = (date: string) => `${MONTHS[Number(date.slice(5, 7)) - 1]} ${Number(date.slice(8, 10))}, ${date.slice(0, 4)}`;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function checkEntry(p: EntryProposal, s: EntryState, resolved: ResolvedLimits, ceilings: Ceilings | null): EntryResult {
   // 0. Inputs: whole cents and counts only; anything else fails closed.
@@ -106,7 +125,9 @@ export function checkEntry(p: EntryProposal, s: EntryState, resolved: ResolvedLi
     s.equityCents, s.buyingPowerCents, s.reserveCents, s.last24h.orderValueCents, s.last24h.realizedLossCents,
     ...s.holdings.map((h) => h.marketValueCents)];
   const counts = [s.last24h.orders, s.ordersLast10m, s.autoTrading.entriesToday, ...s.holdings.map((h) => h.quantity)];
-  if (!whole(...money, ...counts) || [...money, ...counts].some((v) => v < 0) || Number.isNaN(s.now.getTime()) || Number.isNaN(s.quote.at.getTime())) {
+  const e = s.earnings;
+  const badEarnings = e !== null && (Number.isNaN(e.fetchedAt.getTime()) || ![e.coveredFrom, e.coveredThrough, ...e.reportDates].every(isEtDate));
+  if (!whole(...money, ...counts) || [...money, ...counts].some((v) => v < 0) || Number.isNaN(s.now.getTime()) || Number.isNaN(s.quote.at.getTime()) || badEarnings) {
     return fail("input", "Some of the account or quote data isn't a valid amount, so nothing is approved.");
   }
   if (!resolved.ok) return fail("limits", `The stored risk limits aren't valid: ${resolved.problems.join("; ")}.`);
@@ -135,7 +156,26 @@ export function checkEntry(p: EntryProposal, s: EntryState, resolved: ResolvedLi
   // 4. Screen and backtest gate.
   if (!s.eligible) return fail("eligible", `${p.symbol} didn't pass this run's screen and backtest gate.`, warnings);
 
-  // 5. Fresh quote with a tight spread.
+  // 5. No earnings report from today through the blackout window. Fails closed:
+  // a missing, stale or too-short calendar blocks too, since "no report found"
+  // only means something inside the window the calendar covered.
+  const today = etDate(s.now);
+  const windowEnd = addDays(today, limits.earningsBlackoutDays);
+  if (!e) return fail("earnings", `Dawn has no earnings calendar for ${p.symbol} yet, so its next report date is unknown.`, warnings);
+  const ageDays = (s.now.getTime() - e.fetchedAt.getTime()) / DAY_MS;
+  if (ageDays > limits.maxEarningsAgeDays) {
+    return fail("earnings", `The earnings calendar for ${p.symbol} was fetched ${Math.floor(ageDays)} days ago; the limit is ${limits.maxEarningsAgeDays}.`, warnings);
+  }
+  if (e.coveredFrom > today || e.coveredThrough < windowEnd) {
+    return fail("earnings", `The earnings calendar covers ${longDate(e.coveredFrom)} to ${longDate(e.coveredThrough)}, not the whole window from ${longDate(today)} to ${longDate(windowEnd)}.`, warnings);
+  }
+  const report = e.reportDates.filter((d) => d >= today && d <= windowEnd).sort()[0];
+  if (report) {
+    const when = report === today ? "today" : `on ${longDate(report)}`;
+    return fail("earnings", `${p.symbol} reports earnings ${when}, inside your ${limits.earningsBlackoutDays}-day window.`, warnings);
+  }
+
+  // 6. Fresh quote with a tight spread.
   const q = s.quote;
   const ageMs = s.now.getTime() - q.at.getTime();
   if (ageMs > limits.maxQuoteAgeSeconds * 1000) return fail("quote", `The quote is ${Math.round(ageMs / 1000)} seconds old; the limit is ${limits.maxQuoteAgeSeconds}.`, warnings);
@@ -147,7 +187,7 @@ export function checkEntry(p: EntryProposal, s: EntryState, resolved: ResolvedLi
     return fail("quote", `The bid-ask spread is wider than ${maxSpread / 100}% of the price.`, warnings);
   }
 
-  // 6. Stop and target still make sense at this price.
+  // 7. Stop and target still make sense at this price.
   if (p.stopCents <= 0 || p.stopCents >= p.limitCents) return fail("levels", "The stop must be below the limit price.", warnings);
   if (q.lastCents <= p.stopCents) return fail("levels", "The price is already at or below the stop.", warnings);
   if (p.targetCents <= p.limitCents) return fail("levels", "The target must be above the limit price.", warnings);
@@ -156,7 +196,7 @@ export function checkEntry(p: EntryProposal, s: EntryState, resolved: ResolvedLi
     return fail("levels", `Reward-to-risk is ${((p.targetCents - p.limitCents) / riskPerShare).toFixed(2)}; the minimum is ${limits.minRewardToRisk}.`, warnings);
   }
 
-  // 7. Size in whole shares from real equity; never fractional.
+  // 8. Size in whole shares from real equity; never fractional.
   // Your unexpired approval wins; only without one can auto-trading approve.
   const approved = s.approval !== null && s.approval.expiresAt.getTime() > s.now.getTime();
   const auto = !approved && s.autoTrading.on;
@@ -169,7 +209,7 @@ export function checkEntry(p: EntryProposal, s: EntryState, resolved: ResolvedLi
   const quantity = Math.min(byRisk, byValue);
   const valueCents = quantity * p.limitCents;
 
-  // 8. Order value: within the maximum, the cash above the reserve, and the 24-hour ceiling.
+  // 9. Order value: within the maximum, the cash above the reserve, and the 24-hour ceiling.
   if (valueCents > orderMax) return fail("orderValue", `The order is ${dollars(valueCents)}, over the per-order maximum of ${dollars(orderMax)}.`, warnings);
   const spendable = s.buyingPowerCents - s.reserveCents;
   if (valueCents > spendable) return fail("orderValue", `The order is ${dollars(valueCents)}, but only ${dollars(Math.max(0, spendable))} is above the cash reserve.`, warnings);
@@ -177,34 +217,34 @@ export function checkEntry(p: EntryProposal, s: EntryState, resolved: ResolvedLi
     return fail("orderValue", `This would make ${dollars(s.last24h.orderValueCents + valueCents)} of orders in 24 hours, over the ceiling of ${dollars(ceilings.maxDailyOrderCents)}.`, warnings);
   }
 
-  // 9. Concentration after the fill.
+  // 10. Concentration after the fill.
   const held = s.holdings.filter((h) => h.symbol === p.symbol && h.quantity > 0);
   const heldValue = held.reduce((sum, h) => sum + h.marketValueCents, 0);
   if (heldValue + valueCents > share(s.equityCents, limits.maxPositionBps)) {
     return fail("concentration", `${p.symbol} would be more than ${limits.maxPositionBps / 100}% of the account.`, warnings);
   }
 
-  // 10. Distinct symbols held; adding to one already held uses no new slot.
+  // 11. Distinct symbols held; adding to one already held uses no new slot.
   const symbols = new Set(s.holdings.filter((h) => h.quantity > 0).map((h) => h.symbol));
   if (!symbols.has(p.symbol) && symbols.size >= limits.maxSymbolsHeld) {
     return fail("symbolsHeld", `You already hold ${symbols.size} symbols; the limit is ${limits.maxSymbolsHeld}.`, warnings);
   }
 
-  // 11. Orders and realized loss over the last 24 hours.
+  // 12. Orders and realized loss over the last 24 hours.
   if (s.last24h.orders >= limits.maxOrdersPer24h) return fail("dailyLimits", `${s.last24h.orders} orders in the last 24 hours; the limit is ${limits.maxOrdersPer24h}.`, warnings);
   if (s.last24h.realizedLossCents >= share(s.equityCents, limits.maxDailyLossBps)) {
     return fail("dailyLimits", `Realized losses in the last 24 hours reached the ${limits.maxDailyLossBps / 100}% limit.`, warnings);
   }
 
-  // 12. Price collar against the last trade.
+  // 13. Price collar against the last trade.
   if (!withinCollar(p.limitCents, q.lastCents, limits)) {
     return fail("collar", `The limit price is more than ${limits.collarBps / 100}% from the last trade.`, warnings);
   }
 
-  // 13. Short-window throttle.
+  // 14. Short-window throttle.
   if (s.ordersLast10m >= limits.maxOrdersPer10m) return fail("throttle", `${s.ordersLast10m} orders in the last 10 minutes; the limit is ${limits.maxOrdersPer10m}.`, warnings);
 
-  // 14. Your approval, or auto-trading within its own limits.
+  // 15. Your approval, or auto-trading within its own limits.
   if (!approved) {
     if (!auto) return fail("approval", s.approval ? "Your approval has expired." : "Waiting for your approval.", warnings);
     if (s.autoTrading.entriesToday >= limits.autoMaxEntriesPerDay) {

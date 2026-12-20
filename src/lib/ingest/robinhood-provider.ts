@@ -2,6 +2,7 @@ import { bridgeRead, type BridgeCall, type BridgeOptions } from "@/lib/broker/cl
 import {
   agenticAccountNumber,
   parseDailyBars,
+  parseEarningsCalendar,
   parseOrders,
   parsePortfolio,
   parsePositions,
@@ -11,7 +12,8 @@ import {
   ResponseError,
   spanFor,
 } from "@/lib/broker/robinhood";
-import type { BarInput, DateRange, MarketDataProvider, PortfolioInput, QuoteInput } from "./types";
+import { addDays } from "@/lib/et-date";
+import type { BarInput, DateRange, EarningsCalendar, MarketDataProvider, PortfolioInput, QuoteInput } from "./types";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A portfolio fetched along with quotes is used only by a getPortfolio call this soon after. */
@@ -111,6 +113,20 @@ export class RobinhoodProvider implements MarketDataProvider {
     return responses
       .flatMap(parseDailyBars)
       .filter((b) => b.ts.getTime() >= from && b.ts.getTime() <= range.to.getTime());
+  }
+
+  /**
+   * One get_earnings_calendar call for every symbol (31 days at most). If
+   * Robinhood cuts the window short, the coverage ends where it stopped.
+   */
+  async getEarnings(symbols: string[], window: { from: string; through: string }): Promise<EarningsCalendar> {
+    if (symbols.length === 0) return { ...window, events: [] };
+    const [response] = await this.call([
+      { tool: "get_earnings_calendar", input: { start_date: window.from, end_date: window.through, symbols } },
+    ]);
+    const { events, nextStartDate } = parseEarningsCalendar(response);
+    const through = nextStartDate !== null && nextStartDate <= window.through ? addDays(nextStartDate, -1) : window.through;
+    return { from: window.from, through, events: events.filter((e) => e.reportDate <= through) };
   }
 
   private static quoteCalls(symbols: string[]): BridgeCall[] {

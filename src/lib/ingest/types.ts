@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isEtDate } from "@/lib/et-date";
 
 // The shapes every MarketDataProvider must return. A provider maps its own raw
 // responses into these; ingest validates them again before anything is written,
@@ -77,7 +78,32 @@ export const portfolioSchema = z.object({
   tradeApprovals: z.boolean().optional(),
 });
 
+/** A calendar date in US Eastern time, YYYY-MM-DD, that really exists. */
+export const etDateSchema = z.string().refine(isEtDate, { message: "not a real YYYY-MM-DD date" });
+
+/** One scheduled or past earnings report. */
+export const earningsEventSchema = z.object({
+  symbol: symbolSchema,
+  reportDate: etDateSchema,
+  /** "am" reports before the open, "pm" after the close; null when not announced. */
+  timing: z.enum(["am", "pm"]).nullable(),
+  /** Whether the company has confirmed the date. */
+  verified: z.boolean().nullable(),
+});
+
+/**
+ * Every report for the asked symbols between `from` and `through` (ET dates,
+ * inclusive). A symbol with no event in that span has no report in it.
+ * `through` may be earlier than asked when the provider returned less.
+ */
+export interface EarningsCalendar {
+  from: string;
+  through: string;
+  events: EarningsEventInput[];
+}
+
 export type BarInput = z.infer<typeof barSchema>;
+export type EarningsEventInput = z.infer<typeof earningsEventSchema>;
 export type QuoteInput = z.infer<typeof quoteSchema>;
 export type PositionInput = z.infer<typeof positionSchema>;
 export type OrderInput = z.infer<typeof orderSchema>;
@@ -98,6 +124,11 @@ export interface MarketDataProvider {
   getDailyBars(symbols: string[], range: DateRange): Promise<BarInput[]>;
   getQuotes(symbols: string[]): Promise<QuoteInput[]>;
   getPortfolio(): Promise<PortfolioInput>;
+  /**
+   * Earnings reports for these symbols between two ET dates, inclusive. Optional:
+   * without it the earnings job fails, and the checklist blocks every entry.
+   */
+  getEarnings?(symbols: string[], window: { from: string; through: string }): Promise<EarningsCalendar>;
   /** Claude usage since the last call, in dollars, for providers that use the CLI. */
   drainCost?(): number | null;
   /**

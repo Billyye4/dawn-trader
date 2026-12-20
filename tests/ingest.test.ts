@@ -47,6 +47,7 @@ function stub(parts: {
       if (!parts.portfolio) throw new Error("no portfolio");
       return parts.portfolio;
     },
+    getEarnings: async (_symbols, window) => (maybeFail(), { ...window, events: [] }),
   };
 }
 
@@ -226,6 +227,7 @@ describe("worker tick", () => {
       ["bars", "ok"],
       ["quotes", "ok"],
       ["portfolio", "ok"],
+      ["earnings", "ok"],
     ]);
     // The first bar fetch backfills years of history for the backtest gate.
     const oldest = await db.bar.findFirstOrThrow({ orderBy: { ts: "asc" } });
@@ -241,7 +243,7 @@ describe("worker tick", () => {
     const attempts = new Map();
     expect((await tick(db, failing, NOW, attempts)).every((r) => r.status === "failed")).toBe(true);
     expect(await tick(db, failing, new Date(NOW.getTime() + 60_000), attempts)).toEqual([]);
-    expect(await tick(db, failing, new Date(NOW.getTime() + RETRY_AFTER_MS), attempts)).toHaveLength(3);
+    expect(await tick(db, failing, new Date(NOW.getTime() + RETRY_AFTER_MS), attempts)).toHaveLength(4);
   });
 
   it("backfills a newly added symbol on the next tick, and only that symbol", async () => {
@@ -301,10 +303,10 @@ describe("worker tick", () => {
     const failing = stub({ fail: "down" });
     const attempts = new Map();
     const min = (m: number) => new Date(NOW.getTime() + m * 60_000);
-    expect(await tick(db, failing, NOW, attempts)).toHaveLength(3); // 1st failure
-    expect(await tick(db, failing, min(5), attempts)).toHaveLength(3); // 2nd, 5 min later
+    expect(await tick(db, failing, NOW, attempts)).toHaveLength(4); // 1st failure
+    expect(await tick(db, failing, min(5), attempts)).toHaveLength(4); // 2nd, 5 min later
     expect(await tick(db, failing, min(14), attempts)).toEqual([]); // waits 10 min now
-    expect(await tick(db, failing, min(15), attempts)).toHaveLength(3); // 3rd
+    expect(await tick(db, failing, min(15), attempts)).toHaveLength(4); // 3rd
 
     const fake = new FakeProvider({ seed: 1, now: () => min(35) });
     expect((await tick(db, fake, min(35), attempts)).every((r) => r.status === "ok")).toBe(true);
@@ -320,6 +322,7 @@ describe("worker tick", () => {
     // The skipped jobs back off as if they had failed too.
     expect(attempts.get("quotes")).toEqual({ at: NOW.getTime(), failures: 1 });
     expect(attempts.get("portfolio")).toEqual({ at: NOW.getTime(), failures: 1 });
+    expect(attempts.get("earnings")).toEqual({ at: NOW.getTime(), failures: 1 });
   });
 
   it("asks the provider to fetch quotes and the portfolio together when both are due", async () => {

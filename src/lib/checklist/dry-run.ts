@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@/generated/prisma/client";
 import { getReserve } from "@/lib/reserve";
-import { checkEntry, dollars, ENTRY_RULES, type EntryResult, type EntryRule, type EntryState } from "./checklist";
+import { checkEntry, dollars, ENTRY_RULES, type EarningsKnowledge, type EntryResult, type EntryRule, type EntryState } from "./checklist";
 import type { Ceilings, ResolvedLimits } from "./limits";
 
 // The checklist as a dry run on each agent suggestion, for the inbox: what it
@@ -11,19 +11,21 @@ import type { Ceilings, ResolvedLimits } from "./limits";
 // Four things only exist when an order is about to be sent, so the dry run
 // assumes them and the page says so: a fresh quote (it checks as of the
 // quote's own time), regular hours, your approval, and the kill switch off.
-// Everything else is checked for real.
+// Everything else is checked for real. The earnings rule uses the calendar as
+// fetched now, so a report date announced after the suggestion still counts.
 
 export const ASSUMED_RULES: ReadonlySet<EntryRule> = new Set(["killSwitch", "session", "approval"]);
 
 /** Suggested ceilings, used by the dry run while .env sets none (ARCHITECTURE.md open question 9). */
 export const SUGGESTED_CEILINGS: Ceilings = { maxOrderCents: 10_000, maxDailyOrderCents: 30_000 };
 
-/** The 14 documented rules, as the inbox names them. */
+/** The 15 documented rules, as the inbox names them. */
 export const RULE_LABELS: Partial<Record<EntryRule, string>> = {
   killSwitch: "Kill switch",
   session: "Trading session",
   allowlist: "Allowlist (your watchlist)",
   eligible: "Screen and backtest gate",
+  earnings: "Earnings date",
   quote: "Quote and spread",
   levels: "Stop, target and reward-to-risk",
   size: "Size within risk per trade",
@@ -47,6 +49,8 @@ export interface DryRunRows {
   eligible: boolean | null;
   watchlist: readonly string[];
   reserveCents: number;
+  /** The symbol's stored earnings calendar; null when it was never fetched. */
+  earnings: EarningsKnowledge | null;
 }
 
 export type DryRun =
@@ -79,6 +83,7 @@ export function dryRunEntry(rows: DryRunRows, limits: ResolvedLimits, envCeiling
     symbolTradable: true,
     allowlist: rows.watchlist,
     eligible: rows.eligible === true,
+    earnings: rows.earnings,
     quote: { lastCents: cents(q.last), bidCents: q.bid === null ? 0 : cents(q.bid), askCents, at: q.ts },
     equityCents: cents(snapshot.accountValue),
     buyingPowerCents: cents(snapshot.buyingPower),
@@ -142,6 +147,7 @@ export async function loadDryRuns(db: PrismaClient, suggestions: readonly Sugges
     getReserve(db),
   ]);
   const watchlist = watched.map((w) => w.symbol);
+  const earnings = await loadEarnings(db, [...new Set(suggestions.map((s) => s.symbol))]);
   const out = new Map<number, DryRun>();
   for (const s of suggestions) {
     const [quote, snapshot, screen] = await Promise.all([
@@ -153,7 +159,23 @@ export async function loadDryRuns(db: PrismaClient, suggestions: readonly Sugges
       s.run.screenRunId === null ? null
         : db.screenResult.findUnique({ where: { screenRunId_symbol: { screenRunId: s.run.screenRunId, symbol: s.symbol } }, select: { eligible: true } }),
     ]);
-    out.set(s.id, dryRunEntry({ suggestion: s, quote, snapshot, eligible: screen?.eligible ?? null, watchlist, reserveCents: reserve.amountCents }, limits, envCeilings));
+    out.set(s.id, dryRunEntry({ suggestion: s, quote, snapshot, eligible: screen?.eligible ?? null, watchlist, reserveCents: reserve.amountCents, earnings: earnings.get(s.symbol) ?? null }, limits, envCeilings));
+  }
+  return out;
+}
+
+/** Each symbol's stored earnings calendar: its latest coverage and the report dates inside it. */
+export async function loadEarnings(db: PrismaClient, symbols: readonly string[]): Promise<Map<string, EarningsKnowledge>> {
+  const [coverage, events] = await Promise.all([
+    db.earningsCoverage.findMany({ where: { symbol: { in: [...symbols] } } }),
+    db.earningsEvent.findMany({ where: { symbol: { in: [...symbols] } }, select: { symbol: true, reportDate: true } }),
+  ]);
+  const out = new Map<string, EarningsKnowledge>();
+  for (const c of coverage) {
+    const reportDates = events
+      .filter((e) => e.symbol === c.symbol && e.reportDate >= c.fromDate && e.reportDate <= c.throughDate)
+      .map((e) => e.reportDate);
+    out.set(c.symbol, { fetchedAt: c.fetchedAt, coveredFrom: c.fromDate, coveredThrough: c.throughDate, reportDates });
   }
   return out;
 }
