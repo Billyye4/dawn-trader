@@ -154,6 +154,20 @@ describe("activity", () => {
       "1 bar saved, 2 rejected",
     );
   });
+
+  it("names the weekday earnings calendar fetch, and its failures", () => {
+    const items = groupActivity(
+      [
+        run("earnings", "ok", "2026-12-04T12:31:00Z", { written: 3 }),
+        run("earnings", "failed", "2026-12-03T12:31:00Z", { detail: "get_earnings_calendar: not JSON" }),
+      ],
+      5,
+    );
+    expect(items.map((i) => [i.kind, i.title, i.detail])).toEqual([
+      ["earnings", "Earnings calendar refreshed", "3 report dates saved"],
+      ["earnings", "Earnings calendar refresh failed", "get_earnings_calendar: not JSON"],
+    ]);
+  });
 });
 
 describe("health", () => {

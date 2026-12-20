@@ -98,7 +98,7 @@ describe("fetchResearchHistory", () => {
   it("never counts as the worker's bars run, so the watchlist's bars stay due", async () => {
     await fetchResearchHistory(db, provider().p, NOW, symbols);
     expect(await db.ingestRun.count({ where: { kind: "bars" } })).toBe(0);
-    expect(dueJobs(NOW, { bars: null, quotes: NOW, portfolio: NOW })).toContain("bars");
+    expect(dueJobs(NOW, { bars: null, quotes: NOW, portfolio: NOW, earnings: NOW })).toContain("bars");
   });
 
   it("adds new symbols off the watchlist and leaves watchlist symbols on it", async () => {

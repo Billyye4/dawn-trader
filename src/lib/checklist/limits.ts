@@ -34,6 +34,14 @@ const limitsShape = z
     /** Auto-trading's own, tighter limits. */
     autoMaxOrderCents: int(100, 100_000_000),
     autoMaxEntriesPerDay: int(1, 20),
+    /**
+     * No new entry when the symbol reports earnings from today through this
+     * many calendar days ahead. The calendar fetch reaches 23 days ahead, so
+     * 14 is the most it can cover even after a long weekend.
+     */
+    earningsBlackoutDays: int(1, 14),
+    /** The earnings calendar must have been fetched within this many days. */
+    maxEarningsAgeDays: int(1, 7),
   })
   .strict();
 
@@ -47,7 +55,7 @@ export const limitsSchema = limitsShape
 
 export type RiskLimits = z.infer<typeof limitsSchema>;
 
-/** Starting values, agreed 2026-12-19 (ARCHITECTURE.md open question 9). */
+/** Starting values, agreed 2026-12-19 (ARCHITECTURE.md open question 9); the earnings ones 2026-12-20. */
 export const DEFAULT_LIMITS: RiskLimits = {
   riskPerTradeBps: 100,
   maxOrderCents: 10_000,
@@ -63,6 +71,8 @@ export const DEFAULT_LIMITS: RiskLimits = {
   minRewardToRisk: 1.25,
   autoMaxOrderCents: 5_000,
   autoMaxEntriesPerDay: 1,
+  earningsBlackoutDays: 7,
+  maxEarningsAgeDays: 4,
 };
 
 /**

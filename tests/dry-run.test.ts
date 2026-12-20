@@ -3,7 +3,7 @@
 // prices and account amounts are made up.
 
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { approvedLine, cents, dryRunEntry, loadDryRuns, summarize, SUGGESTED_CEILINGS, type DryRun, type DryRunRows } from "@/lib/checklist/dry-run";
+import { approvedLine, cents, dryRunEntry, loadDryRuns, loadEarnings, RULE_LABELS, summarize, SUGGESTED_CEILINGS, type DryRun, type DryRunRows } from "@/lib/checklist/dry-run";
 import { resolveLimits } from "@/lib/checklist/limits";
 import { seedAgentDemo } from "@/lib/demo/agent-seed";
 import { testDb } from "./helpers/db";
@@ -13,6 +13,9 @@ afterAll(close);
 
 const AT = new Date("2027-01-05T17:30:00Z"); // 12:30 PM ET
 const LIMITS = resolveLimits();
+// Fetched that morning, covering Dec 29 to Jan 28; the next report (Jan 28) is
+// outside the 7-day window from Jan 5.
+const EARNINGS = { fetchedAt: new Date("2027-01-05T12:31:00Z"), coveredFrom: "2026-12-29", coveredThrough: "2027-01-28", reportDates: ["2027-01-28"] };
 
 // A $1,000 account with $500 buying power; a $20 stock with a 2.00 stop distance.
 const rows = (o: Partial<DryRunRows> = {}): DryRunRows => ({
@@ -22,6 +25,7 @@ const rows = (o: Partial<DryRunRows> = {}): DryRunRows => ({
   eligible: true,
   watchlist: ["TEST", "OTHR"],
   reserveCents: 2000,
+  earnings: EARNINGS,
   ...o,
 });
 const checked = (r: DryRun) => {
@@ -47,7 +51,8 @@ describe("dryRunEntry", () => {
     expect(mark("session")).toBe("assumed");
     expect(mark("approval")).toBe("assumed");
     expect(mark("size")).toBe("passed");
-    expect(r.marks).toHaveLength(14);
+    expect(mark("earnings")).toBe("passed");
+    expect(r.marks).toHaveLength(15);
     expect(r.marks.map((m) => m.rule)).not.toContain("input");
   });
 
@@ -107,6 +112,28 @@ describe("dryRunEntry", () => {
     expect(two.result.ok).toBe(true);
   });
 
+  it("blocks a suggestion whose symbol reports inside the window, and names the rule plainly", () => {
+    const r = checked(dryRunEntry(rows({ earnings: { ...EARNINGS, reportDates: ["2027-01-08"] } }), LIMITS, null));
+    expect(r.result).toMatchObject({ ok: false, rule: "earnings", detail: "TEST reports earnings on Jan 8, 2027, inside your 7-day window." });
+    const marks = Object.fromEntries(r.marks.map((m) => [m.rule, m.mark]));
+    expect(marks).toMatchObject({ eligible: "passed", earnings: "failed", quote: "not reached" });
+    expect(RULE_LABELS.earnings).toBe("Earnings date");
+    expect(summarize([r]).blocks).toEqual([{ rule: "earnings", label: "Earnings date", count: 1 }]);
+  });
+
+  it("blocks when there's no earnings calendar, rather than assuming no report", () => {
+    expect(checked(dryRunEntry(rows({ earnings: null }), LIMITS, null)).result).toMatchObject({ ok: false, rule: "earnings" });
+  });
+
+  it("judges earnings as of the suggestion's quote time", () => {
+    // A report on Jan 13 is outside the window on Jan 5, inside it on Jan 6.
+    const jan13 = { ...EARNINGS, reportDates: ["2027-01-13"] };
+    expect(checked(dryRunEntry(rows({ earnings: jan13 }), LIMITS, null)).result.ok).toBe(true);
+    const next = new Date("2027-01-06T17:30:00Z");
+    const r = checked(dryRunEntry(rows({ earnings: jan13, quote: { last: 20, bid: 19.99, ask: 20.01, ts: next } }), LIMITS, null));
+    expect(r.result).toMatchObject({ rule: "earnings" });
+  });
+
   it("converts dollars to whole cents by rounding", () => {
     expect(cents(20.015)).toBe(2002);
     expect(cents(0.1 + 0.2)).toBe(30);
@@ -150,6 +177,8 @@ describe("loadDryRuns", () => {
     await db.portfolioSnapshot.deleteMany();
     await db.quote.deleteMany();
     await db.symbol.deleteMany();
+    await db.earningsEvent.deleteMany();
+    await db.earningsCoverage.deleteMany();
   });
 
   async function fixture(o: { onWatchlist?: boolean; eligible?: boolean; snapshotAt?: Date; quoteAt?: Date } = {}) {
@@ -157,6 +186,7 @@ describe("loadDryRuns", () => {
     const screen = await db.screenRun.create({ data: { ts: AT, asOf: AT, kind: "live", ruleSetVersion: "t", validationVersion: "t", config: {}, cacheKey: "k" + Math.random(), watchlistKey: "TEST" } });
     await db.screenResult.create({ data: { screenRunId: screen.id, symbol: "TEST", score: 1, indicators: {}, rules: {}, passed: true, eligible: o.eligible ?? true } });
     await db.quote.create({ data: { symbol: "TEST", ts: o.quoteAt ?? AT, last: 20, bid: 19.99, ask: 20.01, fetchedAt: AT } });
+    await db.earningsCoverage.create({ data: { symbol: "TEST", fromDate: "2026-12-29", throughDate: "2027-01-28", fetchedAt: new Date("2027-01-05T12:31:00Z") } });
     await db.portfolioSnapshot.create({ data: { ts: o.snapshotAt ?? new Date(AT.getTime() - 60_000), accountValue: 1000, cash: 500, buyingPower: 500,
       positions: { create: [{ symbol: "OTHR", quantity: 1, marketValue: 30 }] } } });
     const run = await db.agentRun.create({ data: { screenRunId: screen.id, startedAt: AT, status: "ok", promptVersion: "t", reservedCents: 0, ownerPid: 0, seed: 1, benchmark: "SPY", benchmarkPrice: 1 } });
@@ -199,6 +229,31 @@ describe("loadDryRuns", () => {
 
   it("returns nothing for no suggestions", async () => {
     expect((await loadDryRuns(db, [], LIMITS, null)).size).toBe(0);
+  });
+
+  it("uses the stored earnings calendar: a report in the window blocks, and no calendar blocks too", async () => {
+    const s = await fixture();
+    await db.earningsEvent.create({ data: { symbol: "TEST", reportDate: "2027-01-07", timing: "pm", verified: true, fetchedAt: AT } });
+    expect((await loadDryRuns(db, [s], LIMITS, null)).get(s.id)).toMatchObject({ result: { rule: "earnings", detail: expect.stringContaining("Jan 7, 2027") } });
+    await db.earningsEvent.deleteMany();
+    await db.earningsCoverage.deleteMany();
+    expect((await loadDryRuns(db, [s], LIMITS, null)).get(s.id)).toMatchObject({ result: { rule: "earnings", detail: expect.stringContaining("no earnings calendar") } });
+  });
+
+  it("loads only report dates inside each symbol's covered window", async () => {
+    await db.earningsCoverage.createMany({ data: [
+      { symbol: "AAA", fromDate: "2027-01-01", throughDate: "2027-01-31", fetchedAt: AT },
+      { symbol: "BBB", fromDate: "2027-01-01", throughDate: "2027-01-31", fetchedAt: AT },
+    ] });
+    await db.earningsEvent.createMany({ data: [
+      { symbol: "AAA", reportDate: "2026-10-20", fetchedAt: AT }, // an older fetch's report, outside the window
+      { symbol: "AAA", reportDate: "2027-01-20", fetchedAt: AT },
+      { symbol: "CCC", reportDate: "2027-01-10", fetchedAt: AT }, // no coverage, so not known
+    ] });
+    const known = await loadEarnings(db, ["AAA", "BBB", "CCC"]);
+    expect(known.get("AAA")).toEqual({ fetchedAt: AT, coveredFrom: "2027-01-01", coveredThrough: "2027-01-31", reportDates: ["2027-01-20"] });
+    expect(known.get("BBB")?.reportDates).toEqual([]);
+    expect(known.has("CCC")).toBe(false);
   });
 });
 

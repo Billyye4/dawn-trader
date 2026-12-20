@@ -74,7 +74,7 @@ export async function accountSummary(db: PrismaClient, now: Date, points = 160):
 
 // ---- Activity ----
 
-export type ActivityKind = "bars" | "quotes" | "portfolio" | "research-bars" | "backup" | "verify";
+export type ActivityKind = "bars" | "quotes" | "portfolio" | "research-bars" | "earnings" | "backup" | "verify";
 
 export interface ActivityItem {
   kind: ActivityKind;
@@ -102,6 +102,7 @@ const NOUN: Record<ActivityKind, string> = {
   portfolio: "Portfolio",
   bars: "Daily bars",
   "research-bars": "Research history",
+  earnings: "Earnings calendar",
   backup: "Backup",
   verify: "Restore check",
 };
@@ -123,7 +124,7 @@ function describe(kind: ActivityKind, status: string, runs: RunRow[]): Pick<Acti
   if (!(kind in NOUN)) return { title: `${kind} run ${status}`, detail: runs[0].detail };
   if (status === "failed") return { title: `${NOUN[kind]} refresh failed`, detail: runs[0].detail };
   if (status === "running") return { title: `${NOUN[kind]} refreshing`, detail: null };
-  const unit = kind === "bars" || kind === "research-bars" ? "bar" : kind === "quotes" ? "quote" : "snapshot";
+  const unit = kind === "bars" || kind === "research-bars" ? "bar" : kind === "quotes" ? "quote" : kind === "earnings" ? "report date" : "snapshot";
   const parts = [`${written} ${unit}${written === 1 ? "" : "s"} saved`];
   if (rejected > 0) parts.push(`${rejected} rejected`);
   return { title: `${NOUN[kind]} refreshed${times}`, detail: parts.join(", ") };

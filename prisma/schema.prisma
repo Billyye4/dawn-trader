@@ -87,7 +87,7 @@ model Position {
 // One ingest job run, for the health panel and for finding gaps.
 model IngestRun {
   id         Int       @id @default(autoincrement())
-  kind       String // "bars", "quotes", or "portfolio"
+  kind       String // "bars", "quotes", "portfolio", "research-bars" or "earnings"
   provider   String
   startedAt  DateTime
   finishedAt DateTime?
@@ -276,4 +276,29 @@ model BrokerOrder {
   acknowledgedAt DateTime? // when you marked it seen on Today
 
   @@index([placedByDawn, acknowledgedAt])
+}
+
+// Earnings reports from Robinhood's earnings calendar, for the checklist's
+// earnings-date rule. Dates are US Eastern calendar dates (YYYY-MM-DD). Each
+// fetch replaces a symbol's reports inside the window it covered, so a moved
+// date doesn't linger; reports outside that window are kept.
+model EarningsEvent {
+  symbol     String
+  reportDate String // YYYY-MM-DD, US Eastern
+  timing     String? // "am" (before the open), "pm" (after the close), or null when not announced
+  verified   Boolean? // the company confirmed the date
+  fetchedAt  DateTime
+
+  @@id([symbol, reportDate])
+  @@index([reportDate])
+}
+
+// The window the latest successful earnings fetch covered, per symbol. Without
+// a row here, or with one that is too old or too short, the checklist blocks
+// entries: no report in EarningsEvent only means "none" inside this window.
+model EarningsCoverage {
+  symbol      String   @id
+  fromDate    String // YYYY-MM-DD, US Eastern, inclusive
+  throughDate String // YYYY-MM-DD, US Eastern, inclusive
+  fetchedAt   DateTime
 }

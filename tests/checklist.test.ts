@@ -7,8 +7,9 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   checkEntry, checkExit, ENTRY_RULES,
-  type EntryProposal, type EntryState, type ExitProposal, type ExitState,
+  type EarningsKnowledge, type EntryProposal, type EntryState, type ExitProposal, type ExitState,
 } from "@/lib/checklist/checklist";
+import { addDays, etDate } from "@/lib/et-date";
 import { ceilingsFrom, DEFAULT_LIMITS, effectiveOrderMax, resolveLimits, type Ceilings, type RiskLimits } from "@/lib/checklist/limits";
 import { parseEnv } from "@/lib/env";
 
@@ -16,6 +17,10 @@ const NOW = new Date("2027-01-05T15:00:00Z"); // a Tuesday, 10:00 AM ET
 const ago = (s: number) => new Date(NOW.getTime() - s * 1000);
 const CEIL: Ceilings = { maxOrderCents: 10_000, maxDailyOrderCents: 30_000 };
 const LIMITS = resolveLimits();
+const DAY_MS = 86_400_000;
+// Fetched an hour ago, covering Dec 29 to Jan 28. The 7-day window from today
+// (Jan 5 ET) ends Jan 12, so the Jan 28 report is outside it.
+const EARNINGS: EarningsKnowledge = { fetchedAt: ago(3_600), coveredFrom: "2026-12-29", coveredThrough: "2027-01-28", reportDates: ["2027-01-28"] };
 
 // $1,000 account, $500 buying power, $20 reserve; a $20 stock.
 const proposal = (o: Partial<EntryProposal> = {}): EntryProposal => ({ symbol: "TEST", limitCents: 2001, stopCents: 1900, targetCents: 2200, ...o });
@@ -27,6 +32,7 @@ const state = (o: Partial<EntryState> = {}): EntryState => ({
   symbolTradable: true,
   allowlist: ["TEST", "OTHR"],
   eligible: true,
+  earnings: EARNINGS,
   quote: { lastCents: 2000, bidCents: 1999, askCents: 2001, at: ago(2) },
   equityCents: 100_000,
   buyingPowerCents: 50_000,
@@ -96,6 +102,62 @@ describe("checkEntry: each rule", () => {
 
   it("blocks symbols that didn't pass the screen and gate", () => {
     expect(ruleOf(entry({}, { eligible: false }))).toBe("eligible");
+  });
+
+  it("blocks a report from today through the blackout window, in ET dates", () => {
+    const reports = (...reportDates: string[]) => ({ earnings: { ...EARNINGS, reportDates } });
+    expect(entry({}, reports("2027-01-05"))).toMatchObject({ ok: false, rule: "earnings", detail: "TEST reports earnings today, inside your 7-day window." });
+    expect(entry({}, reports("2027-01-12"))).toMatchObject({ ok: false, rule: "earnings", detail: "TEST reports earnings on Jan 12, 2027, inside your 7-day window." });
+    expect(ruleOf(entry({}, reports("2027-01-13")))).toBe("ok"); // the day after the window
+    expect(ruleOf(entry({}, reports("2027-01-04")))).toBe("ok"); // already reported
+    expect(ruleOf(entry({}, reports()))).toBe("ok"); // no report in the window, e.g. a fund
+    // The earliest report in the window is the one named.
+    const several = entry({}, reports("2027-01-28", "2027-01-09", "2027-01-07"));
+    expect(!several.ok && several.detail).toContain("Jan 7, 2027");
+    // 10 PM ET on Jan 5 is already Jan 6 in UTC; "today" is still Jan 5.
+    const late = new Date("2027-01-06T03:00:00Z");
+    const lateState = { now: late, quote: { lastCents: 2000, bidCents: 1999, askCents: 2001, at: late }, approval: { expiresAt: new Date(late.getTime() + 60_000) } };
+    expect(entry({}, { ...lateState, ...reports("2027-01-05") })).toMatchObject({ rule: "earnings", detail: expect.stringContaining("today") });
+  });
+
+  it("follows an edited blackout window", () => {
+    const oneDay = resolveLimits({ earningsBlackoutDays: 1 });
+    const reports = (d: string) => ({ earnings: { ...EARNINGS, reportDates: [d] } });
+    expect(ruleOf(entry({}, reports("2027-01-06"), oneDay))).toBe("earnings");
+    expect(ruleOf(entry({}, reports("2027-01-07"), oneDay))).toBe("ok");
+    const twoWeeks = resolveLimits({ earningsBlackoutDays: 14 });
+    expect(ruleOf(entry({}, reports("2027-01-19"), twoWeeks))).toBe("earnings");
+  });
+
+  it("fails closed when the earnings calendar is missing, stale or too short", () => {
+    const r = entry({}, { earnings: null });
+    expect(r).toMatchObject({ ok: false, rule: "earnings", detail: "Dawn has no earnings calendar for TEST yet, so its next report date is unknown." });
+    // Fetched exactly 4 days ago is fine; a second more is stale.
+    expect(ruleOf(entry({}, { earnings: { ...EARNINGS, fetchedAt: new Date(NOW.getTime() - 4 * DAY_MS) } }))).toBe("ok");
+    const stale = entry({}, { earnings: { ...EARNINGS, fetchedAt: new Date(NOW.getTime() - 4 * DAY_MS - 1_000) } });
+    expect(stale).toMatchObject({ rule: "earnings", detail: "The earnings calendar for TEST was fetched 4 days ago; the limit is 4." });
+    expect(ruleOf(entry({}, { earnings: { ...EARNINGS, fetchedAt: ago(-3_600) } }))).toBe("ok"); // fetched after the check, e.g. a dry run
+    // The calendar must cover today through the window's last day.
+    expect(ruleOf(entry({}, { earnings: { ...EARNINGS, coveredFrom: "2027-01-05" } }))).toBe("ok");
+    expect(ruleOf(entry({}, { earnings: { ...EARNINGS, coveredFrom: "2027-01-06" } }))).toBe("earnings");
+    expect(ruleOf(entry({}, { earnings: { ...EARNINGS, coveredThrough: "2027-01-12" } }))).toBe("ok");
+    const short = entry({}, { earnings: { ...EARNINGS, coveredThrough: "2027-01-11" } });
+    expect(short).toMatchObject({ rule: "earnings", detail: "The earnings calendar covers Dec 29, 2026 to Jan 11, 2027, not the whole window from Jan 5, 2027 to Jan 12, 2027." });
+  });
+
+  it("fails closed on earnings dates that aren't real dates", () => {
+    expect(ruleOf(entry({}, { earnings: { ...EARNINGS, coveredFrom: "2027-02-30" } }))).toBe("input");
+    expect(ruleOf(entry({}, { earnings: { ...EARNINGS, coveredThrough: "2027-13-01" } }))).toBe("input");
+    expect(ruleOf(entry({}, { earnings: { ...EARNINGS, reportDates: ["soon"] } }))).toBe("input");
+    expect(ruleOf(entry({}, { earnings: { ...EARNINGS, reportDates: ["2027-1-8"] } }))).toBe("input");
+    expect(ruleOf(entry({}, { earnings: { ...EARNINGS, fetchedAt: new Date("not a date") } }))).toBe("input");
+  });
+
+  it("checks earnings after the screen gate and before the quote", () => {
+    expect(ruleOf(entry({}, { eligible: false, earnings: null }))).toBe("eligible");
+    expect(ruleOf(entry({}, { earnings: null, quote: { lastCents: 2000, bidCents: 1999, askCents: 2001, at: ago(999) } }))).toBe("earnings");
+    expect(ENTRY_RULES.indexOf("earnings")).toBe(ENTRY_RULES.indexOf("eligible") + 1);
+    expect(ENTRY_RULES.indexOf("quote")).toBe(ENTRY_RULES.indexOf("earnings") + 1);
   });
 
   it("needs a fresh, sane quote", () => {
@@ -219,7 +281,7 @@ describe("checkEntry: order and warnings", () => {
 describe("limits: editable later", () => {
   it("uses the agreed starting values when nothing is stored", () => {
     expect(LIMITS).toEqual({ ok: true, limits: DEFAULT_LIMITS });
-    expect(DEFAULT_LIMITS).toMatchObject({ riskPerTradeBps: 100, maxOrderCents: 10_000, maxSymbolsHeld: 3, minRewardToRisk: 1.25 });
+    expect(DEFAULT_LIMITS).toMatchObject({ riskPerTradeBps: 100, maxOrderCents: 10_000, maxSymbolsHeld: 3, minRewardToRisk: 1.25, earningsBlackoutDays: 7, maxEarningsAgeDays: 4 });
   });
 
   it("applies a stored edit, and the checklist follows it", () => {
@@ -237,6 +299,10 @@ describe("limits: editable later", () => {
     expect(resolveLimits({ minRewardToRisk: Number.NaN }).ok).toBe(false);
     expect(resolveLimits({ maxSpreadBpsExtended: 60 }).ok).toBe(false); // looser than regular hours
     expect(resolveLimits({ autoMaxOrderCents: 20_000 }).ok).toBe(false); // above the normal maximum
+    expect(resolveLimits({ earningsBlackoutDays: 0 }).ok).toBe(false);
+    expect(resolveLimits({ earningsBlackoutDays: 15 }).ok).toBe(false); // longer than the fetch can cover
+    expect(resolveLimits({ maxEarningsAgeDays: 8 }).ok).toBe(false);
+    expect(resolveLimits({ earningsBlackoutDays: 14, maxEarningsAgeDays: 7 }).ok).toBe(true);
     expect(resolveLimits("not an object").ok).toBe(false);
     expect(resolveLimits(null).ok).toBe(false);
   });
@@ -321,6 +387,8 @@ const limitsArb: fc.Arbitrary<RiskLimits> = fc
     minRewardToRisk: fc.double({ min: 1, max: 4, noNaN: true }),
     autoMaxOrderCents: fc.integer({ min: 100, max: 200_000 }),
     autoMaxEntriesPerDay: fc.integer({ min: 1, max: 3 }),
+    earningsBlackoutDays: fc.integer({ min: 1, max: 14 }),
+    maxEarningsAgeDays: fc.integer({ min: 1, max: 7 }),
   })
   .map((l) => ({ ...l, maxSpreadBpsExtended: Math.min(l.maxSpreadBpsExtended, l.maxSpreadBpsRegular), autoMaxOrderCents: Math.min(l.autoMaxOrderCents, l.maxOrderCents) }));
 
@@ -329,6 +397,8 @@ const limitsArb: fc.Arbitrary<RiskLimits> = fc
 // properties aren't checked only against rejections.
 const mostly = <T,>(inside: fc.Arbitrary<T>, outside: fc.Arbitrary<T>) =>
   fc.oneof({ weight: 6, arbitrary: inside }, { weight: 1, arbitrary: outside });
+
+const TODAY = etDate(NOW);
 
 const scenario = limitsArb.chain((limits) =>
   fc
@@ -353,6 +423,15 @@ const scenario = limitsArb.chain((limits) =>
       tradable: usually(15),
       onAllowlist: usually(15),
       eligible: usually(15),
+      earnings: fc.option(
+        fc.record({
+          ageHours: mostly(fc.integer({ min: 0, max: limits.maxEarningsAgeDays * 24 }), fc.integer({ min: -48, max: 240 })),
+          fromOffset: mostly(fc.integer({ min: -7, max: 0 }), fc.integer({ min: -7, max: 5 })),
+          throughOffset: mostly(fc.integer({ min: limits.earningsBlackoutDays, max: 23 }), fc.integer({ min: 0, max: 23 })),
+          reports: fc.array(mostly(fc.integer({ min: limits.earningsBlackoutDays + 1, max: 40 }), fc.integer({ min: -10, max: 20 })), { maxLength: 2 }),
+        }),
+        { freq: 20 },
+      ),
       equityCents: fc.integer({ min: 1_000, max: 3_000_000 }),
       buyingPowerShare: mostly(fc.double({ min: 0.3, max: 1, noNaN: true }), fc.double({ min: 0, max: 0.3, noNaN: true })),
       reserveCents: cents(10_000),
@@ -374,6 +453,12 @@ const scenario = limitsArb.chain((limits) =>
       const s: EntryState = {
         now: NOW, killSwitch: x.killSwitch, session: x.session, enabledSessions: x.enabled, symbolTradable: x.tradable,
         allowlist: x.onAllowlist ? ["AAA", "BBB", "CCC", "DDD", "TEST"] : ["ZZZ"], eligible: x.eligible,
+        earnings: x.earnings && {
+          fetchedAt: new Date(NOW.getTime() - x.earnings.ageHours * 3_600_000),
+          coveredFrom: addDays(TODAY, x.earnings.fromOffset),
+          coveredThrough: addDays(TODAY, x.earnings.throughOffset),
+          reportDates: x.earnings.reports.map((d) => addDays(TODAY, d)),
+        },
         quote: { lastCents: x.price, bidCents: x.price - half, askCents: x.price + half, at: ago(x.quoteAge) },
         equityCents: x.equityCents, buyingPowerCents: Math.floor(x.equityCents * x.buyingPowerShare), reserveCents: x.reserveCents, holdings: x.holdings,
         last24h: { orders: x.orders24, orderValueCents: x.value24, realizedLossCents: Math.floor(x.equityCents * x.lossShare) }, ordersLast10m: x.orders10m,
@@ -414,6 +499,13 @@ describe("checkEntry (properties)", () => {
         expect(s.killSwitch).toBe(false);
         expect(s.allowlist).toContain(p.symbol);
         expect(s.eligible && s.symbolTradable).toBe(true);
+        // Earnings: a fresh calendar covering the whole window, with no report in it.
+        expect(s.earnings).not.toBeNull();
+        const e = s.earnings!;
+        const end = addDays(TODAY, limits.earningsBlackoutDays);
+        expect(s.now.getTime() - e.fetchedAt.getTime()).toBeLessThanOrEqual(limits.maxEarningsAgeDays * DAY_MS);
+        expect(e.coveredFrom <= TODAY && e.coveredThrough >= end).toBe(true);
+        expect(e.reportDates.some((d) => d >= TODAY && d <= end)).toBe(false);
         expect(s.session === "regular" || (s.session !== "closed" && s.enabledSessions[s.session])).toBe(true);
         expect(s.now.getTime() - s.quote.at.getTime()).toBeLessThanOrEqual(limits.maxQuoteAgeSeconds * 1000);
         // Levels, collar, counts.

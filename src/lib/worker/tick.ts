@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { PrismaClient } from "@/generated/prisma/client";
-import { ingestDailyBars, ingestPortfolio, ingestQuotes, type IngestResult } from "@/lib/ingest/ingest";
+import { ingestDailyBars, ingestEarnings, ingestPortfolio, ingestQuotes, type IngestResult } from "@/lib/ingest/ingest";
 import type { MarketDataProvider } from "@/lib/ingest/types";
 import { runBackup, runVerify } from "@/lib/backup/backup";
 import {
@@ -57,6 +57,12 @@ async function withoutBars(db: PrismaClient, symbols: string[]): Promise<string[
   return symbols.filter((symbol) => !have.has(symbol));
 }
 
+/** Symbols in the latest portfolio snapshot. */
+async function heldSymbols(db: PrismaClient): Promise<string[]> {
+  const snap = await db.portfolioSnapshot.findFirst({ orderBy: { ts: "desc" }, select: { positions: { select: { symbol: true } } } });
+  return snap?.positions.map((p) => p.symbol) ?? [];
+}
+
 /** The symbols every refresh covers: the watchlist, plus SPY for the benchmark. */
 export async function refreshSymbols(db: PrismaClient): Promise<string[]> {
   const rows = await db.symbol.findMany({ where: { onWatchlist: true }, select: { symbol: true } });
@@ -96,6 +102,7 @@ export async function tick(
     bars: await lastSuccess(db, "bars"),
     quotes: await lastSuccess(db, "quotes"),
     portfolio: await lastSuccess(db, "portfolio"),
+    earnings: await lastSuccess(db, "earnings"),
   };
   const symbols = await refreshSymbols(db);
   const results: IngestResult[] = [];
@@ -147,6 +154,9 @@ export async function tick(
     if (kind === "bars") {
       const days = (await withoutBars(db, symbols)).length === 0 ? REFRESH_DAYS : BACKFILL_DAYS;
       finished(kind, await ingestDailyBars(db, { provider, now, symbols, range: since(days) }));
+    } else if (kind === "earnings") {
+      // Held symbols too, so a position's next report shows even off the watchlist.
+      finished(kind, await ingestEarnings(db, { provider, now, symbols: [...new Set([...symbols, ...(await heldSymbols(db))])] }));
     } else if (kind === "quotes") {
       finished(kind, await ingestQuotes(db, { provider, now, symbols }));
     } else {

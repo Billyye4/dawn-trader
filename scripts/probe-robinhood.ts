@@ -6,7 +6,8 @@
 // 2. Lists the server's tools and compares them with Dawn's allowlists.
 // 3. Checks the managed-settings lock (npm run lock:managed), if installed.
 // 4. Lets the model make a few read-only calls (history and a quote for SPY,
-//    the portfolio, positions, recent orders, the trade approval setting) so
+//    the portfolio, positions, recent orders, the trade approval setting, the
+//    next two weeks of large-company earnings dates) so
 //    Dawn can learn each tool's arguments and response shape. The gate blocks
 //    everything else, including placing orders.
 //
@@ -32,16 +33,18 @@ const PROBE_TOOLS = [
   "get_equity_positions",
   "get_equity_orders",
   "get_trade_approval_setting",
+  "get_earnings_calendar",
 ];
 
 /** Tools whose guide text is printed, while Dawn's parser for them is new. */
-const GUIDE_TOOLS = new Set(["get_equity_orders", "get_trade_approval_setting"]);
+const GUIDE_TOOLS = new Set(["get_equity_orders", "get_trade_approval_setting", "get_earnings_calendar"]);
 
 const PROMPT = `You are helping a program learn the Robinhood MCP tools. Using only the tools available:
 1. Get daily price history for SPY covering as many years as the tool allows.
 2. Get the current quote for SPY.
 3. Find the agentic trading account, then get its portfolio and its equity positions.
 4. For that account, get its recent equity orders, and the trade approval setting.
+5. Get the earnings calendar for the next 14 days, limited to high-market-cap names.
 Do not place, review, or cancel any order. When done, reply with the single word DONE.`;
 
 async function main() {
@@ -86,7 +89,7 @@ async function main() {
   await checkLock();
 
   console.log("\nRunning read-only calls (orders are blocked)…");
-  const run = await bridgeExplore(PROMPT, PROBE_TOOLS, { maxCalls: 10 });
+  const run = await bridgeExplore(PROMPT, PROBE_TOOLS, { maxCalls: 12 });
   console.log(`  ${run.results.length} calls, cost ${run.costUsd === null ? "unknown" : `$${run.costUsd.toFixed(4)}`}`);
 
   for (const r of run.results) {

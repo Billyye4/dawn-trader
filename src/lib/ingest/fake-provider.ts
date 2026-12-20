@@ -1,6 +1,8 @@
+import { addDays } from "@/lib/et-date";
 import type {
   BarInput,
   DateRange,
+  EarningsCalendar,
   MarketDataProvider,
   PortfolioInput,
   QuoteInput,
@@ -104,6 +106,22 @@ export class FakeProvider implements MarketDataProvider {
         },
       ];
     });
+  }
+
+  /**
+   * Made-up quarterly reports: each symbol reports every 91 days from its own
+   * offset, before or after the market. SPY is a fund and never reports.
+   */
+  async getEarnings(symbols: string[], window: { from: string; through: string }): Promise<EarningsCalendar> {
+    const events: EarningsCalendar["events"] = [];
+    for (const symbol of symbols) {
+      if (symbol === "SPY") continue;
+      const h = hash(symbol) ^ this.seed;
+      for (let date = addDays("2020-01-01", h % 91); date <= window.through; date = addDays(date, 91)) {
+        if (date >= window.from) events.push({ symbol, reportDate: date, timing: h % 2 === 0 ? "am" : "pm", verified: true });
+      }
+    }
+    return { ...window, events };
   }
 
   async getPortfolio(): Promise<PortfolioInput> {
