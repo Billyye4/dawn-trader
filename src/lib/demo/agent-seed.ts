@@ -25,11 +25,16 @@ export async function seedAgentDemo(db: PrismaClient, now: Date) {
       const symbol = ["AURORA", "LANTRN", "ZENITH"][i];
       const bar = await db.bar.findFirst({ where: { symbol, ts: { lt: before } }, orderBy: { ts: "desc" } });
       if (!bar) continue;
+      // The quote the fixture "saw", a cent either side of the close, so the
+      // inbox's checklist dry run has a bid and ask to check against.
+      if (source === "agent") {
+        await db.quote.create({ data: { symbol, ts: at, last: bar.close, bid: bar.close - 0.01, ask: bar.close + 0.01, previousClose: bar.close, fetchedAt: at } });
+      }
       await db.suggestion.create({ data: { agentRunId: run.id, source, pairIndex: 0, symbol,
         thesis: source === "agent" ? "Demo research idea: generated trend and volume data illustrate how a thesis appears." : "Fictional comparison fixture from the same demo universe.",
         risks: ["Generated prices do not represent a real company.", "This fixture is not an agent decision or an executable order."],
         confidence: source === "agent" ? 0.55 : null, createdAt: at, sessionDate: etParts(at).date,
-        priceAtSuggestion: bar.close, priceObservedAt: bar.ts, stop: bar.close * 0.96, target: bar.close * 1.06,
+        priceAtSuggestion: bar.close, priceObservedAt: source === "agent" ? at : bar.ts, stop: bar.close * 0.96, target: bar.close * 1.06,
       } });
     }
   }

@@ -6,7 +6,8 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ### Added
 
-- The phase 5 checklist, built and tested but not yet used: `checkEntry` and `checkExit` in `src/lib/checklist/` approve an order or name the first rule it fails, in the order ARCHITECTURE documents. Starting limits agreed 2026-12-19 (1% risk per trade, $100 per order, 25% per symbol, 3 symbols, and more), kept in one validated object so they can be edited later. Hard ceilings `DAWN_MAX_ORDER_USD` and `DAWN_MAX_DAILY_ORDER_USD` in `.env`: while they're unset, no entry is approved. 39 tests, including property tests over 5,000 generated entries that caught 19 of 19 planted bugs. Nothing places orders yet.
+- The phase 5 checklist, built and tested: `checkEntry` and `checkExit` in `src/lib/checklist/` approve an order or name the first rule it fails, in the order ARCHITECTURE documents. Starting limits agreed 2026-12-19 (1% risk per trade, $100 per order, 25% per symbol, 3 symbols, and more), kept in one validated object so they can be edited later. Hard ceilings `DAWN_MAX_ORDER_USD` and `DAWN_MAX_DAILY_ORDER_USD` in `.env`: while they're unset, no entry is approved. 39 tests, including property tests over 5,000 generated entries that caught 19 of 19 planted bugs. Nothing places orders yet.
+- The inbox shows a checklist dry run on each agent suggestion: the order the checklist would size (shares, limit price, dollars at risk, share of the account) or the rule that blocks it, every rule with a mark, and a summary of how often each rule blocks, to show whether the starting limits suit your account. It's computed when the page loads with the limits in force now; nothing is stored or sent. It assumes a fresh quote, regular hours, your approval and the kill switch off, and says so. The demo's agent fixtures now carry a quote, so the demo shows it.
 
 ### Changed
 
