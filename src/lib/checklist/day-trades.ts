@@ -6,11 +6,11 @@ import { addDays, etDate } from "@/lib/et-date";
 // days is flagged as a pattern day trader.
 //
 // Counted from the account's order history as Dawn reads it with each
-// portfolio refresh, including orders you placed yourself. Dawn knows weekends
-// but not market holidays, so "the last 5 trading days" is read as the last 7
-// weekdays: a slight overcount, which is the safe direction. The history has
-// each order's creation time, not its fill time; the phase 5 executor records
-// fills.
+// portfolio refresh, including orders you placed yourself. "The last 5 trading
+// days" is read as the last 7 weekdays: a slight overcount, which is the safe
+// direction. Exact trading days (market-calendar.ts) would loosen the rule. The
+// history has each order's creation time, not its fill time; the phase 5
+// executor records fills.
 
 export interface OrderRow {
   symbol: string;

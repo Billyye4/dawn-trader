@@ -1,4 +1,4 @@
-import { addDays } from "@/lib/et-date";
+import { isTradingDay, nextTradingDay, OPEN_MINUTES } from "@/lib/market-calendar";
 import { etParts, etToUtc } from "@/lib/worker/schedule";
 import { DEFAULT_LIMITS, resolveLimits, type RiskLimits } from "./limits";
 
@@ -111,19 +111,11 @@ export function isRiskier(key: LimitKey, oldValue: number, newValue: number): bo
 
 // ---- When a riskier change takes effect ----
 
-const OPEN_MINUTES = 9 * 60 + 30;
-
-/** The next regular-session open: 9:30 AM ET on the next weekday, or this morning before 9:30. Holidays aren't known. */
+/** The next regular-session open: 9:30 AM ET on the next trading day, or this morning before 9:30 on one. */
 export function nextRegularOpen(now: Date): Date {
-  const { date, weekday, minutes } = etParts(now);
-  if (weekday >= 1 && weekday <= 5 && minutes < OPEN_MINUTES) return etToUtc(date, OPEN_MINUTES);
-  let d = date;
-  let w = weekday;
-  do {
-    d = addDays(d, 1);
-    w = (w + 1) % 7;
-  } while (w === 0 || w === 6);
-  return etToUtc(d, OPEN_MINUTES);
+  const { date, minutes } = etParts(now);
+  const day = isTradingDay(date) && minutes < OPEN_MINUTES ? date : nextTradingDay(date);
+  return etToUtc(day, OPEN_MINUTES);
 }
 
 const openFormat = new Intl.DateTimeFormat("en-US", {

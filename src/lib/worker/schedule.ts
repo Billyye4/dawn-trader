@@ -9,12 +9,16 @@
 // The earnings calendar refreshes once each weekday morning, before the
 // agent's first run.
 // The database is backed up nightly and a backup is restore-checked weekly.
-// Holidays aren't modeled; a run on a holiday is harmless.
+// On a market holiday or after an early close (market-calendar.ts), quotes and
+// the portfolio drop to the slower rate but keep running, so an order Dawn
+// didn't place still shows. The other jobs run as on any weekday: harmless.
+
+import { closeMinutes, isTradingDay, OPEN_MINUTES } from "@/lib/market-calendar";
 
 export type JobKind = "bars" | "quotes" | "portfolio" | "earnings";
 
 export interface ScheduleConfig {
-  /** Refresh intervals during regular hours (9:30 AM to 4 PM ET, weekdays). */
+  /** Refresh intervals during regular hours (9:30 AM to the close, on trading days). */
   quotesEveryMin: number;
   portfolioEveryMin: number;
   /** Refresh intervals in the extended and overnight sessions. Each refresh costs a little Claude usage. */
@@ -46,10 +50,10 @@ export const DEFAULT_SCHEDULE: ScheduleConfig = {
   verifyEveryDays: 7,
 };
 
-/** Whether this moment is in the regular session (holidays aren't modeled). */
+/** Whether this moment is in the regular session, knowing holidays and early closes. */
 export function inRegularHours(now: Date): boolean {
-  const { weekday, minutes } = etParts(now);
-  return weekday >= 1 && weekday <= 5 && minutes >= 9 * 60 + 30 && minutes < 16 * 60;
+  const { date, minutes } = etParts(now);
+  return isTradingDay(date) && minutes >= OPEN_MINUTES && minutes < closeMinutes(date);
 }
 
 const ET = "America/New_York";

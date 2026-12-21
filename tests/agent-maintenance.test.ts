@@ -13,6 +13,8 @@ vi.mock("@/lib/agent/run", async (importOriginal) => ({
 vi.mock("@/lib/agent/config", () => ({
   agentConfig: () => ({ enabled: mocks.enabled, databaseUrl: "file:test.db", monthlyBudgetUsd: 10, maxRunUsd: 0.5, model: "sonnet" }),
 }));
+const scoring = vi.hoisted(() => ({ scoreSuggestions: vi.fn(async () => 0) }));
+vi.mock("@/lib/agent/scoring", () => scoring);
 vi.mock("@/lib/agent/cli", () => ({ claudeTransport: () => async () => ({}) }));
 import { agentMaintenance } from "@/lib/agent/maintenance";
 
@@ -68,6 +70,16 @@ describe("quotes before a scheduled agent run", () => {
     await agentMaintenance(db, PREOPEN, "", wrapped);
     await agentMaintenance(db, new Date(PREOPEN.getTime() + 60_000), "", wrapped); // the run wasn't recorded (mocked)
     expect(asked).toHaveLength(1);
+  });
+
+  it("fetches nothing and starts no run on a market holiday, but still scores past picks", async () => {
+    const { asked, wrapped } = counting(new FakeProvider({ seed: 1, now: () => PREOPEN }));
+    const christmas = new Date("2026-12-25T13:35:00Z"); // Fri 8:35 AM ET
+    const result = await agentMaintenance(db, christmas, "", wrapped);
+    expect(asked).toEqual([]);
+    expect(mocks.runAgent).not.toHaveBeenCalled();
+    expect(result.quotes).toBeNull();
+    expect(scoring.scoreSuggestions).toHaveBeenCalledTimes(1);
   });
 
   it("fetches nothing when the agent is off or no run is due", async () => {

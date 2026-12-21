@@ -3,6 +3,7 @@ import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { isDemoDatabase } from "@/lib/env";
 import { currentScreenRun } from "@/lib/screen/run";
 import { levels } from "@/lib/screen/rules";
+import { closeMinutes, isTradingDay } from "@/lib/market-calendar";
 import { etParts } from "@/lib/worker/schedule";
 import { budgetUsage } from "./budget";
 import { AgentCliError, type AgentTransport, type AgentReply } from "./cli";
@@ -161,8 +162,9 @@ export async function runAgent(db: PrismaClient, cfg: AgentConfig, transport: Ag
     } });
   }
 }
+/** The scheduled slot due now: on trading days only, from 8:30 AM ET until that day's close. */
 export function scheduledAgentKey(now: Date) {
-  const { date, weekday, minutes } = etParts(now);
-  if (weekday < 1 || weekday > 5 || minutes < 8 * 60 + 30 || minutes >= 16 * 60) return null;
+  const { date, minutes } = etParts(now);
+  if (!isTradingDay(date) || minutes < 8 * 60 + 30 || minutes >= closeMinutes(date)) return null;
   return date + (minutes >= 12 * 60 + 30 ? ":midday" : ":preopen");
 }

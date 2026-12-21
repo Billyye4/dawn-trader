@@ -49,7 +49,7 @@ Never settle to zero simply to bypass a budget block.
 ## Input and schedule policy
 A current live screen, eligibility gates, current watchlist membership, and positive quotes no older than one hour are required. SPY needs a fresh quote too. Historical or empty candidate sets cost nothing. The runner freezes the candidate context and rejects a result if the active screen or candidate membership changes while Claude works.
 
-The worker checks at/after 08:30 and 12:30 ET on weekdays, before 16:00 ET. Starting late runs only the current slot. One logged attempt per slot includes skipped and failed attempts; manual UI/CLI requests remain possible subject to budget and busy checks. Holidays use available bars and freshness; exchange calendars are not yet modeled.
+The worker checks at/after 08:30 and 12:30 ET on trading days, before the close (16:00 ET, or 13:00 on an early-close day). Starting late runs only the current slot. One logged attempt per slot includes skipped and failed attempts; manual UI/CLI requests remain possible subject to budget and busy checks. Market holidays have no scheduled slot (`src/lib/market-calendar.ts`, 2026-12-21); a manual run on a closed day still needs prices under an hour old.
 
 SPY is fetched as a benchmark alongside watched symbols without putting it on the visible watchlist. Newly uncovered symbols trigger the three-year backfill.
 

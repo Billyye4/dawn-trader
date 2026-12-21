@@ -1,6 +1,7 @@
 import { workerCheck, type WorkerState } from "@/lib/worker/heartbeat";
 import { budgetUsage } from "@/lib/agent/budget";
 import type { PrismaClient } from "@/generated/prisma/client";
+import { CALENDAR_THROUGH, calendarDaysLeft } from "@/lib/market-calendar";
 import { etParts, etToUtc, inRefreshWindow } from "@/lib/worker/schedule";
 import { approvalsReading, unexpectedOrders } from "./orders";
 
@@ -183,6 +184,8 @@ export interface Health {
 }
 
 const HOUR_MS = 3_600_000;
+/** Days before the market calendar runs out that Today starts saying so. */
+export const CALENDAR_WARN_DAYS = 60;
 
 /** `worker` is the heartbeat's reading (see worker/heartbeat.ts); left out, there's no Worker line. */
 export async function health(db: PrismaClient, now: Date, worker?: WorkerState): Promise<Health> {
@@ -292,6 +295,18 @@ export async function health(db: PrismaClient, now: Date, worker?: WorkerState):
             ? "The last restore check is more than a week old."
             : "The newest backup restored and read back.",
   });
+
+  // Market calendar: only when its holiday dates are about to run out, or have.
+  // It's a problem only once they have; until then it's a reminder.
+  const daysLeft = calendarDaysLeft(etParts(now).date);
+  if (daysLeft < CALENDAR_WARN_DAYS) {
+    checks.push({
+      name: "Market calendar",
+      at: now,
+      ok: daysLeft >= 0,
+      text: `Holiday dates ${daysLeft < 0 ? "ended" : "end"} on ${CALENDAR_THROUGH}. Add the next years from the NYSE's calendar in src/lib/market-calendar.ts.`,
+    });
+  }
 
   return {
     ok: checks.every((c) => c.ok),

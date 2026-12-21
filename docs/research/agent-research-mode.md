@@ -15,6 +15,7 @@ Why it's asked: `validation-v1` can't pass any stock (see [validation-v2.md](val
 - **Pairs:** each agent pick and the top-score and random picks recorded with it (same run, same `pairIndex`). Repeats are allowed, as they are today.
 - **Scores:** the existing `SuggestionScore` rows, with no change to how they're computed ([phase-4-agent.md](phase-4-agent.md#scoring-policy)).
 - **What's already been seen:** nothing. No research-mode run has happened.
+- **Note, 2026-12-21:** scheduled runs now skip market holidays. This isn't expected to change what gets scored, because a run on a closed day would already have been skipped for old prices. When this was written there had been one research-mode run, which failed before reaching the model and made no picks.
 
 ## Method
 
