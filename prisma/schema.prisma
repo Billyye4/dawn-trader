@@ -193,6 +193,8 @@ model AgentRun {
   benchmarkPrice   Float?
   context          Json?
   rawResult        String?
+  /// "gated" (passed the screen and the backtest gate) or "screen-only" (research mode: passed the screen, failed the gate)
+  candidatePolicy  String    @default("gated")
   screen           ScreenRun? @relation(fields: [screenRunId], references: [id], onDelete: SetNull)
   suggestions      Suggestion[]
   @@index([startedAt])

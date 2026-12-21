@@ -4,7 +4,11 @@ import { ingestDailyBars } from "@/lib/ingest/ingest";
 import { scoreSuggestions } from "@/lib/agent/scoring";
 import { etParts } from "@/lib/worker/schedule";
 
-/** Explicit fictional fixtures only. Never invokes the model or relaxes eligibility gates. */
+/**
+ * Explicit fictional fixtures only. Never invokes the model or relaxes eligibility gates. The
+ * newer run is labelled as research mode (failed the gate) so its label and the Agent page's
+ * split can be checked; it is still only a fixture.
+ */
 export async function seedAgentDemo(db: PrismaClient, now: Date) {
   const key = "demo:" + etParts(now).date;
   if (await db.agentRun.findUnique({ where: { scheduleKey: key } })) return;
@@ -20,6 +24,7 @@ export async function seedAgentDemo(db: PrismaClient, now: Date) {
       status: "demo", startedAt: at, finishedAt: at, promptVersion: "demo-fixture-v1",
       costUsd: 0, reservedCents: 0, ownerPid: 0, seed: 7, benchmark, benchmarkPrice: bench.close,
       scheduleKey: n === 0 ? key : key + ":pending", detail: "Fictional UI fixture; no model run and no gate override.",
+      ...(n === 1 ? { candidatePolicy: "screen-only", context: { candidatePolicy: "screen-only", candidates: [{ symbol: "AURORA", gateFailure: "in-sample:min-samples" }] } } : {}),
     } });
     for (const [i, source] of ["agent", "top_score", "random"].entries()) {
       const symbol = ["AURORA", "LANTRN", "ZENITH"][i];

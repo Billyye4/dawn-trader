@@ -6,9 +6,9 @@ import { START_MESSAGE, claudeTransport } from "@/lib/agent/cli";
 import { validatePicks, type AgentContext } from "@/lib/agent/schema";
 const context: AgentContext = {
   screenRunId: 1, asOf: "2026-12-05T15:00:00Z", sessionDate: "2026-12-05",
-  benchmark: "SPY", benchmarkPrice: 100, maxRunUsd: 0.5, monthlyBudgetUsd: 10,
+  benchmark: "SPY", benchmarkPrice: 100, maxRunUsd: 0.5, monthlyBudgetUsd: 10, candidatePolicy: "gated",
   candidates: [{ symbol: "FICTA", score: 100, price: 100, priceAt: "2026-12-05T15:00:00Z",
-    stop: 98, target: 103, indicators: {}, backtests: [] }],
+    stop: 98, target: 103, indicators: {}, backtests: [], gateFailure: null }],
 };
 afterEach(() => vi.unstubAllEnvs());
 const transport = () => claudeTransport("file:test.db", [process.execPath, path.resolve("tests/fixtures/fake-agent.mjs")], "test");

@@ -10,6 +10,7 @@ import { money, signedPercent } from "@/lib/format";
 import { dollars } from "@/lib/checklist/checklist";
 import { approvedLine, loadDryRuns, summarize, type DryRun, type Mark } from "@/lib/checklist/dry-run";
 import { ceilingsFrom } from "@/lib/checklist/limits";
+import { researchLabel } from "@/lib/agent/policy";
 import { loadLimits } from "@/lib/checklist/limit-store";
 export const metadata: Metadata = { title: "Inbox · Dawn" };
 export default function InboxPage() {
@@ -42,6 +43,10 @@ async function Inbox() {
     {!picks.length ? <Empty title="No agent suggestions yet">Eligible candidates and fresh quotes are needed before an enabled agent runs. <Link className="underline" href="/agent">Check Agent status</Link>.</Empty> :
     picks.map(p => <Panel key={p.id} title={p.symbol} labelledBy={"pick-" + p.id}>
       <p className="text-xs text-muted-foreground">Run #{p.agentRunId} · {p.sessionDate} · {p.run.promptVersion} · confidence {p.confidence === null ? "—" : (p.confidence * 100).toFixed(0) + "%"}</p>
+      {(() => {
+        const label = researchLabel(p.run.candidatePolicy, p.run.context, p.symbol);
+        return label && <p className="w-fit rounded-full bg-accent px-3 py-1 text-xs" data-testid="research-label">{label}</p>;
+      })()}
       <p className="max-w-prose leading-relaxed">{p.thesis}</p>
       <ul className="list-inside list-disc text-sm text-muted-foreground">{(p.risks as string[]).map((r, i) => <li key={i}>{r}</li>)}</ul>
       <p className="text-sm">Observed {money(p.priceAtSuggestion)} · research stop {money(p.stop)} · target {money(p.target)}</p>
