@@ -24,6 +24,10 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 - **The agent could never run.** Its first live run (2026-12-21 midday, research mode) failed in under a second: the Claude CLI refused the answer format Dawn sent with `--json-schema`, because zod 4 labels it JSON Schema draft 2020-12 and the CLI's validator only knows draft-07. Every run, gated or research mode, would have failed the same way before reaching the model, so it cost nothing; the held $0.50 was settled to $0 with `npm run agent -- --settle 2 0`. The schema is now generated as draft-07. The fake CLI the tests use now refuses a schema the same way the real one does, so this can't pass the tests again. A failure with no output now names the CLI's exit code. New `npm run agent -- --check` runs the installed CLI with the agent's exact arguments, a made-up stock and a model name that can't exist: a healthy CLI accepts every argument and stops at the model with no cost, so it's worth running after each Claude CLI update. 10 new tests; a mutation check caught 10 of 10 planted bugs.
 - ARCHITECTURE.md said the agent could use read-only Robinhood tools. It can't: its only tools are the four read-only Dawn tools, which read Dawn's database.
 
+### Security
+
+- Prisma's copy of `mysql2` moves from 3.24.4 to 3.25.0 through an override in `package.json`, fixing a high-severity SQL injection bug published 2026-12-21 (GHSA-f763-mv98-7rv9). Dawn uses SQLite and never imports `mysql2`, so it wasn't exposed, but `npm audit` would have failed CI. npm's own suggested fix was a downgrade to Prisma 6.
+
 ## [0.5.1] - 2026-12-19
 
 Work between phases 4 and 5: account safety, research tooling, keeping the worker running, and development practices. Nothing here places orders.

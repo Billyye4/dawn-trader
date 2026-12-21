@@ -508,7 +508,7 @@ Signing would prove a binary came from you and wasn't altered. Without it:
 
 - `npm ci` from the lockfile only. Install scripts run only for packages listed in `package.json` `allowScripts`.
 - Dependabot for npm and GitHub Actions (`.github/dependabot.yml`: weekly, minor and patch updates grouped into one pull request); `npm audit --audit-level=high` in CI.
-- `package.json` `overrides` moves Prisma's copy of `effect` from 3.20.0 to 3.22.6, which fixes a high-severity ReDoS (GHSA-7589-6fvf-x4pw). Prisma pins the old version exactly; remove the override once a Prisma release ships the fix.
+- `package.json` `overrides` moves Prisma's copy of `effect` from 3.20.0 to 3.22.6, which fixes a high-severity ReDoS (GHSA-7589-6fvf-x4pw). It also moves Prisma's copy of `mysql2` from 3.24.4 to 3.25.0, which fixes a high-severity SQL injection bug (GHSA-f763-mv98-7rv9). Dawn uses SQLite and never imports `mysql2`, but `npm audit` would fail CI. Prisma pins both old versions exactly; remove each override once a Prisma release ships its fix.
 - GitHub Actions pinned to commit SHAs, not tags.
 - The Robinhood MCP is a remote server, so it can't be pinned. The probe lists its tools and flags any that Dawn expects but no longer finds; re-run it after Robinhood announces changes.
 - Fewer dependencies is a security feature: indicators and the checklist are hand-written. UI components come from shadcn/ui, which copies each component's source into the repo, so only the components actually used add code, and that code can be read and reviewed.
