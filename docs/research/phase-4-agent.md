@@ -42,6 +42,7 @@ Unknown-cost failures retain the full reservation and block further agent runs u
 After verifying actual Claude usage:
 - npm run agent -- --settle ID USD records the cost of a failed agent run.
 - npm run agent -- --settle-ingest ID USD records unresolved finished ingest cost.
+- npm run agent -- --check runs the installed CLI with the agent's exact arguments, a made-up context and a model name that can't exist. A healthy CLI accepts every argument and stops at the model with no cost. Added after the first live run (2026-12-21) failed because the CLI couldn't compile the draft 2020-12 output schema; the schema is now draft-07.
 - npm run agent -- --recover clears a stranded live slot only after its owner process exited. Its cost remains unresolved.
 Never settle to zero simply to bypass a budget block.
 

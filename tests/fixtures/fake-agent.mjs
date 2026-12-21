@@ -8,6 +8,28 @@ const mode = process.env.FAKE_AGENT_MODE || "valid";
 if (process.env.FAKE_AGENT_CAPTURE) {
   writeFileSync(process.env.FAKE_AGENT_CAPTURE, JSON.stringify({ args: process.argv.slice(2), stdin: readFileSync(0, "utf8") }));
 }
+// Like the real CLI (2.1.x): a --json-schema it can't compile stops the run before any model call,
+// with nothing on stdout. Its validator knows draft-07, not draft 2020-12.
+const argv = process.argv.slice(2);
+const arg = (flag) => argv[argv.indexOf(flag) + 1];
+let schema = null;
+try { schema = JSON.parse(arg("--json-schema")); } catch { /* reported below */ }
+if (!schema || (schema.$schema !== undefined && schema.$schema !== "http://json-schema.org/draft-07/schema#")) {
+  process.stderr.write(`Error: --json-schema is not a valid JSON Schema: no schema with key or ref "${schema?.$schema}"\n`);
+  process.exit(1);
+}
+if (mode === "silent-exit") process.exit(1);
+// The free preflight check's made-up model: the real CLI refuses it with no cost.
+if (arg("--model") === "dawn-preflight-no-such-model") {
+  if (mode === "preflight-other-error") {
+    process.stderr.write("Not logged in\n");
+    process.stdout.write(JSON.stringify({ type: "result", is_error: true, total_cost_usd: 0 }));
+  } else {
+    process.stderr.write('[claude-code:unrecognized_model] {"model":"dawn-preflight-no-such-model"}\n');
+    process.stdout.write(JSON.stringify({ type: "result", is_error: mode !== "preflight-accepts", total_cost_usd: mode === "preflight-costs" ? 0.01 : 0 }));
+  }
+  process.exit(1);
+}
 if (mode !== "skip-gate") {
   const gate = path.resolve("agent/hooks/agent-gate.mjs");
   for (const tool_name of ["mcp__robinhood-trading__place_equity_order", "Bash", "mcp__dawn__candidates"]) {

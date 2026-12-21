@@ -1,8 +1,8 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
-import { START_MESSAGE, claudeTransport } from "@/lib/agent/cli";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { PREFLIGHT_MODEL, START_MESSAGE, checkAgentCli, claudeTransport, cliArguments, outputJsonSchema, promptText } from "@/lib/agent/cli";
 import { validatePicks, type AgentContext } from "@/lib/agent/schema";
 const context: AgentContext = {
   screenRunId: 1, asOf: "2026-12-05T15:00:00Z", sessionDate: "2026-12-05",
@@ -46,4 +46,67 @@ it("sends the v2 prompt as the system prompt and only a one-line start message o
     expect(args[args.indexOf("--tools") + 1]).toBe("");
     expect(args[args.indexOf("--max-budget-usd") + 1]).toBe("0.5");
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// 2026-12-21: the first live run failed because the CLI couldn't compile zod 4's default
+// draft 2020-12 output schema. The fake CLI now refuses such a schema the way the real one does.
+describe("the output schema the CLI validates against", () => {
+  it("is JSON Schema draft-07 and still describes the picks", () => {
+    const schema = JSON.parse(outputJsonSchema());
+    expect(schema.$schema).toBe("http://json-schema.org/draft-07/schema#");
+    expect(JSON.stringify(schema)).not.toContain("2020-12");
+    expect(schema.properties.picks.type).toBe("array");
+    expect(schema.properties.picks.items.required).toEqual(expect.arrayContaining(["symbol", "thesis", "risks", "confidence"]));
+    const args = cliArguments("s", "m", 0.5, "test", "SYSTEM");
+    expect(args[args.indexOf("--json-schema") + 1]).toBe(outputJsonSchema());
+  });
+  it("names the CLI's exit code when it prints nothing", async () => {
+    vi.stubEnv("FAKE_AGENT_MODE", "silent-exit");
+    await expect(transport()(context, 0.5)).rejects.toThrow("no valid cost/result envelope (CLI exit code 1)");
+  });
+});
+
+describe("the free CLI check", () => {
+  const fake = [process.execPath, path.resolve("tests/fixtures/fake-agent.mjs")];
+  it("passes when the CLI accepts every argument and stops at the made-up model at no cost", async () => {
+    expect(await checkAgentCli("file:test.db", fake)).toEqual({ ok: true, detail: expect.stringContaining("at no cost") });
+  });
+  it("sends the agent's own arguments, with the made-up model and a tiny budget", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "dawn-capture-"));
+    try {
+      vi.stubEnv("FAKE_AGENT_CAPTURE", path.join(dir, "capture.json"));
+      await checkAgentCli("file:test.db", fake);
+      const { args, stdin } = JSON.parse(readFileSync(path.join(dir, "capture.json"), "utf8")) as { args: string[]; stdin: string };
+      expect(args[args.indexOf("--model") + 1]).toBe(PREFLIGHT_MODEL);
+      expect(args[args.indexOf("--max-budget-usd") + 1]).toBe("0.01");
+      expect(args[args.indexOf("--json-schema") + 1]).toBe(outputJsonSchema());
+      expect(args[args.indexOf("--system-prompt") + 1]).toBe(promptText("suggestions-v3"));
+      const real = cliArguments("S", "M", 0.01, PREFLIGHT_MODEL, "P");
+      expect(args.filter(a => a.startsWith("--"))).toEqual(real.filter(a => a.startsWith("--")));
+      expect(stdin).toBe(START_MESSAGE);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it("shows the CLI's first error line when it refuses the arguments", async () => {
+    const refusing = [process.execPath, "-e", "process.stderr.write('\\nError: unknown option --bogus\\nmore\\n'); process.exit(1)", "--"];
+    expect(await checkAgentCli("file:test.db", refusing)).toEqual({ ok: false, detail: "The CLI refused the agent's arguments (exit code 1): Error: unknown option --bogus" });
+    vi.stubEnv("FAKE_AGENT_MODE", "silent-exit");
+    expect((await checkAgentCli("file:test.db", fake)).detail).toBe("The CLI refused the agent's arguments (exit code 1): no message");
+  });
+  it.each([
+    ["preflight-costs", "reported $0.01"],
+    ["preflight-accepts", "accepted a model name that shouldn't exist"],
+    ["preflight-other-error", "stopped for another reason: Not logged in"],
+  ])("fails safe in mode %s", async (mode, text) => {
+    vi.stubEnv("FAKE_AGENT_MODE", mode);
+    const check = await checkAgentCli("file:test.db", fake);
+    expect(check.ok).toBe(false);
+    expect(check.detail).toContain(text);
+  });
+  it("reports a CLI that can't start", async () => {
+    expect(await checkAgentCli("file:test.db", "dawn-no-such-cli-binary")).toEqual({ ok: false, detail: expect.stringContaining("could not start") });
+  });
+  it("cuts a very long error line", async () => {
+    const long = [process.execPath, "-e", "process.stderr.write('x'.repeat(5000)); process.exit(1)", "--"];
+    expect((await checkAgentCli("file:test.db", long)).detail.length).toBeLessThan(400);
+  });
 });
