@@ -1,7 +1,7 @@
 import "dotenv/config";
 import { db } from "@/lib/db";
 import { agentConfig } from "@/lib/agent/config";
-import { claudeTransport } from "@/lib/agent/cli";
+import { checkAgentCli, claudeTransport } from "@/lib/agent/cli";
 import { runAgent } from "@/lib/agent/run";
 import { scoreSuggestions } from "@/lib/agent/scoring";
 
@@ -9,6 +9,12 @@ async function main() {
   const args = process.argv.slice(2);
   if (args[0] === "--score" && args.length === 1) {
     console.log("Scores written: " + await scoreSuggestions(db, new Date())); return;
+  }
+  if (args[0] === "--check" && args.length === 1) {
+    const check = await checkAgentCli(agentConfig().databaseUrl);
+    console.log((check.ok ? "OK: " : "FAILED: ") + check.detail);
+    if (!check.ok) process.exitCode = 1;
+    return;
   }
   if (args[0] === "--recover" && args.length === 1) {
     const run = await db.agentRun.findUnique({ where: { runningSlot: "live" } });
@@ -35,7 +41,7 @@ async function main() {
       detail: "User settled reported Claude usage after checking billing. " + (run.detail ?? "") } });
     console.log("Usage settled for run #" + id); return;
   }
-  if (args.length) throw new Error("Usage: npm run agent [-- --score | --recover | --settle ID USD | --settle-ingest ID USD]");
+  if (args.length) throw new Error("Usage: npm run agent [-- --score | --check | --recover | --settle ID USD | --settle-ingest ID USD]");
   const cfg = agentConfig();
   const run = await runAgent(db, cfg, claudeTransport(cfg.databaseUrl, undefined, cfg.model));
   console.log("Agent #" + run.id + ": " + run.status + (run.detail ? " - " + run.detail : ""));
