@@ -1,4 +1,5 @@
 import { addDays, etDate, isEtDate } from "@/lib/et-date";
+import type { DayTradeActivity } from "./day-trades";
 import { effectiveOrderMax, type Ceilings, type ResolvedLimits, type RiskLimits } from "./limits";
 
 // The phase 5 checklist (ARCHITECTURE.md, "6. Checklist"): the only code that
@@ -68,6 +69,8 @@ export interface EntryState {
   ordersLast10m: number;
   approval: { expiresAt: Date } | null;
   autoTrading: { on: boolean; entriesToday: number };
+  /** Day trades in the last 5 trading days and today's buys and sells (day-trades.ts). */
+  dayTrades: DayTradeActivity;
   /** Symbols sold at a loss in the last 30 days, for the wash-sale warning. */
   soldAtLossLast30d: readonly string[];
 }
@@ -98,6 +101,7 @@ export const ENTRY_RULES = [
   "concentration",
   "symbolsHeld",
   "dailyLimits",
+  "dayTrades",
   "collar",
   "throttle",
   "approval",
@@ -124,7 +128,7 @@ export function checkEntry(p: EntryProposal, s: EntryState, resolved: ResolvedLi
   const money = [p.limitCents, p.stopCents, p.targetCents, s.quote.lastCents, s.quote.bidCents, s.quote.askCents,
     s.equityCents, s.buyingPowerCents, s.reserveCents, s.last24h.orderValueCents, s.last24h.realizedLossCents,
     ...s.holdings.map((h) => h.marketValueCents)];
-  const counts = [s.last24h.orders, s.ordersLast10m, s.autoTrading.entriesToday, ...s.holdings.map((h) => h.quantity)];
+  const counts = [s.last24h.orders, s.ordersLast10m, s.autoTrading.entriesToday, s.dayTrades.count, ...s.holdings.map((h) => h.quantity)];
   const e = s.earnings;
   const badEarnings = e !== null && (Number.isNaN(e.fetchedAt.getTime()) || ![e.coveredFrom, e.coveredThrough, ...e.reportDates].every(isEtDate));
   if (!whole(...money, ...counts) || [...money, ...counts].some((v) => v < 0) || Number.isNaN(s.now.getTime()) || Number.isNaN(s.quote.at.getTime()) || badEarnings) {
@@ -236,15 +240,32 @@ export function checkEntry(p: EntryProposal, s: EntryState, resolved: ResolvedLi
     return fail("dailyLimits", `Realized losses in the last 24 hours reached the ${limits.maxDailyLossBps / 100}% limit.`, warnings);
   }
 
-  // 13. Price collar against the last trade.
+  // 13. Day trades. Buying a symbol bought or sold earlier today could make a
+  // day trade. Otherwise each symbol bought today and not yet sold counts as a
+  // possible day trade, since an emergency sale could still make it one, so a
+  // bad day can't push the count past the budget.
+  if (s.dayTrades.boughtToday.includes(p.symbol)) {
+    return fail("dayTrades", `${p.symbol} was already bought today; buying it again could lead to a day trade.`, warnings);
+  }
+  if (s.dayTrades.soldToday.includes(p.symbol)) {
+    return fail("dayTrades", `${p.symbol} was sold today; buying it back the same day could lead to a day trade.`, warnings);
+  }
+  const open = s.dayTrades.boughtToday.filter((symbol) => !s.dayTrades.soldToday.includes(symbol)).length;
+  if (s.dayTrades.count + open + 1 > limits.maxDayTrades) {
+    const made = `${s.dayTrades.count} day ${s.dayTrades.count === 1 ? "trade" : "trades"} in the last 5 trading days`;
+    const pending = open > 0 ? ` and ${open} ${open === 1 ? "stock" : "stocks"} bought today` : "";
+    return fail("dayTrades", `${made}${pending}; another buy could make ${s.dayTrades.count + open + 1}, over your budget of ${limits.maxDayTrades}.`, warnings);
+  }
+
+  // 14. Price collar against the last trade.
   if (!withinCollar(p.limitCents, q.lastCents, limits)) {
     return fail("collar", `The limit price is more than ${limits.collarBps / 100}% from the last trade.`, warnings);
   }
 
-  // 14. Short-window throttle.
+  // 15. Short-window throttle.
   if (s.ordersLast10m >= limits.maxOrdersPer10m) return fail("throttle", `${s.ordersLast10m} orders in the last 10 minutes; the limit is ${limits.maxOrdersPer10m}.`, warnings);
 
-  // 15. Your approval, or auto-trading within its own limits.
+  // 16. Your approval, or auto-trading within its own limits.
   if (!approved) {
     if (!auto) return fail("approval", s.approval ? "Your approval has expired." : "Waiting for your approval.", warnings);
     if (s.autoTrading.entriesToday >= limits.autoMaxEntriesPerDay) {
@@ -277,9 +298,13 @@ export interface ExitState {
   heldQuantity: number;
   quote: Quote;
   exitOrderOpen: boolean;
+  /** The symbol was bought today (ET), so selling it today would be a day trade. */
+  boughtToday: boolean;
+  /** Today's purchase price, for the same-day rule. Ignored unless bought today. */
+  entryCents: number;
 }
 
-export const EXIT_RULES = ["input", "limits", "held", "quantity", "session", "quote", "crossed", "collar", "duplicate"] as const;
+export const EXIT_RULES = ["input", "limits", "held", "quantity", "session", "quote", "crossed", "sameDay", "collar", "duplicate"] as const;
 export type ExitRule = (typeof EXIT_RULES)[number];
 
 export type ExitResult =
@@ -289,13 +314,15 @@ export type ExitResult =
 /**
  * Exits stay automatic and aren't stopped by the kill switch: they reduce
  * risk. They still need a held position, a fresh quote that confirms the
- * stop or target, and a limit price inside the collar.
+ * stop or target, and a limit price inside the collar. On the day of purchase
+ * they wait for the next trading day unless the loss is severe, so an
+ * ordinary stop-out isn't a day trade.
  */
 export function checkExit(p: ExitProposal, s: ExitState, resolved: ResolvedLimits): ExitResult {
   const no = (rule: ExitRule, detail: string): ExitResult => ({ ok: false, rule, detail });
   const q = s.quote;
-  const nums = [p.quantity, p.limitCents, p.stopCents, p.targetCents, s.heldQuantity, q.lastCents, q.bidCents, q.askCents];
-  if (!whole(...nums) || nums.some((v) => v < 0) || Number.isNaN(s.now.getTime()) || Number.isNaN(q.at.getTime())) {
+  const nums = [p.quantity, p.limitCents, p.stopCents, p.targetCents, s.heldQuantity, q.lastCents, q.bidCents, q.askCents, s.entryCents];
+  if (!whole(...nums) || nums.some((v) => v < 0) || Number.isNaN(s.now.getTime()) || Number.isNaN(q.at.getTime()) || (s.boughtToday && s.entryCents <= 0)) {
     return no("input", "Some of the position or quote data isn't a valid amount.");
   }
   if (!resolved.ok) return no("limits", `The stored risk limits aren't valid: ${resolved.problems.join("; ")}.`);
@@ -307,6 +334,17 @@ export function checkExit(p: ExitProposal, s: ExitState, resolved: ResolvedLimit
   if (ageMs > limits.maxQuoteAgeSeconds * 1000 || ageMs < -5_000 || q.lastCents <= 0) return no("quote", "The quote is stale or unusable.");
   const crossed = p.reason === "stop" ? q.lastCents <= p.stopCents : q.lastCents >= p.targetCents;
   if (!crossed) return no("crossed", `The fresh quote doesn't confirm the ${p.reason} was crossed.`);
+  if (s.boughtToday) {
+    if (p.reason === "target") return no("sameDay", `${p.symbol} was bought today, so the target sale waits for the next trading day to avoid a day trade.`);
+    // Severe: the loss from the purchase price reaches sameDayStopPct of the
+    // planned stop distance. A stop at or above the purchase price leaves no
+    // distance, so any loss counts as severe and the sale goes ahead.
+    const distance = Math.max(0, s.entryCents - p.stopCents);
+    const severeCents = s.entryCents - Math.floor((distance * limits.sameDayStopPct) / 100);
+    if (q.lastCents > severeCents) {
+      return no("sameDay", `${p.symbol} was bought today. The stop sells today only at ${dollars(severeCents)} or below (${limits.sameDayStopPct / 100}× the stop distance); otherwise it waits for the next trading day to avoid a day trade.`);
+    }
+  }
   if (p.limitCents <= 0 || !withinCollar(p.limitCents, q.lastCents, limits)) return no("collar", `The limit price is more than ${limits.collarBps / 100}% from the last trade.`);
   if (s.exitOrderOpen) return no("duplicate", `An exit order for ${p.symbol} is already open.`);
   return { ok: true, order: { symbol: p.symbol, side: "sell", quantity: p.quantity, limitCents: p.limitCents } };

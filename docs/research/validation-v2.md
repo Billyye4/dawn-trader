@@ -73,6 +73,7 @@ These are decided by the user and written into this file before it's frozen:
 2. **Minimums.** 50 trades and 26 weeks as drafted, or more: confirming a +1% edge takes about 400 trades. See "How big an edge it can see": the trade minimum decides the smallest edge v2 can confirm, and the universe decides how long it takes to get there.
 3. **Benchmark condition.** Keep the excess-over-SPY condition as a requirement, or report it only.
 4. **Freeze date.** The forward period starts on the first trading day after it.
+5. **Exits on the day of purchase.** Decided 2026-12-20 for live trading: Dawn avoids day trades, so on the day of purchase a stop sells only when the loss reaches twice the stop distance (`sameDayStopPct`), and a target waits for the next day (ARCHITECTURE.md, "Day trades"). The backtest still exits on the entry bar like `validation-v1`. Before freezing, the v2 backtest should model the live rule, so the forward test measures what Dawn would actually do.
 
 ## Order of work
 

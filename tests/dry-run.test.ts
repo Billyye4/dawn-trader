@@ -3,7 +3,7 @@
 // prices and account amounts are made up.
 
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { approvedLine, cents, dryRunEntry, loadDryRuns, loadEarnings, RULE_LABELS, summarize, SUGGESTED_CEILINGS, type DryRun, type DryRunRows } from "@/lib/checklist/dry-run";
+import { approvedLine, cents, dryRunEntry, loadDryRuns, loadEarnings, loadOrders, RULE_LABELS, summarize, SUGGESTED_CEILINGS, type DryRun, type DryRunRows } from "@/lib/checklist/dry-run";
 import { resolveLimits } from "@/lib/checklist/limits";
 import { seedAgentDemo } from "@/lib/demo/agent-seed";
 import { testDb } from "./helpers/db";
@@ -26,6 +26,7 @@ const rows = (o: Partial<DryRunRows> = {}): DryRunRows => ({
   watchlist: ["TEST", "OTHR"],
   reserveCents: 2000,
   earnings: EARNINGS,
+  orders: [],
   ...o,
 });
 const checked = (r: DryRun) => {
@@ -52,7 +53,8 @@ describe("dryRunEntry", () => {
     expect(mark("approval")).toBe("assumed");
     expect(mark("size")).toBe("passed");
     expect(mark("earnings")).toBe("passed");
-    expect(r.marks).toHaveLength(15);
+    expect(r.marks).toHaveLength(16);
+    expect(mark("dayTrades")).toBe("passed");
     expect(r.marks.map((m) => m.rule)).not.toContain("input");
   });
 
@@ -134,6 +136,22 @@ describe("dryRunEntry", () => {
     expect(r.result).toMatchObject({ rule: "earnings" });
   });
 
+  it("counts day trades from the order history as of the quote's time", () => {
+    const order = (side: string, createdAt: string, symbol = "TEST", state = "filled") => ({ symbol, side, state, createdAt: new Date(createdAt) });
+    // TEST bought that morning: buying it again could lead to a day trade.
+    const boughtToday = checked(dryRunEntry(rows({ orders: [order("buy", "2027-01-05T15:00:00Z")] }), LIMITS, null));
+    expect(boughtToday.result).toMatchObject({ rule: "dayTrades", detail: expect.stringContaining("already bought today") });
+    expect(boughtToday.marks.find((m) => m.rule === "dayTrades")?.mark).toBe("failed");
+    // Two day trades that week fill the default budget.
+    const twoDayTrades = [order("buy", "2027-01-04T15:00:00Z", "AAA"), order("sell", "2027-01-04T18:00:00Z", "AAA"),
+      order("buy", "2027-01-05T15:00:00Z", "BBB"), order("sell", "2027-01-05T16:00:00Z", "BBB")];
+    expect(checked(dryRunEntry(rows({ orders: twoDayTrades }), LIMITS, null)).result).toMatchObject({ rule: "dayTrades" });
+    // Orders placed after the suggestion's quote don't count.
+    expect(checked(dryRunEntry(rows({ orders: [order("buy", "2027-01-05T18:00:00Z")] }), LIMITS, null)).result.ok).toBe(true);
+    // A cancelled buy doesn't count either.
+    expect(checked(dryRunEntry(rows({ orders: [order("buy", "2027-01-05T15:00:00Z", "TEST", "cancelled")] }), LIMITS, null)).result.ok).toBe(true);
+  });
+
   it("converts dollars to whole cents by rounding", () => {
     expect(cents(20.015)).toBe(2002);
     expect(cents(0.1 + 0.2)).toBe(30);
@@ -179,6 +197,7 @@ describe("loadDryRuns", () => {
     await db.symbol.deleteMany();
     await db.earningsEvent.deleteMany();
     await db.earningsCoverage.deleteMany();
+    await db.brokerOrder.deleteMany();
   });
 
   async function fixture(o: { onWatchlist?: boolean; eligible?: boolean; snapshotAt?: Date; quoteAt?: Date } = {}) {
@@ -238,6 +257,25 @@ describe("loadDryRuns", () => {
     await db.earningsEvent.deleteMany();
     await db.earningsCoverage.deleteMany();
     expect((await loadDryRuns(db, [s], LIMITS, null)).get(s.id)).toMatchObject({ result: { rule: "earnings", detail: expect.stringContaining("no earnings calendar") } });
+  });
+
+  it("uses the stored order history for the day-trade rule", async () => {
+    const s = await fixture();
+    const order = (brokerId: string, side: string, createdAt: Date) =>
+      ({ brokerId, symbol: "TEST", side, quantity: 1, state: "filled", createdAt, firstSeenAt: createdAt, lastSeenAt: createdAt });
+    await db.brokerOrder.create({ data: order("t-1", "sell", new Date(AT.getTime() - 60 * 60_000)) });
+    expect((await loadDryRuns(db, [s], LIMITS, null)).get(s.id)).toMatchObject({ result: { rule: "dayTrades", detail: expect.stringContaining("sold today") } });
+  });
+
+  it("loads orders from the day-trade window before the earliest suggestion on", async () => {
+    const at = (days: number) => new Date(AT.getTime() - days * 86_400_000);
+    const order = (brokerId: string, createdAt: Date) =>
+      ({ brokerId, symbol: "AAA", side: "buy", quantity: 1, state: "filled", createdAt, firstSeenAt: createdAt, lastSeenAt: createdAt });
+    await db.brokerOrder.createMany({ data: [order("t-old", at(20)), order("t-edge", at(11)), order("t-new", at(1))] });
+    const loaded = await loadOrders(db, [{ priceObservedAt: AT }, { priceObservedAt: at(-2) }]);
+    expect(loaded.map((o) => o.createdAt.getTime()).sort()).toEqual([at(11).getTime(), at(1).getTime()]);
+    expect(loaded[0]).toEqual({ symbol: "AAA", side: "buy", state: "filled", createdAt: expect.any(Date) });
+    expect(await loadOrders(db, [])).toEqual([]);
   });
 
   it("loads only report dates inside each symbol's covered window", async () => {

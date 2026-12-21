@@ -42,6 +42,7 @@ const state = (o: Partial<EntryState> = {}): EntryState => ({
   ordersLast10m: 0,
   approval: { expiresAt: new Date(NOW.getTime() + 3_600_000) },
   autoTrading: { on: false, entriesToday: 0 },
+  dayTrades: { count: 0, boughtToday: [], soldToday: [] },
   soldAtLossLast30d: [],
   ...o,
 });
@@ -243,6 +244,57 @@ describe("checkEntry: each rule", () => {
     expect(ruleOf(entry({}, { ordersLast10m: 2 }))).toBe("throttle");
   });
 
+  it("blocks buying a symbol already bought or sold today", () => {
+    expect(entry({}, { dayTrades: { count: 0, boughtToday: ["TEST"], soldToday: [] } }))
+      .toMatchObject({ ok: false, rule: "dayTrades", detail: "TEST was already bought today; buying it again could lead to a day trade." });
+    expect(entry({}, { dayTrades: { count: 0, boughtToday: [], soldToday: ["TEST"] } }))
+      .toMatchObject({ ok: false, rule: "dayTrades", detail: "TEST was sold today; buying it back the same day could lead to a day trade." });
+    expect(ruleOf(entry({}, { dayTrades: { count: 0, boughtToday: [], soldToday: ["OTHR"] } }))).toBe("ok"); // another symbol
+  });
+
+  it("keeps possible day trades within the budget, counting today's open buys", () => {
+    const dt = (count: number, boughtToday: string[] = [], soldToday: string[] = []) => ({ dayTrades: { count, boughtToday, soldToday } });
+    expect(ruleOf(entry({}, dt(1)))).toBe("ok"); // 1 made + this buy = 2, the default budget
+    expect(entry({}, dt(2))).toMatchObject({ ok: false, rule: "dayTrades",
+      detail: "2 day trades in the last 5 trading days; another buy could make 3, over your budget of 2." });
+    expect(ruleOf(entry({}, dt(0, ["OTHR"])))).toBe("ok"); // OTHR could still become one: 0 + 1 + 1 = 2
+    expect(entry({}, dt(1, ["OTHR"]))).toMatchObject({ ok: false, rule: "dayTrades",
+      detail: "1 day trade in the last 5 trading days and 1 stock bought today; another buy could make 3, over your budget of 2." });
+    expect(entry({}, dt(0, ["AAA", "OTHR"]))).toMatchObject({ rule: "dayTrades", detail: expect.stringContaining("2 stocks bought today") });
+    // Bought and sold today: already a day trade, in the count, so not counted twice.
+    expect(ruleOf(entry({}, dt(1, ["OTHR"], ["OTHR"])))).toBe("ok");
+  });
+
+  it("uses the edited day-trade budget", () => {
+    const dt = (count: number, boughtToday: string[] = []) => ({ dayTrades: { count, boughtToday, soldToday: [] } });
+    expect(ruleOf(entry({}, dt(2), resolveLimits({ maxDayTrades: 3 })))).toBe("ok");
+    expect(ruleOf(entry({}, dt(3), resolveLimits({ maxDayTrades: 3 })))).toBe("dayTrades");
+    expect(ruleOf(entry({}, dt(0), resolveLimits({ maxDayTrades: 1 })))).toBe("ok");
+    expect(ruleOf(entry({}, dt(0, ["OTHR"]), resolveLimits({ maxDayTrades: 1 })))).toBe("dayTrades");
+  });
+
+  it("accepts the day-trade limits only inside their ranges", () => {
+    expect(DEFAULT_LIMITS).toMatchObject({ maxDayTrades: 2, sameDayStopPct: 200 });
+    for (const ok of [{ maxDayTrades: 1 }, { maxDayTrades: 3 }, { sameDayStopPct: 150 }, { sameDayStopPct: 500 }]) expect(resolveLimits(ok).ok).toBe(true);
+    // 4 day trades in 5 days is the pattern-day-trader flag, so 3 is the most.
+    for (const bad of [{ maxDayTrades: 0 }, { maxDayTrades: 4 }, { maxDayTrades: 2.5 }, { sameDayStopPct: 149 }, { sameDayStopPct: 501 }]) {
+      expect(ruleOf(entry({}, {}, resolveLimits(bad)))).toBe("limits");
+    }
+  });
+
+  it("fails closed on a day-trade count that isn't a whole, non-negative number", () => {
+    expect(ruleOf(entry({}, { dayTrades: { count: -1, boughtToday: [], soldToday: [] } }))).toBe("input");
+    expect(ruleOf(entry({}, { dayTrades: { count: 0.5, boughtToday: [], soldToday: [] } }))).toBe("input");
+    expect(ruleOf(entry({}, { dayTrades: { count: Number.NaN, boughtToday: [], soldToday: [] } }))).toBe("input");
+  });
+
+  it("checks day trades after the 24-hour limits and before the collar", () => {
+    expect(ENTRY_RULES.indexOf("dayTrades")).toBe(ENTRY_RULES.indexOf("dailyLimits") + 1);
+    expect(ENTRY_RULES.indexOf("collar")).toBe(ENTRY_RULES.indexOf("dayTrades") + 1);
+    const both = { last24h: { orders: 9, orderValueCents: 0, realizedLossCents: 0 }, dayTrades: { count: 9, boughtToday: [], soldToday: [] } };
+    expect(ruleOf(entry({}, both))).toBe("dailyLimits");
+  });
+
   it("needs your unexpired approval while auto-trading is off", () => {
     expect(entry({}, { approval: null })).toMatchObject({ ok: false, rule: "approval", detail: "Waiting for your approval." });
     expect(entry({}, { approval: { expiresAt: NOW } })).toMatchObject({ ok: false, rule: "approval", detail: "Your approval has expired." });
@@ -331,7 +383,8 @@ describe("limits: editable later", () => {
 const exitP = (o: Partial<ExitProposal> = {}): ExitProposal => ({ symbol: "TEST", quantity: 4, limitCents: 1890, reason: "stop", stopCents: 1900, targetCents: 2200, ...o });
 const exitS = (o: Partial<ExitState> = {}): ExitState => ({
   now: NOW, symbolTradable: true, heldQuantity: 4, exitOrderOpen: false,
-  quote: { lastCents: 1895, bidCents: 1894, askCents: 1896, at: ago(1) }, ...o,
+  quote: { lastCents: 1895, bidCents: 1894, askCents: 1896, at: ago(1) },
+  boughtToday: false, entryCents: 0, ...o,
 });
 const exitRule = (r: ReturnType<typeof checkExit>) => (r.ok ? "ok" : r.rule);
 
@@ -364,6 +417,54 @@ describe("checkExit", () => {
   });
 });
 
+describe("checkExit: day of purchase", () => {
+  // Bought today at $20.01 with the stop at $19.00: a $1.01 stop distance, so
+  // at the default 2x the stop sells today only at $17.99 or below.
+  const today = (lastCents: number, o: Partial<ExitState> = {}) =>
+    exitS({ boughtToday: true, entryCents: 2001, quote: { lastCents, bidCents: lastCents - 1, askCents: lastCents + 1, at: ago(1) }, ...o });
+
+  it("holds an ordinary stop-out until the next trading day", () => {
+    expect(checkExit(exitP(), today(1895), LIMITS)).toEqual({ ok: false, rule: "sameDay",
+      detail: "TEST was bought today. The stop sells today only at $17.99 or below (2× the stop distance); otherwise it waits for the next trading day to avoid a day trade." });
+    expect(exitRule(checkExit(exitP({ limitCents: 1790 }), today(1800), LIMITS))).toBe("sameDay"); // a cent short of severe
+  });
+
+  it("sells on the day of purchase when the loss is severe", () => {
+    expect(exitRule(checkExit(exitP({ limitCents: 1790 }), today(1799), LIMITS))).toBe("ok"); // exactly 2x
+    expect(exitRule(checkExit(exitP({ limitCents: 1500 }), today(1510), LIMITS))).toBe("ok");
+  });
+
+  it("holds a target until the next trading day, however far it's passed", () => {
+    expect(checkExit(exitP({ reason: "target", limitCents: 2995 }), today(3000), LIMITS)).toEqual({ ok: false, rule: "sameDay",
+      detail: "TEST was bought today, so the target sale waits for the next trading day to avoid a day trade." });
+  });
+
+  it("uses the edited severity", () => {
+    const at150 = resolveLimits({ sameDayStopPct: 150 }); // $20.01 - floor($1.515) = $18.50
+    expect(exitRule(checkExit(exitP({ limitCents: 1845 }), today(1850), at150))).toBe("ok");
+    expect(exitRule(checkExit(exitP({ limitCents: 1845 }), today(1851), at150))).toBe("sameDay");
+    const at500 = resolveLimits({ sameDayStopPct: 500 }); // $20.01 - $5.05 = $14.96
+    expect(exitRule(checkExit(exitP({ limitCents: 1790 }), today(1799), at500))).toBe("sameDay");
+  });
+
+  it("treats any loss as severe when the stop is at or above the purchase price", () => {
+    const raised = { boughtToday: true, entryCents: 1850 };
+    expect(exitRule(checkExit(exitP({ limitCents: 1845 }), today(1850, raised), LIMITS))).toBe("ok");
+    expect(exitRule(checkExit(exitP({ limitCents: 1890 }), today(1895, raised), LIMITS))).toBe("sameDay"); // still a gain
+  });
+
+  it("doesn't apply on later days", () => {
+    expect(exitRule(checkExit(exitP(), exitS({ entryCents: 2001 }), LIMITS))).toBe("ok");
+    expect(exitRule(checkExit(exitP({ reason: "target", limitCents: 2205 }), exitS({ quote: { lastCents: 2210, bidCents: 2209, askCents: 2211, at: ago(1) } }), LIMITS))).toBe("ok");
+  });
+
+  it("fails closed without a valid purchase price, and checks the crossing first", () => {
+    expect(exitRule(checkExit(exitP(), today(1700, { entryCents: 0 }), LIMITS))).toBe("input");
+    expect(exitRule(checkExit(exitP(), today(1700, { entryCents: 2001.5 }), LIMITS))).toBe("input");
+    expect(exitRule(checkExit(exitP(), today(1901), LIMITS))).toBe("crossed");
+  });
+});
+
 // ---- Properties ----
 
 const cents = (max: number) => fc.integer({ min: 0, max });
@@ -389,6 +490,8 @@ const limitsArb: fc.Arbitrary<RiskLimits> = fc
     autoMaxEntriesPerDay: fc.integer({ min: 1, max: 3 }),
     earningsBlackoutDays: fc.integer({ min: 1, max: 14 }),
     maxEarningsAgeDays: fc.integer({ min: 1, max: 7 }),
+    maxDayTrades: fc.integer({ min: 1, max: 3 }),
+    sameDayStopPct: fc.integer({ min: 150, max: 500 }),
   })
   .map((l) => ({ ...l, maxSpreadBpsExtended: Math.min(l.maxSpreadBpsExtended, l.maxSpreadBpsRegular), autoMaxOrderCents: Math.min(l.autoMaxOrderCents, l.maxOrderCents) }));
 
@@ -443,6 +546,11 @@ const scenario = limitsArb.chain((limits) =>
       approval: fc.option(fc.integer({ min: -3_600, max: 3_600 }), { freq: 4 }),
       auto: fc.boolean(),
       autoToday: mostly(fc.integer({ min: 0, max: limits.autoMaxEntriesPerDay - 1 }), fc.integer({ min: 0, max: 4 })),
+      dayTrades: fc.record({
+        count: mostly(fc.integer({ min: 0, max: limits.maxDayTrades - 1 }), fc.integer({ min: 0, max: 5 })),
+        boughtToday: mostly(fc.constant([] as string[]), fc.subarray(["AAA", "BBB", "TEST"])),
+        soldToday: mostly(fc.constant([] as string[]), fc.subarray(["AAA", "CCC", "TEST"])),
+      }),
     })
     .map((x) => {
       const half = Math.floor((x.price * x.halfSpreadBps) / 10_000);
@@ -463,7 +571,7 @@ const scenario = limitsArb.chain((limits) =>
         equityCents: x.equityCents, buyingPowerCents: Math.floor(x.equityCents * x.buyingPowerShare), reserveCents: x.reserveCents, holdings: x.holdings,
         last24h: { orders: x.orders24, orderValueCents: x.value24, realizedLossCents: Math.floor(x.equityCents * x.lossShare) }, ordersLast10m: x.orders10m,
         approval: x.approval === null ? null : { expiresAt: new Date(NOW.getTime() + x.approval * 1000) },
-        autoTrading: { on: x.auto, entriesToday: x.autoToday }, soldAtLossLast30d: [],
+        autoTrading: { on: x.auto, entriesToday: x.autoToday }, dayTrades: x.dayTrades, soldAtLossLast30d: [],
       };
       return { p, s, limits, ceilings: x.ceilings };
     }),
@@ -515,6 +623,12 @@ describe("checkEntry (properties)", () => {
         expect(s.last24h.orders).toBeLessThan(limits.maxOrdersPer24h);
         expect(s.ordersLast10m).toBeLessThan(limits.maxOrdersPer10m);
         expect(s.last24h.realizedLossCents * 10_000).toBeLessThan(s.equityCents * limits.maxDailyLossBps + 10_000);
+        // Day trades: not a symbol traded today, and room for this buy among the
+        // possible day trades, counting today's open buys.
+        const dt = s.dayTrades;
+        expect(dt.boughtToday.includes(p.symbol) || dt.soldToday.includes(p.symbol)).toBe(false);
+        const open = dt.boughtToday.filter((x) => !dt.soldToday.includes(x)).length;
+        expect(dt.count + open + 1).toBeLessThanOrEqual(limits.maxDayTrades);
         // Approval: yours and unexpired, or auto-trading within its daily count.
         const yours = s.approval !== null && s.approval.expiresAt > s.now;
         expect(o.auto).toBe(!yours);
@@ -558,17 +672,20 @@ describe("checkEntry (properties)", () => {
 });
 
 describe("checkExit (properties)", () => {
-  it("never sells more than held, and only when the quote confirms the exit inside the collar", () => {
+  it("never sells more than held, only when the quote confirms the exit inside the collar, and on the day of purchase only when severe", () => {
     let approved = 0;
+    let sameDaySales = 0;
     fc.assert(
       fc.property(
         fc.integer({ min: 0, max: 20 }), fc.integer({ min: 0, max: 25 }), fc.integer({ min: 100, max: 50_000 }),
         fc.integer({ min: -300, max: 300 }), fc.integer({ min: -300, max: 300 }), fc.constantFrom("stop" as const, "target" as const),
-        fc.integer({ min: 0, max: 30 }), rarely(8), limitsArb,
-        (held, qty, last, levelBps, limitBps, reason, age, open, limits) => {
+        fc.integer({ min: 0, max: 30 }), rarely(8), limitsArb, rarely(3), fc.integer({ min: -500, max: 3_000 }),
+        (held, qty, last, levelBps, limitBps, reason, age, open, limits, boughtToday, entryBps) => {
           const level = last + Math.round((last * levelBps) / 10_000);
           const p = { symbol: "TEST", quantity: qty, limitCents: Math.max(1, last + Math.round((last * limitBps) / 10_000)), reason, stopCents: level, targetCents: level };
-          const s = { now: NOW, symbolTradable: true, heldQuantity: held, exitOrderOpen: open, quote: { lastCents: last, bidCents: last, askCents: last, at: ago(age) } };
+          const entryCents = Math.max(1, level + Math.round((level * entryBps) / 10_000));
+          const s = { now: NOW, symbolTradable: true, heldQuantity: held, exitOrderOpen: open, quote: { lastCents: last, bidCents: last, askCents: last, at: ago(age) },
+            boughtToday, entryCents };
           const r = checkExit(p, s, { ok: true, limits });
           if (!r.ok) return;
           approved++;
@@ -577,10 +694,18 @@ describe("checkExit (properties)", () => {
           expect(open).toBe(false);
           expect(reason === "stop" ? last <= p.stopCents : last >= p.targetCents).toBe(true);
           expect(Math.abs(r.order.limitCents - last) * 10_000).toBeLessThanOrEqual(limits.collarBps * last);
+          // On the day of purchase only a severe stop-out sells.
+          if (boughtToday) {
+            sameDaySales++;
+            expect(reason).toBe("stop");
+            const distance = Math.max(0, entryCents - p.stopCents);
+            expect((entryCents - last) * 100 + 99).toBeGreaterThanOrEqual(distance * limits.sameDayStopPct);
+          }
         },
       ),
       { numRuns: 3_000 },
     );
     expect(approved).toBeGreaterThan(50);
+    expect(sameDaySales).toBeGreaterThan(0);
   });
 });

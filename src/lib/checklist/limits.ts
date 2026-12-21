@@ -42,6 +42,18 @@ const limitsShape = z
     earningsBlackoutDays: int(1, 14),
     /** The earnings calendar must have been fetched within this many days. */
     maxEarningsAgeDays: int(1, 7),
+    /**
+     * Possible day trades over the last 5 trading days: those made, plus each
+     * symbol bought today, which an emergency sale could still turn into one.
+     * The pattern-day-trader flag starts at 4, so 3 is the most allowed.
+     */
+    maxDayTrades: int(1, 3),
+    /**
+     * On the day of purchase a stop sells only when the loss from the purchase
+     * price reaches this percent of the planned stop distance (200 = twice).
+     * A smaller drop waits for the next trading day, so it isn't a day trade.
+     */
+    sameDayStopPct: int(150, 500),
   })
   .strict();
 
@@ -55,7 +67,7 @@ export const limitsSchema = limitsShape
 
 export type RiskLimits = z.infer<typeof limitsSchema>;
 
-/** Starting values, agreed 2026-12-19 (ARCHITECTURE.md open question 9); the earnings ones 2026-12-20. */
+/** Starting values, agreed 2026-12-19 (ARCHITECTURE.md open question 9); the earnings and day-trade ones 2026-12-20. */
 export const DEFAULT_LIMITS: RiskLimits = {
   riskPerTradeBps: 100,
   maxOrderCents: 10_000,
@@ -73,6 +85,8 @@ export const DEFAULT_LIMITS: RiskLimits = {
   autoMaxEntriesPerDay: 1,
   earningsBlackoutDays: 7,
   maxEarningsAgeDays: 4,
+  maxDayTrades: 2,
+  sameDayStopPct: 200,
 };
 
 /**
