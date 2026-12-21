@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from "no
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import { DAWN_TOOLS, PROMPT_VERSION, outputSchema, type AgentContext } from "./schema";
+import { DAWN_TOOLS, PROMPT_VERSION, outputSchema, promptVersionFor, type AgentContext } from "./schema";
 
 export interface AgentReply { raw: string; value: unknown; costUsd: number; sessionId: string | null }
 export interface AgentTransport {
@@ -48,7 +48,7 @@ export function claudeTransport(databaseUrl: string, command: string | string[] 
         command: process.execPath, args: [path.resolve("mcp-server/index.mjs"), file("context.json")],
         env: { DAWN_DATABASE_URL: databaseUrl },
       } } }));
-      const args = cliArguments(file("settings.json"), file("mcp.json"), maxUsd, model, promptText());
+      const args = cliArguments(file("settings.json"), file("mcp.json"), maxUsd, model, promptText(promptVersionFor(context.candidatePolicy)));
       let exitCode: number | null = null;
       const raw = await new Promise<string>((resolve, reject) => {
         const [bin, ...prefix] = Array.isArray(command) ? command : [command];

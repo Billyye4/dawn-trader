@@ -14,6 +14,23 @@ v2 changes only how the prompt is delivered and the shape of the history tool's 
 
 Estimate for one history call, from 100 made-up bars with float noise like a broker feed, at JSON length / 4: the v1 default (100 rows) was about 15,500 characters, roughly 3,900 tokens. The v2 default (60 bars) is about 2,750 characters, roughly 690 tokens. For the same 60 bars the compact form alone saves about 70% (about 2,330 to 690 tokens). These figures are estimates, not billed usage.
 
+## Research mode and prompt suggestions-v3 (2026-12-21)
+The first live run (2026-12-21) was skipped: 3 stocks passed the screen, but none passed the backtest gate, and `validation-v1` passes none. Research mode, behind `DAWN_AGENT_RESEARCH_MODE` (off by default), lets a run with no gated candidates fall back to the stocks that passed the screen but failed the gate.
+
+- **Candidates:** the same watchlist, quote and ATR checks as gated runs. Each candidate carries its `gateFailure`, and the frozen context records `candidatePolicy: "screen-only"`.
+- **Priority:** gated candidates always come first. Research mode never runs while one is usable.
+- **Prompt `suggestions-v3`:** used only by research-mode runs. It is v2 word for word, plus one paragraph:
+  - every candidate failed the historical backtest gate, and its `gateFailure` says why;
+  - that is expected, and not a reason to abstain on its own;
+  - abstain if the rest of the evidence is weak;
+  - these are research picks only.
+
+  A test checks the two match apart from that paragraph. Gated runs keep v2.
+- **Unchanged:** the tools, the gate hook, the CLI restrictions, the budget, pick validation, the baselines (drawn from the same research set) and scoring.
+- **Reporting:** the Agent page scores gated and research-mode runs in separate tables and never pools them. An unknown stored policy counts as research mode.
+- **Phase 5:** the checklist's gate rule blocks every research-mode stock.
+- **How results are judged:** pre-registered in [agent-research-mode.md](agent-research-mode.md).
+
 ## Cost policy
 Scheduled runs are disabled by default. Set DAWN_AGENT_ENABLED=true and restart only when ready for paid runs.
 Defaults: Sonnet, $10 monthly budget, $0.50 maximum reserved per run. These are engineering defaults, not measured optimal research spend. Adjust in .env; zero/negative budgets are rejected.
