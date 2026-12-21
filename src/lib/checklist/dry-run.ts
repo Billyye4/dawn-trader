@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@/generated/prisma/client";
 import { getReserve } from "@/lib/reserve";
 import { checkEntry, dollars, ENTRY_RULES, type EarningsKnowledge, type EntryResult, type EntryRule, type EntryState } from "./checklist";
+import { DAY_TRADE_WEEKDAYS, dayTradeActivity, type OrderRow } from "./day-trades";
 import type { Ceilings, ResolvedLimits } from "./limits";
 
 // The checklist as a dry run on each agent suggestion, for the inbox: what it
@@ -13,13 +14,14 @@ import type { Ceilings, ResolvedLimits } from "./limits";
 // quote's own time), regular hours, your approval, and the kill switch off.
 // Everything else is checked for real. The earnings rule uses the calendar as
 // fetched now, so a report date announced after the suggestion still counts.
+// The day-trade rule counts the order history as it stood at the quote's time.
 
 export const ASSUMED_RULES: ReadonlySet<EntryRule> = new Set(["killSwitch", "session", "approval"]);
 
 /** Suggested ceilings, used by the dry run while .env sets none (ARCHITECTURE.md open question 9). */
 export const SUGGESTED_CEILINGS: Ceilings = { maxOrderCents: 10_000, maxDailyOrderCents: 30_000 };
 
-/** The 15 documented rules, as the inbox names them. */
+/** The 16 documented rules, as the inbox names them. */
 export const RULE_LABELS: Partial<Record<EntryRule, string>> = {
   killSwitch: "Kill switch",
   session: "Trading session",
@@ -33,6 +35,7 @@ export const RULE_LABELS: Partial<Record<EntryRule, string>> = {
   concentration: "Share of the account in one symbol",
   symbolsHeld: "Number of symbols held",
   dailyLimits: "Orders and losses in 24 hours",
+  dayTrades: "Day trades",
   collar: "Price collar",
   throttle: "Orders in 10 minutes",
   approval: "Your approval",
@@ -51,6 +54,8 @@ export interface DryRunRows {
   reserveCents: number;
   /** The symbol's stored earnings calendar; null when it was never fetched. */
   earnings: EarningsKnowledge | null;
+  /** The account's order history; orders after the quote's time are ignored. */
+  orders: readonly OrderRow[];
 }
 
 export type DryRun =
@@ -93,6 +98,7 @@ export function dryRunEntry(rows: DryRunRows, limits: ResolvedLimits, envCeiling
     ordersLast10m: 0,
     approval: { expiresAt: new Date(q.ts.getTime() + 60_000) },
     autoTrading: { on: false, entriesToday: 0 },
+    dayTrades: dayTradeActivity(rows.orders, q.ts),
     soldAtLossLast30d: [],
   };
   const proposal = { symbol: s.symbol, limitCents: askCents || cents(q.last), stopCents: cents(s.stop), targetCents: cents(s.target) };
@@ -148,6 +154,7 @@ export async function loadDryRuns(db: PrismaClient, suggestions: readonly Sugges
   ]);
   const watchlist = watched.map((w) => w.symbol);
   const earnings = await loadEarnings(db, [...new Set(suggestions.map((s) => s.symbol))]);
+  const orders = await loadOrders(db, suggestions);
   const out = new Map<number, DryRun>();
   for (const s of suggestions) {
     const [quote, snapshot, screen] = await Promise.all([
@@ -159,7 +166,7 @@ export async function loadDryRuns(db: PrismaClient, suggestions: readonly Sugges
       s.run.screenRunId === null ? null
         : db.screenResult.findUnique({ where: { screenRunId_symbol: { screenRunId: s.run.screenRunId, symbol: s.symbol } }, select: { eligible: true } }),
     ]);
-    out.set(s.id, dryRunEntry({ suggestion: s, quote, snapshot, eligible: screen?.eligible ?? null, watchlist, reserveCents: reserve.amountCents, earnings: earnings.get(s.symbol) ?? null }, limits, envCeilings));
+    out.set(s.id, dryRunEntry({ suggestion: s, quote, snapshot, eligible: screen?.eligible ?? null, watchlist, reserveCents: reserve.amountCents, earnings: earnings.get(s.symbol) ?? null, orders }, limits, envCeilings));
   }
   return out;
 }
@@ -178,4 +185,18 @@ export async function loadEarnings(db: PrismaClient, symbols: readonly string[])
     out.set(c.symbol, { fetchedAt: c.fetchedAt, coveredFrom: c.fromDate, coveredThrough: c.throughDate, reportDates });
   }
   return out;
+}
+
+/**
+ * The order history the day-trade rule needs: from the window before the
+ * earliest suggestion on. Seven weekdays never span more than 11 calendar days.
+ */
+export async function loadOrders(db: PrismaClient, suggestions: readonly { priceObservedAt: Date }[]): Promise<OrderRow[]> {
+  if (suggestions.length === 0) return [];
+  const earliest = Math.min(...suggestions.map((s) => s.priceObservedAt.getTime()));
+  const lookbackDays = Math.ceil((DAY_TRADE_WEEKDAYS * 7) / 5) + 2;
+  return db.brokerOrder.findMany({
+    where: { createdAt: { gte: new Date(earliest - lookbackDays * 24 * 60 * 60_000) } },
+    select: { symbol: true, side: true, state: true, createdAt: true },
+  });
 }

@@ -202,6 +202,13 @@ The only component that can approve an order. Pure function: it takes the propos
 
 **Earnings-date rule (built 2026-12-20).** Rule 5 blocks a new entry when the symbol reports earnings from today through the blackout window (7 calendar days by default, at most 14), because a report can move the price past the stop overnight. Dates are US Eastern calendar dates. The worker stores the calendar in `EarningsEvent`, and the window each fetch covered per symbol in `EarningsCoverage`. The rule fails closed: no calendar, one fetched more than 4 days ago (`maxEarningsAgeDays`), or one that doesn't cover the whole window blocks too, since "no report found" only means something inside the window that was fetched. A fetch that returns a bad row for a symbol leaves that symbol's old coverage in place, so it goes stale and blocks rather than reading "no report" from bad data. Funds like SPY never report, so they pass once covered. Exits are never blocked by earnings. The dry run uses the calendar as fetched now. Both limits are editable like the others. The agent doesn't see earnings dates; giving them to it would be a challenger to test, not a change to the champion.
 
+**Day trades (built 2026-12-20).** Dawn avoids day trades: buying and selling the same stock on the same day. A small margin account with 4 or more in 5 trading days is flagged as a pattern day trader and restricted. Dawn is a swing trader, so a day trade would only happen by accident, when a stop or target is hit on the day of purchase. Two rules prevent that:
+
+- **Entry rule 13** blocks buying a symbol already bought or sold today. Otherwise it counts possible day trades: those made in the last 5 trading days, plus each symbol bought today and not yet sold, since an emergency sale (below) could still make it one. Another buy must keep that within the budget (`maxDayTrades`, 2 by default, at most 3). Counting today's buys ahead of time means a bad day can't push the count past the budget.
+- **The exit rule "Same day"** holds a sale on the day of purchase until the next trading day, unless the loss is severe: the price is at or below the purchase price minus `sameDayStopPct` of the planned stop distance (200%, twice the distance, by default; 150 to 500). Example: bought at $10.00 with the stop at $9.50; the stop sells that day only at $9.00 or below. A target is never sold on the day of purchase. On later days exits work as before, so a stop still crossed at the next open sells then.
+
+Day trades are counted from the account's order history as Dawn reads it with each portfolio refresh (`BrokerOrder`, `day-trades.ts`), including orders you placed yourself. A filled buy and a filled sell of one symbol on one ET date count once per pair. Dawn knows weekends but not market holidays, so "5 trading days" is read as the last 7 weekdays, a slight overcount. The history has each order's creation time, not its fill time; the executor will record fills. Robinhood shows its own day-trade count in the app, which is the official one. The rules on pattern day trading may change; the budget is editable.
+
 **Entry rules, in order:**
 
 1. Kill switch is off.
@@ -216,15 +223,16 @@ The only component that can approve an order. Pure function: it takes the propos
 10. Concentration: the position after fill stays under the maximum share of equity.
 11. Distinct symbols held under the maximum. Buying more of a symbol already held uses no new slot; rule 10 still caps its size (changed from an open-position count, 2026-12-19).
 12. Realized loss and order count over the last 24 hours under their limits.
-13. **Price collar:** the limit price is within a set percentage of the last trade, so a bad quote or a bug can't send an order far from the market (SEC Rule 15c3-5's erroneous-order control).
-14. **Throttle:** fewer than a set number of orders in the last 10 minutes, on top of the 24-hour count.
-15. Your approval exists and has not expired, or auto-trading is on and the entry is within the auto-trading limits (below).
+13. **Day trades:** the symbol wasn't bought or sold earlier today, and possible day trades stay within the budget (see "Day trades" above; added 2026-12-20).
+14. **Price collar:** the limit price is within a set percentage of the last trade, so a bad quote or a bug can't send an order far from the market (SEC Rule 15c3-5's erroneous-order control).
+15. **Throttle:** fewer than a set number of orders in the last 10 minutes, on top of the 24-hour count.
+16. Your approval exists and has not expired, or auto-trading is on and the entry is within the auto-trading limits (below).
 
 **Entry warnings** are shown in the inbox but don't block the order:
 
 - **Wash sale:** the symbol was sold at a loss in the last 30 days. Buying it back now means that loss can't be deducted yet (see Stats and taxes).
 
-**Exit rules:** position is held, quantity does not exceed what is held, a fresh quote confirms the stop or target was crossed, the exit's limit price passes the price collar, and no exit order for it is already open.
+**Exit rules:** position is held, quantity does not exceed what is held, a fresh quote confirms the stop or target was crossed, on the day of purchase only a severe stop-out sells (see "Day trades" above), the exit's limit price passes the price collar, and no exit order for it is already open.
 
 A failed rule blocks the order and is written to `RiskEvent`. There is no override path in code; changing a limit is done in the risk panel and is itself logged.
 
@@ -266,6 +274,8 @@ Takes a checklist-approved order and submits exactly that.
 Runs in the worker whenever any session that can trade a held position is open, every minute or so. For each open position it fetches a fresh quote, checks it against the stored stop and target, and sends an exit through the exit checklist and executor. Exits do not wait for your approval.
 
 Because it runs locally, it only protects positions while the machine is on. The Robinhood MCP supports stop market and stop limit orders, so each entry also gets a broker-side stop, and protection doesn't depend on this process. Whether stops are accepted outside regular hours is still open.
+
+On the day of purchase the exit checklist holds ordinary stop-outs and targets until the next trading day (see "Day trades" under the checklist). The broker-side stop follows the same rule: on the day of purchase it sits at the severe level, and the monitor moves it to the normal stop at the next regular-session open. That keeps the position protected against a collapse even with the machine off, without an ordinary dip becoming a day trade.
 
 ### 9. Dashboard
 
@@ -607,7 +617,7 @@ dawn-trader/
 | 3. Screen and backtest | Indicators, rule set, backtest gate with costs and holdout, screener view, replay | Every watchlist symbol shows a score, a hit-rate range, and why it passed or failed | Released in 0.4.0. Automated tests and manual demo checks pass, including run-selection fixes; real-data research and rule adoption remain pending |
 | 4. Agent, suggestions only | Runner, tool server, inbox, scoring, baseline picks, cost limit | Suggestions accumulate with scores next to the baselines; nothing can execute | Released in 0.5.0. Synthetic tests and demo fixtures pass; the first live-model run and a real-data track record are pending, and the strict validation gate is expected to block most symbols. 0.5.1 adds the unknown-order check and trade approvals reading (see Security > Account), the cash reserve and goal panel, the research list and the pre-registered `trend-v1` cross-check (no edge shown), the worker watchdog, and the development practices (`audit:all`, tests before push, pre-registration, property tests) |
 | 4b. Earnings scoring | Cycle goal on Today (done), dollar scoring of picks, champion and challenger loop (see "Earnings scoring and self-improvement") | Picks show dollar results next to the baselines, and a challenger can be shadowed and promoted with your approval | Goal panel built; the rest waits for open question 5 |
-| 5. Live with guardrails | Checklist with property tests, approvals, executor, exit monitor, kill switch, notifications, P/L stats, then auto-trading | One small approved entry and its exit go end to end and show on the chart and in the stats; auto-trading comes last in the phase, off by default | Started: the checklist and its starting limits are built and tested, including the earnings-date rule and the weekday earnings calendar fetch, and the inbox shows a dry run of it on each agent suggestion. Nothing can send an order. Live use waits for a few weeks of phase 4 scores and a rule set that passes validation |
+| 5. Live with guardrails | Checklist with property tests, approvals, executor, exit monitor, kill switch, notifications, P/L stats, then auto-trading | One small approved entry and its exit go end to end and show on the chart and in the stats; auto-trading comes last in the phase, off by default | Started: the checklist and its starting limits are built and tested, including the earnings-date rule and the weekday earnings calendar fetch, and the day-trade rules (a budget on buys, and no ordinary sale on the day of purchase), and the inbox shows a dry run of it on each agent suggestion. Nothing can send an order. Live use waits for a few weeks of phase 4 scores and a rule set that passes validation |
 | 6. Polish | Electron shell, tax view, finished demo mode, README, screenshots or demo video, full CI | Ready to show in an interview | Not started |
 
 Phase 5 does not start until the checklist tests pass and a few weeks of phase 4 scores exist.
