@@ -9,7 +9,8 @@ import { Empty, Panel } from "@/components/screen";
 import { money, signedPercent } from "@/lib/format";
 import { dollars } from "@/lib/checklist/checklist";
 import { approvedLine, loadDryRuns, summarize, type DryRun, type Mark } from "@/lib/checklist/dry-run";
-import { ceilingsFrom, resolveLimits } from "@/lib/checklist/limits";
+import { ceilingsFrom } from "@/lib/checklist/limits";
+import { loadLimits } from "@/lib/checklist/limit-store";
 export const metadata: Metadata = { title: "Inbox · Dawn" };
 export default function InboxPage() {
   return <Suspense fallback={<p aria-busy="true">Loading suggestions...</p>}><Inbox /></Suspense>;
@@ -21,7 +22,7 @@ async function Inbox() {
     include: { scores: { orderBy: { horizonDays: "asc" } }, run: true },
   });
   const ceilings = ceilingsFrom(env);
-  const runs = await loadDryRuns(db, picks, resolveLimits(), ceilings);
+  const runs = await loadDryRuns(db, picks, await loadLimits(db, new Date()), ceilings);
   const summary = summarize([...runs.values()]);
   return <div className="flex flex-col gap-7">
     <h1 className="text-[40px] font-light tracking-tight">Suggestions</h1>

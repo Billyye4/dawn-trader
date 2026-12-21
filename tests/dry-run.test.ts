@@ -5,6 +5,7 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { approvedLine, cents, dryRunEntry, loadDryRuns, loadEarnings, loadOrders, RULE_LABELS, summarize, SUGGESTED_CEILINGS, type DryRun, type DryRunRows } from "@/lib/checklist/dry-run";
 import { resolveLimits } from "@/lib/checklist/limits";
+import { loadLimits } from "@/lib/checklist/limit-store";
 import { seedAgentDemo } from "@/lib/demo/agent-seed";
 import { testDb } from "./helpers/db";
 
@@ -198,6 +199,7 @@ describe("loadDryRuns", () => {
     await db.earningsEvent.deleteMany();
     await db.earningsCoverage.deleteMany();
     await db.brokerOrder.deleteMany();
+    await db.riskLimitChange.deleteMany();
   });
 
   async function fixture(o: { onWatchlist?: boolean; eligible?: boolean; snapshotAt?: Date; quoteAt?: Date } = {}) {
@@ -244,6 +246,26 @@ describe("loadDryRuns", () => {
     await db.cashReserve.upsert({ where: { id: 1 }, create: { id: 1, amountCents: 45_000, dueDay: 20, remindDays: 3 }, update: { amountCents: 45_000 } });
     expect((await loadDryRuns(db, [s], LIMITS, null)).get(s.id)).toMatchObject({ result: { rule: "orderValue" } });
     await db.cashReserve.deleteMany();
+  });
+
+  it("uses the stored limits in force, not pending ones (the inbox loads them this way)", async () => {
+    const s = await fixture();
+    // Lowered to $10 at once: a $20 share no longer fits. A raise to $500 waits for the open.
+    await db.riskLimitChange.createMany({ data: [
+      { key: "autoMaxOrderCents", oldValue: 5_000, newValue: 1_000, riskier: false, requestedAt: AT, effectiveAt: AT },
+      { key: "maxOrderCents", oldValue: 10_000, newValue: 1_000, riskier: false, requestedAt: AT, effectiveAt: AT },
+      { key: "riskPerTradeBps", oldValue: 100, newValue: 300, riskier: true, requestedAt: AT, effectiveAt: new Date("2027-01-06T14:30:00Z") },
+    ] });
+    const limits = await loadLimits(db, AT);
+    expect(limits).toMatchObject({ ok: true, limits: { maxOrderCents: 1_000, riskPerTradeBps: 100 } });
+    expect((await loadDryRuns(db, [s], limits, null)).get(s.id)).toMatchObject({ result: { rule: "size", detail: expect.stringContaining("per-order maximum of $10.00") } });
+  });
+
+  it("blocks every entry when a stored limit is invalid", async () => {
+    const s = await fixture();
+    await db.riskLimitChange.create({ data: { key: "maxDayTrades", oldValue: 2, newValue: 9, riskier: true, requestedAt: AT, effectiveAt: AT } });
+    const r = (await loadDryRuns(db, [s], await loadLimits(db, AT), null)).get(s.id)!;
+    expect(r.kind === "checked" && r.result).toMatchObject({ ok: false });
   });
 
   it("returns nothing for no suggestions", async () => {

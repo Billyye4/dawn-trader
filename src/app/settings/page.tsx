@@ -3,8 +3,19 @@ import { connection } from "next/server";
 import { Suspense } from "react";
 import { Panel } from "@/components/screen";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
+import { dayTradeActivity } from "@/lib/checklist/day-trades";
+import {
+  currentValues, effectiveOverrides, formatEt, formatLimit, LIMIT_KEYS, LIMIT_META, pendingChanges, toDisplay, isLimitKey, type LimitKey, type Unit,
+} from "@/lib/checklist/limit-edits";
+import { loadLimitChanges } from "@/lib/checklist/limit-store";
+import { ceilingsFrom, DEFAULT_LIMITS, resolveLimits } from "@/lib/checklist/limits";
 import { db } from "@/lib/db";
+import { env } from "@/lib/env";
+import { etWhen } from "@/lib/format";
 import { getReserve } from "@/lib/reserve";
+import { pinStatus } from "@/lib/security/pin";
+import { LimitsForm, type LimitRow } from "./LimitsForm";
+import { PinForm } from "./PinForm";
 import { ReserveForm } from "./ReserveForm";
 
 export const metadata: Metadata = { title: "Settings · Dawn" };
@@ -12,7 +23,6 @@ export const metadata: Metadata = { title: "Settings · Dawn" };
 const LATER = [
   { name: "Auto-trading", phase: "phase 5", what: "Off by default, with its own limits and track-record requirement." },
   { name: "Trading hours", phase: "phase 5", what: "Which sessions new entries may use. Exits run in every session." },
-  { name: "Risk limits", phase: "phase 5", what: "Each limit with its value and its use over the last 24 hours." },
   { name: "Notifications", phase: "phase 5", what: "Which events notify you." },
 ];
 
@@ -33,6 +43,16 @@ export default function SettingsPage() {
         </p>
         <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}>
           <Reserve />
+        </Suspense>
+      </Panel>
+      <Panel title="Risk limits" labelledBy="limits">
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          The limits the phase 5 checklist enforces on every order; the inbox dry run uses them too. Lowering risk applies at
+          once. Raising it needs your PIN and takes effect at the next regular-session open, so a riskier change never lands
+          mid-session. Every change is kept below.
+        </p>
+        <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}>
+          <RiskLimits />
         </Suspense>
       </Panel>
       <Panel title="Backups" labelledBy="backups">
@@ -62,4 +82,103 @@ async function Reserve() {
   const r = await getReserve(db);
   const amount = r.amountCents % 100 === 0 ? String(r.amountCents / 100) : (r.amountCents / 100).toFixed(2);
   return <ReserveForm amount={amount} dueDay={r.dueDay} remindDays={r.remindDays} />;
+}
+
+const AFFIX: Record<Unit, { prefix?: string; suffix?: string }> = {
+  dollars: { prefix: "$" },
+  percent: { suffix: "%" },
+  multiple: { suffix: "×" },
+  ratio: { suffix: "to 1" },
+  count: {},
+  days: { suffix: "days" },
+  seconds: { suffix: "seconds" },
+};
+
+async function RiskLimits() {
+  await connection();
+  const now = new Date();
+  const [changes, pin, snapshot, orders] = await Promise.all([
+    loadLimitChanges(db),
+    pinStatus(db, now),
+    db.portfolioSnapshot.findFirst({ orderBy: { ts: "desc" }, include: { positions: true } }),
+    db.brokerOrder.findMany({ where: { createdAt: { gte: new Date(now.getTime() - 12 * 86_400_000) } }, select: { symbol: true, side: true, state: true, createdAt: true } }),
+  ]);
+  const current = currentValues(changes, now);
+  const resolved = resolveLimits(effectiveOverrides(changes, now));
+  const pending = new Map(pendingChanges(changes, now).map((p) => [p.key, p]));
+  const ceilings = ceilingsFrom(env);
+
+  // Use now, where Dawn can already measure it.
+  const held = snapshot ? snapshot.positions.filter((p) => p.quantity > 0).length : null;
+  const ordersDay = orders.filter((o) => o.createdAt.getTime() >= now.getTime() - 86_400_000).length;
+  const usage: Partial<Record<LimitKey, string>> = {
+    maxSymbolsHeld: held === null ? "No account snapshot yet." : `Now: ${held} held.`,
+    maxDayTrades: `Now: ${dayTradeActivity(orders, now).count} in the last 5 trading days.`,
+    maxOrdersPer24h: `Now: ${ordersDay} in the agentic account in the last 24 hours.`,
+    maxDailyLossBps: "Realized losses are tracked once Dawn places orders (phase 5).",
+  };
+  const capped = (key: LimitKey) =>
+    ceilings && (key === "maxOrderCents" || key === "autoMaxOrderCents") && current[key] > ceilings.maxOrderCents
+      ? `Capped at the .env ceiling of ${formatLimit(key, ceilings.maxOrderCents)}.`
+      : null;
+
+  const rows: LimitRow[] = LIMIT_KEYS.map((key) => {
+    const meta = LIMIT_META[key];
+    const p = pending.get(key);
+    const note = [usage[key], capped(key)].filter(Boolean).join(" ");
+    return {
+      key, label: meta.label, help: meta.help, group: meta.group, current: current[key],
+      shown: toDisplay(key, current[key]), ...AFFIX[meta.unit],
+      defaultShown: toDisplay(key, DEFAULT_LIMITS[key]), defaultText: formatLimit(key, DEFAULT_LIMITS[key]),
+      pending: p ? { id: p.id, text: `${formatLimit(key, p.newValue)} from ${formatEt(p.effectiveAt)}` } : null,
+      note: note || null,
+    };
+  });
+  const recent = [...changes].sort((a, b) => b.id - a.id).slice(0, 10);
+  const statusOf = (c: (typeof changes)[number]) =>
+    c.cancelledAt ? "cancelled" : c.effectiveAt > now ? `pending until ${formatEt(c.effectiveAt)}` : "in effect";
+
+  return (
+    <div className="flex flex-col gap-6">
+      {!resolved.ok && (
+        <p role="alert" className="rounded-2xl bg-loss/12 px-4 py-3 text-sm">
+          The stored limits aren&apos;t valid, so the checklist blocks every entry: {resolved.problems.join("; ")}.
+        </p>
+      )}
+      <p className="text-sm text-muted-foreground">
+        {ceilings
+          ? <>Hard ceilings from .env: {formatLimit("maxOrderCents", ceilings.maxOrderCents)} per order and {formatLimit("maxOrderCents", ceilings.maxDailyOrderCents)} a day. Nothing here can go above them; changing them means editing .env and restarting.</>
+          : <>.env sets no hard ceilings (DAWN_MAX_ORDER_USD, DAWN_MAX_DAILY_ORDER_USD), so the checklist blocks every real order; the dry run uses the suggested $100 and $300.</>}
+      </p>
+      <LimitsForm rows={rows} pinSet={pin.set} pinLocked={pin.set && pin.lockedUntil ? `Locked after too many wrong PINs, until ${formatEt(pin.lockedUntil)}.` : null} />
+      <div className="flex flex-col gap-2">
+        <h3 className="text-sm font-medium">Recent changes</h3>
+        {recent.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No changes yet: every limit is at its default.</p>
+        ) : (
+          <ul className="flex flex-col gap-1 text-sm">
+            {recent.map((c) => (
+              <li key={c.id} className="flex flex-wrap gap-x-2">
+                <span className="text-muted-foreground">{etWhen(c.requestedAt, now)}</span>
+                <span>
+                  {isLimitKey(c.key)
+                    ? `${LIMIT_META[c.key].label}: ${formatLimit(c.key, c.oldValue)} → ${formatLimit(c.key, c.newValue)}`
+                    : `${c.key}: ${c.oldValue} → ${c.newValue}`}
+                </span>
+                <span className="text-muted-foreground">({c.riskier ? "riskier" : "safer"}, {statusOf(c)})</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <div className="flex flex-col gap-2">
+        <h3 className="text-sm font-medium">PIN</h3>
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          {pin.set ? "A PIN is set." : "No PIN yet. Set one to be able to raise limits."} 6 to 12 digits. Five wrong tries lock it
+          for 15 minutes. If you forget it, clear it from a terminal on this computer with <code>npm run pin:reset -- --yes</code>.
+        </p>
+        <PinForm pinSet={pin.set} />
+      </div>
+    </div>
+  );
 }
