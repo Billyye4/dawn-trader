@@ -51,7 +51,7 @@ async function Agent({ searchParams }: { searchParams: PageProps<"/agent">["sear
       })}
     </Panel>
     <Panel title="Recent runs" labelledBy="runs">
-      {!runs.length ? <Empty title="No runs logged">The worker checks the pre-open and midday slots on weekdays. It skips empty candidate sets without starting Claude.</Empty> :
+      {!runs.length ? <Empty title="No runs logged">The worker checks the pre-open and midday slots on trading days. It skips empty candidate sets without starting Claude.</Empty> :
       <ul className="space-y-4">{runs.map(r => <li key={r.id} aria-current={String(r.id) === params.run ? "true" : undefined} className="text-sm">
         <p className="font-medium">#{r.id} · {r.status} · {POLICY_LABEL[policyOf(r.candidatePolicy)]} · {r.startedAt.toISOString()} · {r._count.suggestions} picks including baselines</p>
         <p className="text-muted-foreground">{r.detail ?? r.promptVersion} · {r.costUsd === null ? "cost unresolved; reserved $" + (r.reservedCents / 100).toFixed(2) : "$" + r.costUsd.toFixed(4)}</p>
