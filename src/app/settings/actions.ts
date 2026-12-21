@@ -1,9 +1,13 @@
 "use server";
 
 import { refresh } from "next/cache";
+import { z } from "zod";
+import { formatEt, formatLimit, fromDisplay, LIMIT_KEYS, LIMIT_META, planCancel, planEdit, type LimitKey } from "@/lib/checklist/limit-edits";
+import { applyPlan, cancelPending, loadLimitChanges } from "@/lib/checklist/limit-store";
 import { db } from "@/lib/db";
 import { reserveInput, setReserve } from "@/lib/reserve";
 import { assertSession, SessionError } from "@/lib/security/action-guard";
+import { changePin, checkPin, pinStatus, setFirstPin } from "@/lib/security/pin";
 
 // Changes to the cash reserve from Settings. Like every Server Action, it
 // checks the session and validates its own input before touching the database.
@@ -13,14 +17,22 @@ import { assertSession, SessionError } from "@/lib/security/action-guard";
 // the risk-limit rule: PIN, effective at the next session (ARCHITECTURE.md).
 
 export type ReserveState = { ok: boolean; message: string } | null;
+export type ActionState = ReserveState;
 
-export async function saveReserve(_prev: ReserveState, formData: FormData): Promise<ReserveState> {
+/** The session check every action starts with: a message when it fails, null when it passes. */
+async function sessionProblem(): Promise<ActionState> {
   try {
     await assertSession();
+    return null;
   } catch (err) {
     if (err instanceof SessionError) return { ok: false, message: err.message };
     throw err;
   }
+}
+
+export async function saveReserve(_prev: ReserveState, formData: FormData): Promise<ReserveState> {
+  const denied = await sessionProblem();
+  if (denied) return denied;
   const parsed = reserveInput.safeParse({
     amount: formData.get("amount"),
     dueDay: formData.get("dueDay"),
@@ -34,4 +46,76 @@ export async function saveReserve(_prev: ReserveState, formData: FormData): Prom
   refresh();
   const dollars = (amount / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
   return { ok: true, message: `Saved: ${dollars} reserved, due on day ${dueDay} of each month.` };
+}
+
+// ---- Risk limits ----
+//
+// Safer changes apply at once with no PIN. Riskier ones need the PIN and take
+// effect at the next regular-session open (ARCHITECTURE.md, "Approvals and
+// limits"). Each change is appended to RiskLimitChange.
+
+const list = (items: string[]) => items.join("; ");
+
+export async function saveLimits(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const denied = await sessionProblem();
+  if (denied) return denied;
+  const now = new Date();
+  const submitted: Partial<Record<LimitKey, number>> = {};
+  for (const key of LIMIT_KEYS) {
+    const raw = formData.get(key);
+    if (raw === null) continue;
+    const value = typeof raw === "string" ? fromDisplay(key, raw) : null;
+    if (value === null) {
+      const decimals = ["dollars", "percent", "multiple", "ratio"].includes(LIMIT_META[key].unit) ? " with up to 2 decimals" : " as a whole number";
+      return { ok: false, message: `${LIMIT_META[key].label}: enter a number${decimals}.` };
+    }
+    submitted[key] = value;
+  }
+  const plan = planEdit(await loadLimitChanges(db), submitted, now);
+  if (!plan.ok) return { ok: false, message: plan.problems.join(" ") };
+  if (plan.changes.length === 0) return { ok: true, message: "No change." };
+  if (plan.needsPin) {
+    const check = await checkPin(db, formData.get("pin"), now);
+    if (!check.ok) return { ok: false, message: `Nothing saved. ${check.message}` };
+  }
+  await applyPlan(db, plan, now);
+  refresh();
+  const safer = plan.changes.filter((c) => !c.riskier).map((c) => `${LIMIT_META[c.key].label} ${formatLimit(c.key, c.newValue)}`);
+  const riskier = plan.changes.filter((c) => c.riskier).map((c) => `${LIMIT_META[c.key].label} ${formatLimit(c.key, c.newValue)}`);
+  const parts = ["Saved."];
+  if (safer.length) parts.push(`In effect now: ${list(safer)}.`);
+  if (riskier.length) parts.push(`From ${formatEt(plan.opensAt)}: ${list(riskier)}.`);
+  return { ok: true, message: parts.join(" ") };
+}
+
+const idInput = z.coerce.number().int().positive();
+
+/** Cancels a pending (riskier) change. Cancelling is the safer direction, so it needs no PIN. */
+export async function cancelPendingLimit(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const denied = await sessionProblem();
+  if (denied) return denied;
+  const id = idInput.safeParse(formData.get("id"));
+  if (!id.success) return { ok: false, message: "That change couldn't be found." };
+  const now = new Date();
+  const plan = planCancel(await loadLimitChanges(db), id.data, now);
+  if (!plan.ok) return { ok: false, message: plan.problems.join(" ") };
+  const cancelled = await cancelPending(db, id.data, now);
+  if (!cancelled) return { ok: false, message: "That change isn't pending any more." };
+  refresh();
+  return { ok: true, message: "Cancelled. The current value stays." };
+}
+
+/** Sets the first PIN, or changes it after checking the current one. */
+export async function savePin(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const denied = await sessionProblem();
+  if (denied) return denied;
+  const now = new Date();
+  const next = formData.get("newPin");
+  const confirm = formData.get("confirmPin");
+  if (typeof next !== "string" || typeof confirm !== "string") return { ok: false, message: "Enter the new PIN twice." };
+  if (next !== confirm) return { ok: false, message: "The two new PINs don't match." };
+  const status = await pinStatus(db, now);
+  const result = status.set ? await changePin(db, formData.get("currentPin"), next, now) : await setFirstPin(db, next, now);
+  if (result.ok) refresh();
+  return result;
 }

@@ -302,3 +302,46 @@ model EarningsCoverage {
   throughDate String // YYYY-MM-DD, US Eastern, inclusive
   fetchedAt   DateTime
 }
+
+// Edits to the checklist's risk limits (src/lib/checklist/limits.ts), appended
+// and never edited except to cancel a pending one. A safer change takes effect
+// when it's saved; a riskier one at the next regular-session open, after the
+// PIN. The values in force are the latest change per limit that has taken
+// effect and wasn't cancelled; with none, the default applies.
+model RiskLimitChange {
+  id          Int       @id @default(autoincrement())
+  requestedAt DateTime
+  key         String // a key of RiskLimits, e.g. "maxOrderCents"
+  oldValue    Float
+  newValue    Float // in stored units: cents, basis points, counts
+  riskier     Boolean
+  effectiveAt DateTime
+  cancelledAt DateTime? // the only field ever updated
+
+  @@index([key, effectiveAt])
+}
+
+// The PIN for riskier actions, as a salted scrypt hash (src/lib/security/pin.ts).
+// At most one row (id 1). The PIN itself is never stored.
+model PinCredential {
+  id             Int       @id // always 1
+  hash           String
+  salt           String
+  costN          Int
+  costR          Int
+  costP          Int
+  setAt          DateTime
+  failedAttempts Int       @default(0)
+  lockedUntil    DateTime?
+}
+
+// Security-relevant events (PIN set, changed, reset, wrong, locked), appended
+// and never edited. Never holds a PIN or any secret.
+model SecurityEvent {
+  id     Int      @id @default(autoincrement())
+  ts     DateTime
+  kind   String
+  detail String?
+
+  @@index([ts])
+}
