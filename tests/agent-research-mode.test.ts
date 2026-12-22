@@ -1,4 +1,4 @@
-// Research mode (docs/research/agent-research-mode.md): when no stock passes
+// Research mode (docs/research/agent-research-mode-v2.md): when no stock passes
 // the backtest gate, the agent may pick from those that passed the screen
 // only, labelled and scored apart. All symbols and prices are made up.
 
@@ -135,7 +135,7 @@ describe("running in research mode", () => {
     expect(run).toMatchObject({ status: "ok", candidatePolicy: "screen-only", promptVersion: "suggestions-v3" });
     expect(transport.mock.calls[0][0].candidatePolicy).toBe("screen-only");
     const saved = await db.suggestion.findMany({ where: { agentRunId: run.id } });
-    expect(saved.map((s) => s.source).sort()).toEqual(["agent", "random", "top_score"]);
+    expect(saved.map((s) => s.source).sort()).toEqual(["agent", "random", "strongest_trend"]);
     expect(saved.every((s) => ["FICTA", "FICTB"].includes(s.symbol))).toBe(true);
     expect((run.context as { candidatePolicy?: string }).candidatePolicy).toBe("screen-only");
   });
@@ -256,7 +256,14 @@ describe("the Agent page comparison", () => {
     expect(rows).toHaveLength(9);
     expect(rows.find((r) => r.source === "agent" && r.days === 5)).toEqual({ source: "agent", days: 5, scored: 2, positiveShare: 0.5, meanExcessPct: 0.5 });
     expect(rows.find((r) => r.source === "random" && r.days === 1)).toMatchObject({ scored: 1, positiveShare: 0, meanExcessPct: 0 });
-    expect(rows.find((r) => r.source === "top_score" && r.days === 20)).toMatchObject({ scored: 0, positiveShare: null, meanExcessPct: null });
+    expect(rows.find((r) => r.source === "strongest_trend" && r.days === 20)).toMatchObject({ scored: 0, positiveShare: null, meanExcessPct: null });
+  });
+
+  it("ignores a leftover top_score row and never counts it as strongest trend", () => {
+    const rows = comparisonRows([score("gated", "top_score", 5, 9), score("gated", "strongest_trend", 5, 1)]);
+    expect(rows).toHaveLength(9);
+    expect(rows.find((r) => r.source === "strongest_trend" && r.days === 5)).toMatchObject({ scored: 1, meanExcessPct: 1 });
+    expect(rows.reduce((n, r) => n + r.scored, 0)).toBe(1);
   });
 
   it("never pools research-mode scores with gated ones", () => {

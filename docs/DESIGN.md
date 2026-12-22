@@ -100,7 +100,7 @@ Two tabs.
 
 - Runs: time, survivors in, proposals out, cost, status, and a link to the raw output.
 - This month's Claude spend against the budget.
-- Agent picks against the top-score and random baselines, at 1, 5, and 20 days.
+- Agent picks against the strongest-trend and random baselines, at 1, 5, and 20 days, and how many picks had more than one stock to choose from.
 
 ### Audit
 

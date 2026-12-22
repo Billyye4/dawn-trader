@@ -7,7 +7,7 @@ import { budgetUsage } from "@/lib/agent/budget";
 import { Panel, Empty } from "@/components/screen";
 import { signedPercent } from "@/lib/format";
 import { POLICIES, POLICY_LABEL, policyOf } from "@/lib/agent/policy";
-import { comparisonByPolicy } from "@/lib/agent/comparison";
+import { comparisonByPolicy, SOURCE_LABEL } from "@/lib/agent/comparison";
 import { loadPractice } from "@/lib/approvals/practice";
 import { loadDollarScores } from "@/lib/agent/dollars";
 import { readPretendCents } from "@/lib/agent/pretend-cookie";
@@ -58,9 +58,10 @@ async function Agent({ searchParams }: { searchParams: PageProps<"/agent">["sear
           <div className="overflow-x-auto"><table className="w-full text-sm"><caption className="sr-only">{POLICY_LABEL[policy]}: scored suggestions by source and horizon</caption>
             <thead><tr>{["Source", "Horizon", "Scored", "Positive excess", "Mean excess"].map(h => <th key={h} className="px-3 py-2 text-left font-medium">{h}</th>)}</tr></thead>
             <tbody>{tables[policy].map(row =>
-              <tr key={row.source + row.days}><td className="px-3 py-2">{row.source.replace("_", " ")}</td><td>{row.days} sessions</td><td>{row.scored}</td><td>{row.positiveShare === null ? "—" : (100 * row.positiveShare).toFixed(0) + "%"}</td><td>{row.meanExcessPct === null ? "pending" : signedPercent(row.meanExcessPct / 100)}</td></tr>)}</tbody></table></div>
+              <tr key={row.source + row.days}><td className="px-3 py-2">{SOURCE_LABEL[row.source]}</td><td>{row.days} sessions</td><td>{row.scored}</td><td>{row.positiveShare === null ? "—" : (100 * row.positiveShare).toFixed(0) + "%"}</td><td>{row.meanExcessPct === null ? "pending" : signedPercent(row.meanExcessPct / 100)}</td></tr>)}</tbody></table></div>
         </div>;
       })}
+      <p className="text-sm text-muted-foreground">&quot;Strongest trend&quot; is a simple rule for the agent to beat: the stock furthest above its 50-day average, measured in its own usual daily swings. It hasn&apos;t been tested as a way to trade.</p>
     </Panel>
     <DollarPanel scores={dollars} amountCents={amountCents} />
     <PracticePanel result={practice} />

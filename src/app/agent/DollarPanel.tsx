@@ -28,8 +28,9 @@ export function DollarPanel({ scores, amountCents }: { scores: DollarScores; amo
             </p>
             {policy === "screen-only" && (
               <p className="text-xs text-muted-foreground">
-                {scores.checkPicks} of {CHECK_PICKS} picks scored for the research check, which runs at {CHECK_PICKS} picks or
-                on {CHECK_DATE_TEXT}. These dollars don&apos;t count toward its verdict.
+                {scores.checkPicks} of {CHECK_PICKS} picks scored for the research check, {scores.checkPicksWithChoice} of them with more
+                than one stock to choose from. It runs at {CHECK_PICKS} picks or on {CHECK_DATE_TEXT}. These dollars don&apos;t
+                count toward its verdict.
               </p>
             )}
             <div className="overflow-x-auto">

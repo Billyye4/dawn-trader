@@ -97,7 +97,7 @@ For issues, branches, review, and PRs, see [CONTRIBUTING.md](CONTRIBUTING.md). D
 
 ## Phase 4
 
-Inbox shows agent suggestions only; Agent shows run status, costs/reservations, and 1/5/20-session results against top-score and random baselines. Approving a pick doesn't send an order yet.
+Inbox shows agent suggestions only; Agent shows run status, costs/reservations, and 1/5/20-session results against strongest-trend and random baselines. Approving a pick doesn't send an order yet.
 
 The agent is off by default, and is always disabled on a demo database. To enable real, paid research after the worker has collected prices and a current screen has eligible candidates, set these in .env and restart:
 
@@ -108,7 +108,7 @@ DAWN_AGENT_MONTHLY_USD="10"
 DAWN_AGENT_MAX_RUN_USD="0.50"
 ```
 
-**Research mode.** While no stock passes the backtest gate, every agent run is skipped, so no track record builds. Set `DAWN_AGENT_RESEARCH_MODE="true"` to let the agent pick from the stocks that pass the quant screen instead. Those runs are labelled "Research mode (failed the gate)", scored in their own table on the Agent page, and blocked by the checklist like any stock that fails the gate. How their results will be judged is fixed in advance in [docs/research/agent-research-mode.md](docs/research/agent-research-mode.md). It adds a migration (`agent_candidate_policy`): back up, then run `node node_modules/prisma/build/index.js migrate deploy`, or Agent and Inbox fail to load.
+**Research mode.** While no stock passes the backtest gate, every agent run is skipped, so no track record builds. Set `DAWN_AGENT_RESEARCH_MODE="true"` to let the agent pick from the stocks that pass the quant screen instead. Those runs are labelled "Research mode (failed the gate)", scored in their own table on the Agent page, and blocked by the checklist like any stock that fails the gate. How their results will be judged is fixed in advance in [docs/research/agent-research-mode-v2.md](docs/research/agent-research-mode-v2.md). It adds a migration (`agent_candidate_policy`): back up, then run `node node_modules/prisma/build/index.js migrate deploy`, or Agent and Inbox fail to load.
 
 Run on demand with `npm run agent` or the Agent button. The worker checks the pre-open and midday slots. `npm run agent -- --score` scores pending horizons without calling Claude. `npm run agent -- --check` checks, for free, that the installed Claude CLI accepts the agent's arguments; run it after updating the CLI. Fresh candidate and SPY quotes are required; missing, stale, or ineligible inputs are logged as skipped.
 
@@ -158,7 +158,7 @@ Settings > Risk limits shows each limit the checklist enforces, in dollars, perc
 
 ## Dollar scoring
 
-Agent and Today show what the agent's picks would have made with a pretend $100 in each one, next to the top-score and random picks and SPY. Each pick is held for 5 trading days and an estimated 0.20% trading cost is taken off. Nothing is bought, and a small number of picks says very little, so the count is always shown. Change the amount in Settings > Dollar scoring; it's saved in your browser and never affects the agent, your limits or an order.
+Agent and Today show what the agent's picks would have made with a pretend $100 in each one, next to the strongest-trend and random picks and SPY. Each pick is held for 5 trading days and an estimated 0.20% trading cost is taken off. Nothing is bought, and a small number of picks says very little, so the count is always shown. Change the amount in Settings > Dollar scoring; it's saved in your browser and never affects the agent, your limits or an order.
 
 ## Cash reserve
 

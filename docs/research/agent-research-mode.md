@@ -58,7 +58,7 @@ It feeds the `trend-v2` / `validation-v2` decision that was paused on 2026-12-19
 
 ## Result
 
-Not run yet.
+**Closed without running, 2026-12-22.** Replaced by [`agent-research-mode-v2`](agent-research-mode-v2.md) before any pick had been saved, so nothing was measured. The "top score" comparison didn't work: every stock that passes the screen scores 100, so it was always a tie, settled alphabetically. v2 uses the strongest trend instead.
 
 <!--
 After the run, replace "Not run yet." with: the date, the query, the numbers

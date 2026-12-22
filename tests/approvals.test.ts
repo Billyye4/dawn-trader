@@ -111,7 +111,7 @@ describe("what can be approved", () => {
     expect(approvalCeilings({ DATABASE_URL: "file:./data/demo.db" })).toEqual(CEILINGS);
   });
 
-  it.each([["a research pick", { policy: "screen-only" }], ["a pick with an unknown policy", { policy: "something-new" }], ["a baseline", { source: "random" }], ["the top-score baseline", { source: "top_score" }]])(
+  it.each([["a research pick", { policy: "screen-only" }], ["a pick with an unknown policy", { policy: "something-new" }], ["a baseline", { source: "random" }], ["the strongest-trend baseline", { source: "strongest_trend" }]])(
     "never %s, even with a forged request and the right PIN", async (_name, over) => {
       await setFirstPin(db, PIN, NOW);
       const { id } = await addPick(db, over);

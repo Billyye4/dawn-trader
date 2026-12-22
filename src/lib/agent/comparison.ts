@@ -6,7 +6,10 @@ import type { CandidatePolicy } from "./schema";
 // positive excess return over the benchmark, and the mean excess. Pure, so
 // the split by policy can be tested without the page.
 
-export const SOURCES = ["agent", "top_score", "random"] as const;
+export const SOURCES = ["agent", "strongest_trend", "random"] as const;
+export const SOURCE_LABEL: Record<(typeof SOURCES)[number], string> = {
+  agent: "Agent", strongest_trend: "Strongest trend", random: "Random",
+};
 export const HORIZONS = [1, 5, 20] as const;
 
 export interface ScoreRow {
