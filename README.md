@@ -76,7 +76,7 @@ The app runs at http://127.0.0.1:3000 and listens on localhost only.
 | `npm run agent` | Request research suggestions; `-- --score` scores pending horizons without model calls |
 | `npm run screen` | Screen stored bars and persist both period backtests; `-- --as-of YYYY-MM-DD` creates a replay |
 | `npm run watchlist` | List the watchlist; `-- add SPY QQQ` or `-- remove QQQ` to change it. Up to 50 symbols, and none of the 75 stocks held back for research |
-| `npm run backup` | Back up now; `-- verify` checks the newest backup restores, `-- list` lists them |
+| `npm run backup` | Back up now, always to a new file (the newest 10 made by hand are kept, apart from the nightly ones); `-- verify` checks the newest backup restores, `-- list` lists them |
 | `npm run pin:reset -- --yes` | Clear a forgotten PIN, so you can set a new one in Settings > Risk limits. Only from a terminal on this computer; the reset is logged |
 | `npm run kill-switch` | Show whether the kill switch is on; `-- --on` turns it on when the dashboard is down. Turning it off needs your PIN, in Settings |
 | `npm run demo` | Rebuild the demo database and start the app on it at port 3001; `-- --seed-only` just rebuilds it |

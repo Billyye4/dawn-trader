@@ -41,6 +41,7 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ### Fixed
 
+- **`npm run backup` could skip the backup you asked for.** It made one copy a day, so if the nightly one already existed it saved nothing, and the backup before a migration could be most of a day old. It now always makes a fresh copy, `dawn-manual-<date>-<time>.db`. The newest 10 are kept, apart from the 30 nightly ones, and a copy made by hand never replaces or stands in for a nightly one.
 - **A stock held back for research could be added to the watchlist.** Nothing stopped you from adding one of the 75 test stocks (`TEST_V2`), which would have shown its prices and picks before a rule was ready to be checked on it. Markets and `npm run watchlist` now refuse them and say why; the other symbols in the same request still go in.
 - **`npm run watchlist -- add` ignored the 50-symbol limit** that Markets enforces. Both now share one check, and a request that doesn't fit adds nothing.
 - **A stock added with old stored prices was screened on them.** The worker fetched prices straight away only for a symbol with none at all, so one from the research lists, or one added back after a while, waited for the next scheduled fetch, and a gap over two weeks was never filled. A symbol whose bars end before SPY's is now brought up to date on the next tick, and every bar fetch reaches back far enough to leave no gap.
