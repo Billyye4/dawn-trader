@@ -3,7 +3,7 @@ import { testDb } from "./helpers/db";
 import { runScreen } from "@/lib/screen/run";
 import { runAgent, baselineIndices, scheduledAgentKey, type AgentConfig } from "@/lib/agent/run";
 import { budgetUsage } from "@/lib/agent/budget";
-import { PROMPT_VERSION, validatePicks } from "@/lib/agent/schema";
+import { PROMPT_VERSION, validatePicks, type AgentContext } from "@/lib/agent/schema";
 import { cliArguments, promptText } from "@/lib/agent/cli";
 import { parseEnv } from "@/lib/env";
 import { turnOn } from "@/lib/kill-switch";
@@ -76,15 +76,74 @@ describe("audited suggestions-only runner", () => {
     expect((await runAgent(db, cfg, fake, now)).status).toBe("skipped");
     expect(fake).not.toHaveBeenCalled();
   });
-  it("atomically logs validated agent/top-score/random triplets and exact model cost", async () => {
+  it("atomically logs validated agent/strongest-trend/random triplets and exact model cost", async () => {
     await candidates();
     const run = await runAgent(db, cfg, fake, now);
     expect(run).toMatchObject({ status: "ok", costUsd: 0.1, sessionId: "fixture-session", runningSlot: null });
     const suggestions = await db.suggestion.findMany({ where: { agentRunId: run.id } });
-    expect(suggestions.map(s => s.source).sort()).toEqual(["agent", "random", "top_score"]);
+    expect(suggestions.map(s => s.source).sort()).toEqual(["agent", "random", "strongest_trend"]);
     expect(suggestions.every(s => s.status === "proposed")).toBe(true);
     expect(suggestions.every(s => s.stop === 98 && s.target === 103)).toBe(true);
     expect((await budgetUsage(db, now)).agentUsd).toBeCloseTo(0.1);
+  });
+  describe("the strongest-trend comparison", () => {
+    // Alphabetical order is A, B, C; by trend strength it's C (3), A (2), B (1).
+    const SMA: Record<string, number> = { FICTA: 98, FICTB: 99, FICTC: 97 };
+    async function three(symbols = Object.keys(SMA)) {
+      await db.symbol.createMany({ data: [...symbols.map(symbol => ({ symbol })), { symbol: "SPY", onWatchlist: false }] });
+      const screen = await runScreen(db, { asOf: now });
+      for (const symbol of symbols) {
+        await db.screenResult.updateMany({ where: { screenRunId: screen.id, symbol }, data: { eligible: true, passed: true, score: 100, indicators: { atr14: 1, sma50: SMA[symbol] } } });
+      }
+      await db.quote.createMany({ data: [...symbols, "SPY"].map(symbol => ({ symbol, ts: now, last: 100, fetchedAt: now })) });
+    }
+    const picking = (...symbols: string[]) => vi.fn(async (context: AgentContext) => ({ raw: JSON.stringify(context.candidates.map(c => c.symbol)), costUsd: 0.1, sessionId: null,
+      value: { picks: symbols.map(symbol => ({ ...output.picks[0], symbol })) } }));
+    const saved = async (agentRunId: number, source: string) =>
+      (await db.suggestion.findMany({ where: { agentRunId, source }, orderBy: { pairIndex: "asc" } })).map(s => s.symbol);
+
+    it("is the strongest stock, not the first one alphabetically (the tied top-score bug)", async () => {
+      await three();
+      const run = await runAgent(db, cfg, picking("FICTB"), now);
+      expect(await saved(run.id, "agent")).toEqual(["FICTB"]);
+      expect(await saved(run.id, "strongest_trend")).toEqual(["FICTC"]);
+    });
+    it("pairs each further pick with the next strongest stock", async () => {
+      await three();
+      const run = await runAgent(db, cfg, picking("FICTB", "FICTA"), now);
+      expect(await saved(run.id, "strongest_trend")).toEqual(["FICTC", "FICTA"]);
+      await db.agentRun.deleteMany();
+      const all = await runAgent(db, cfg, picking("FICTA", "FICTB", "FICTC"), now);
+      expect(await saved(all.id, "strongest_trend")).toEqual(["FICTC", "FICTA", "FICTB"]);
+      expect(await saved(all.id, "random")).toHaveLength(3);
+    });
+    it("carries its own stock's price and levels", async () => {
+      await three();
+      await db.quote.updateMany({ where: { symbol: "FICTC" }, data: { last: 120 } });
+      const run = await runAgent(db, cfg, picking("FICTB"), now);
+      expect(await db.suggestion.findFirst({ where: { agentRunId: run.id, source: "strongest_trend" } }))
+        .toMatchObject({ symbol: "FICTC", priceAtSuggestion: 120, stop: 118, target: 123, confidence: null });
+    });
+    it("has to match the agent when only one stock passed", async () => {
+      await three(["FICTB"]);
+      const run = await runAgent(db, cfg, picking("FICTB"), now);
+      for (const source of ["agent", "strongest_trend", "random"]) expect(await saved(run.id, source)).toEqual(["FICTB"]);
+    });
+    it("gives the agent no hint: its list stays in the same order, with no ranking in it", async () => {
+      await three();
+      const transport = picking("FICTB");
+      await runAgent(db, cfg, transport, now);
+      const given = transport.mock.calls[0][0].candidates;
+      expect(given.map(c => c.symbol)).toEqual(["FICTA", "FICTB", "FICTC"]);
+      expect(JSON.stringify(given)).not.toMatch(/strength|strongest/i);
+    });
+    it("still saves the run when a stock's average is missing, ranking that stock last", async () => {
+      await three();
+      await db.screenResult.updateMany({ where: { symbol: "FICTC" }, data: { indicators: { atr14: 1 } } });
+      const run = await runAgent(db, cfg, picking("FICTA", "FICTB", "FICTC"), now);
+      expect(run.status).toBe("ok");
+      expect(await saved(run.id, "strongest_trend")).toEqual(["FICTA", "FICTB", "FICTC"]);
+    });
   });
   it("rejects invalid output without partial suggestions, while retaining known usage", async () => {
     await candidates();

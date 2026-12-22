@@ -6,6 +6,7 @@ import { currentScreenRun } from "@/lib/screen/run";
 import { levels } from "@/lib/screen/rules";
 import { closeMinutes, isTradingDay } from "@/lib/market-calendar";
 import { etParts } from "@/lib/worker/schedule";
+import { baselineIndices, strongestFirst } from "./baselines";
 import { budgetUsage } from "./budget";
 import { AgentCliError, type AgentTransport, type AgentReply } from "./cli";
 import { promptVersionFor, validatePicks, type AgentContext, type Candidate, type CandidatePolicy } from "./schema";
@@ -24,13 +25,7 @@ class KillSwitchOn extends Error {}
 class AgentBusy extends Error {
   constructor() { super("Another agent run is active."); }
 }
-export function baselineIndices(count: number, seed: number, picks: number) {
-  let state = seed >>> 0;
-  return Array.from({ length: picks }, () => {
-    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-    return Math.floor(state / 4294967296 * count);
-  });
-}
+export { baselineIndices };
 /** Why there is no candidate set: no current screen or benchmark, nothing passed the gate, or nothing passed the screen. */
 export type NoContext = "stale" | "no-gated" | "no-screened";
 export const NO_CONTEXT_DETAIL: Record<NoContext, string> = {
@@ -134,6 +129,8 @@ export async function runAgent(db: PrismaClient, cfg: AgentConfig, transport: Ag
     reply = await transport(context, cfg.maxRunUsd);
     if (!Number.isFinite(reply.costUsd) || reply.costUsd < 0 || reply.costUsd > cfg.maxRunUsd) throw new Error("Reported agent cost exceeded the run cap.");
     const picks = validatePicks(reply.value, context.candidates.map(c => c.symbol));
+    // The agent's picks are distinct candidates, so there's always a strongest[index] to pair with.
+    const strongest = strongestFirst(context.candidates);
     const random = baselineIndices(context.candidates.length, seed, picks.length);
     return await db.$transaction(async tx => {
       if ((await readKillSwitch(tx)).on) throw new KillSwitchOn();
@@ -144,11 +141,11 @@ export async function runAgent(db: PrismaClient, cfg: AgentConfig, transport: Ag
       for (const [index, pick] of picks.entries()) {
         const agent = context.candidates.find(c => c.symbol === pick.symbol)!;
         for (const [source, candidate] of [
-          ["agent", agent], ["top_score", context.candidates[0]], ["random", context.candidates[random[index]]],
+          ["agent", agent], ["strongest_trend", strongest[index]], ["random", context.candidates[random[index]]],
         ] as const) {
           await tx.suggestion.create({ data: {
             agentRunId: run.id, source, pairIndex: index, symbol: candidate.symbol,
-            thesis: source === "agent" ? pick.thesis : source === "top_score" ? "Highest quant score in the same candidate set." : "Seeded random candidate from the same set.",
+            thesis: source === "agent" ? pick.thesis : source === "strongest_trend" ? "Strongest trend in the same candidate set: furthest above its 50-day average, in daily swings (ATR)." : "Seeded random candidate from the same set.",
             risks: source === "agent" ? pick.risks : ["Research comparison only; never an executable entry."],
             confidence: source === "agent" ? pick.confidence : null, createdAt: now,
             sessionDate: etParts(now).date, priceAtSuggestion: candidate.price,

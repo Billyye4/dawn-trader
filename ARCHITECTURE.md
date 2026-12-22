@@ -33,7 +33,7 @@ The agent engine is the Claude CLI running headless. The Robinhood MCP server, R
 | Paper-trading mode | Removed | Suggestion scoring covers judging the agent |
 | Electron from the start | Local web app first, Electron in the polish phase | Something visible sooner, less packaging early |
 | Backtest gate on the raw hit rate | Gate on the low end of the hit rate's confidence range, after costs, with a holdout period | 12 hits in 20 is consistent with a coin flip; small edges vanish once costs count |
-| Agent picks judged on their own | Every agent pick is scored next to a top-score pick and a random pick | Shows whether the agent adds anything beyond the screen |
+| Agent picks judged on their own | Every agent pick is scored next to the strongest-trend pick and a random pick | Shows whether the agent adds anything beyond the screen |
 
 ## Stack
 
@@ -188,7 +188,7 @@ claude -p "<run prompt>" \
 - **Invalid output** is logged as a failed run and nothing from it is applied.
 - **Baseline picks.** For each agent pick, the runner also records two comparison picks from the same survivors: the top-scoring symbol, and one chosen at random (seeded and logged, so it can be reproduced). They go through suggestion scoring only, never to the checklist or inbox. If the agent doesn't beat them, that's a real finding: the AI budget is better spent elsewhere.
 - **Skips empty runs.** If nothing passes the screen and the gate, the CLI is not started, so a quiet day costs nothing.
-- **Research mode (built 2026-12-21, off by default).** `validation-v1` can't pass any stock, so the agent's runs were all skipped and no track record could build. With `DAWN_AGENT_RESEARCH_MODE=true`, a run with no gated candidates falls back to the stocks that passed the screen but failed the gate, with the same watchlist, quote and ATR checks. The run is stored with `candidatePolicy` "screen-only" and uses prompt `suggestions-v3` (v2 word for word, plus one paragraph saying every candidate failed the gate and why each one did). Gated runs always come first and keep `suggestions-v2`. The baselines are drawn from the same research set. The Agent page scores the two policies in separate tables and never pools them, and the inbox labels each research-mode pick with its gate failure. Phase 5 is unchanged: the checklist's "Screen and backtest gate" rule blocks every one of these stocks. How the results will be read is pre-registered in [docs/research/agent-research-mode.md](docs/research/agent-research-mode.md).
+- **Research mode (built 2026-12-21, off by default).** `validation-v1` can't pass any stock, so the agent's runs were all skipped and no track record could build. With `DAWN_AGENT_RESEARCH_MODE=true`, a run with no gated candidates falls back to the stocks that passed the screen but failed the gate, with the same watchlist, quote and ATR checks. The run is stored with `candidatePolicy` "screen-only" and uses prompt `suggestions-v3` (v2 word for word, plus one paragraph saying every candidate failed the gate and why each one did). Gated runs always come first and keep `suggestions-v2`. The baselines are drawn from the same research set. The Agent page scores the two policies in separate tables and never pools them, and the inbox labels each research-mode pick with its gate failure. Phase 5 is unchanged: the checklist's "Screen and backtest gate" rule blocks every one of these stocks. How the results will be read is pre-registered in [docs/research/agent-research-mode-v2.md](docs/research/agent-research-mode-v2.md).
 - **Full audit trail.** The raw CLI JSON result, including session id and cost, is stored with each run.
 
 ### 5. Dawn MCP tool server
@@ -355,7 +355,7 @@ Prisma models, in `prisma/schema.prisma`.
 | `ScreenResult` | `screenRunId`, `symbol`, `barAt`, `score`, `indicators` (JSON), `rules` (JSON), `passed`, `failedRule`, `stop`, `target`, `eligible` (screen and both gates passed), `gateFailure` |
 | `BacktestResult` | `screenResultId`, `period` (in-sample or holdout), `samples`, `hits`, `pending`, `hitRate`, `hitRateLow` and `hitRateHigh` (Wilson interval), `avgNetReturnPct`, `passed`, `failedRule`, `trades` (JSON); versions and costs live on the parent `ScreenRun` |
 | `AgentRun` | `id`, `screenRunId`, `startedAt`, `finishedAt`, `status` (running, ok, failed, skipped), `detail`, `promptVersion`, `candidatePolicy` (gated, or screen-only in research mode), `model`, `sessionId`, `costUsd`, `reservedCents`, `runningSlot` (one live run at a time), `scheduleKey` (one attempt per slot), `ownerPid`, `seed`, `benchmark`, `benchmarkPrice`, `context` (JSON), `rawResult` |
-| `Suggestion` | `id`, `agentRunId`, `source` (agent, top score, or random), `pairIndex`, `symbol`, `thesis`, `risks`, `confidence`, `status`, `createdAt`, `sessionDate`, `priceAtSuggestion`, `priceObservedAt`, `stop`, `target`. Always `proposed`: what happened to it is in `Approval` or `PracticeAnswer` |
+| `Suggestion` | `id`, `agentRunId`, `source` (`agent`, `strongest_trend` or `random`), `pairIndex`, `symbol`, `thesis`, `risks`, `confidence`, `status`, `createdAt`, `sessionDate`, `priceAtSuggestion`, `priceObservedAt`, `stop`, `target`. Always `proposed`: what happened to it is in `Approval` or `PracticeAnswer` |
 | `Approval` | `suggestionId` (unique), `decision` (approved or rejected), `decidedAt`, `expiresAt`, `symbol`, the exact order (`quantity`, `limitCents`, `stopCents`, `targetCents`), `switchId`, `note`, `withdrawnAt`. Never deleted; `withdrawnAt` is the only field updated after the approval is saved |
 | `PracticeAnswer` | `suggestionId`, `yes`, `answeredAt`. Never read by anything that handles orders |
 | `RiskEvent` | `ts`, `suggestionId`, `rule`, `detail`. One row per refused approval |
@@ -374,7 +374,7 @@ Prisma models, in `prisma/schema.prisma`.
 | `CashReserve` | `id` (always 1), `amountCents`, `dueDay`, `remindDays`, `updatedAt`. Cash kept back for the Claude subscription; with no row, $20 on the 20th with a 3-day reminder |
 | `CashReserveChange` | `ts`, old and new `amountCents`, `dueDay`, `remindDays`. Appended on every change, never edited |
 
-Baseline suggestions (`source` of top score or random) are only ever `proposed` and scored. A suggestion moves one way: waiting or blocked, then approved, rejected or expired, and once the executor exists, submitted, then filled, cancelled or failed. Unanswered suggestions expire at the market close, so a stale price is never executed.
+Baseline suggestions (`source` of strongest trend or random) are only ever `proposed` and scored. A suggestion moves one way: waiting or blocked, then approved, rejected or expired, and once the executor exists, submitted, then filled, cancelled or failed. Unanswered suggestions expire at the market close, so a stale price is never executed.
 
 SQLite has one writer at a time: the API and the worker write, the MCP tool server only reads, and WAL mode keeps reads from blocking.
 
@@ -408,7 +408,7 @@ Every suggestion, approved or not, records the price when it was made. A nightly
 
 This is the out-of-sample counterpart to the backtest: the backtest says how the rules did on history they were tuned on, and scoring says how proposals do on days that hadn't happened yet. Limits are raised only on this evidence.
 
-Agent picks are shown next to the two baseline picks (top score and random) scored the same way. That comparison answers the project's most interesting question: does the agent add anything beyond the quant screen?
+Agent picks are shown next to the two baseline picks (strongest trend and random) scored the same way. That comparison answers the project's most interesting question: does the agent add anything beyond the quant screen? Strongest trend is the stock furthest above its 50-day average, in its own daily swings (ATR): a one-line rule for the agent to beat. The screen's score can't be that rule, because every stock that passes scores 100. When only one stock passes, all three picks have to match, so Agent also counts the picks that had a choice.
 
 ## Earnings scoring and self-improvement
 
@@ -419,7 +419,7 @@ The goal panel and dollar scoring are built; the rest is designed only. The cham
 **Dollar scoring (built 2026-12-21, `src/lib/agent/dollars.ts`).** Each pick's 5-session score is shown as money: a pretend amount per pick ($100 by default) times its return, minus the round-trip cost estimate (`VALIDATION.costBps`, 20 basis points, not yet checked against real spreads). It reuses `SuggestionScore`; nothing is simulated beyond that, so stops and targets are ignored.
 
 - **Why a pretend amount.** The first design used whole shares bought with the cash above the reserve. That is $0 for every pick while the account holds less than the reserve, and it would mix the size of the account into a measure of the picks.
-- **What's compared.** The agent, the top score, the random pick and SPY, all on the same picks: a set counts only when all three recorded picks have a 5-session score, and is shown as waiting until then. Gated and research-mode picks are never pooled.
+- **What's compared.** The agent, the strongest trend, the random pick and SPY, all on the same picks: a set counts only when all three recorded picks have a 5-session score, and is shown as waiting until then. Gated and research-mode picks are never pooled.
 - **Cycle.** A pick belongs to the billing cycle its 5th session falls in. Agent shows this cycle, all time and the average per pick; Today shows this cycle under the goal, never added to the goal's real earnings.
 - **How sure it is.** The number of picks is always shown, labelled with the research check's own thresholds (10 and 40). The dollars don't count toward that check's verdict.
 - **The amount** ($1 to $10,000, Settings > Dollar scoring) is kept in a browser cookie per port, not the database, because it's only a display choice. A test fails if anything outside the three pages imports it or the dollar view, so it can't reach the checklist.

@@ -29,7 +29,7 @@ it("computes 1/5/20-session horizons on the benchmark calendar", async () => {
   const createdAt = new Date("2026-10-01T15:00:00Z");
   const run = await db.agentRun.create({ data: { startedAt: createdAt, status: "ok", promptVersion: "test",
     ownerPid: 0, seed: 1, costUsd: 0, benchmark: "SPY", benchmarkPrice: 100 } });
-  await db.suggestion.create({ data: { agentRunId: run.id, source: "top_score", pairIndex: 0, symbol: "FICTA",
+  await db.suggestion.create({ data: { agentRunId: run.id, source: "strongest_trend", pairIndex: 0, symbol: "FICTA",
     thesis: "Fixture", risks: ["Fixture"], createdAt, sessionDate: "2026-10-01", priceAtSuggestion: 100,
     priceObservedAt: createdAt, stop: 98, target: 103 } });
   const dates: Date[] = [];

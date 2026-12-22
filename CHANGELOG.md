@@ -28,6 +28,7 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ### Changed
 
+- **The agent is now compared with the strongest trend, not the "top score".** Every stock that passes the screen scores 100, so "top score" was always a tie, settled alphabetically. The new comparison is the stock furthest above its 50-day average, measured in its own usual daily swings, and the agent's second and third picks are compared with the second and third strongest instead of the same stock again. Agent explains the rule and says how many scored picks had more than one stock to choose from, since with one stock every comparison has to match. The screen, the gate, the prompts, the random pick and the scoring don't change, and the agent isn't told the ranking. No pick had been saved, so nothing is thrown away; the research check is re-registered as [agent-research-mode-v2](docs/research/agent-research-mode-v2.md). No migration.
 - The open-positions limit is now a limit on distinct symbols held; buying more of a symbol already held uses no new slot.
 
 ### Fixed

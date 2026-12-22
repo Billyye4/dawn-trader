@@ -28,9 +28,9 @@ export async function seedAgentDemo(db: PrismaClient, now: Date) {
       status: "demo", startedAt: at, finishedAt: at, promptVersion: "demo-fixture-v1",
       costUsd: 0, reservedCents: 0, ownerPid: 0, seed: 7, benchmark, benchmarkPrice: bench.close,
       scheduleKey: key + suffix, detail: "Fictional UI fixture; no model run and no gate override.",
-      ...(research ? { candidatePolicy: "screen-only", context: { candidatePolicy: "screen-only", candidates: [{ symbol: "AURORA", gateFailure: "in-sample:min-samples" }] } } : {}),
+      ...(research ? { candidatePolicy: "screen-only", context: { candidatePolicy: "screen-only", candidates: ["AURORA", "LANTRN", "ZENITH"].map((symbol) => ({ symbol, gateFailure: "in-sample:min-samples" })) } } : {}),
     } });
-    for (const [i, source] of ["agent", "top_score", "random"].entries()) {
+    for (const [i, source] of ["agent", "strongest_trend", "random"].entries()) {
       const symbol = ["AURORA", "LANTRN", "ZENITH"][i];
       const bar = await db.bar.findFirst({ where: { symbol, ts: { lt: before } }, orderBy: { ts: "desc" } });
       if (!bar) continue;

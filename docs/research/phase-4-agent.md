@@ -29,7 +29,7 @@ The first live run (2026-12-21) was skipped: 3 stocks passed the screen, but non
 - **Unchanged:** the tools, the gate hook, the CLI restrictions, the budget, pick validation, the baselines (drawn from the same research set) and scoring.
 - **Reporting:** the Agent page scores gated and research-mode runs in separate tables and never pools them. An unknown stored policy counts as research mode.
 - **Phase 5:** the checklist's gate rule blocks every research-mode stock.
-- **How results are judged:** pre-registered in [agent-research-mode.md](agent-research-mode.md).
+- **How results are judged:** pre-registered in [agent-research-mode-v2.md](agent-research-mode-v2.md), which replaced [v1](agent-research-mode.md) on 2026-12-22, before any pick was saved.
 
 ## Cost policy
 Scheduled runs are disabled by default. Set DAWN_AGENT_ENABLED=true and restart only when ready for paid runs.
@@ -54,7 +54,7 @@ The worker checks at/after 08:30 and 12:30 ET on trading days, before the close 
 SPY is fetched as a benchmark alongside watched symbols without putting it on the visible watchlist. Newly uncovered symbols trigger the three-year backfill.
 
 ## Scoring policy
-Each agent pick receives a top-score and a seeded-random comparison from the exact same surviving set, with a shared pair index. Score ties are broken by symbol. Repeated comparison symbols are intentional; baselines never enter the inbox or any order path.
+Each agent pick receives a strongest-trend and a seeded-random comparison from the exact same surviving set, with a shared pair index. Strongest trend ranks the set by (price − SMA50) ÷ ATR14, with exact ties broken by symbol, and pairs the agent's nth pick with the nth strongest stock (`src/lib/agent/baselines.ts`). It replaced a top-score comparison on 2026-12-22, before any pick was saved: every stock that passes the screen scores 100, so that was always a tie. The random pick can repeat a symbol, which is intentional; baselines never enter the inbox or any order path.
 
 Entry references are the observed quotes at request time, frozen with the suggestion. Horizons are the 1st, 5th and 20th benchmark trading-session dates STRICTLY AFTER the suggestion's ET date. The symbol must have a bar on that exact benchmark date. Missing data stays pending instead of shifting to a later date. Current ET-date bars are excluded until the next calendar day. Repeated scoring is idempotent and retains the first observed score even if the broker revises history.
 
