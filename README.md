@@ -140,7 +140,7 @@ Why: on Windows the Claude CLI keeps the Robinhood sign-in as a plain file under
 The Inbox has three tabs: Waiting, Blocked (with the rule that stops each one now) and History. Every suggestion expires when the market closes that day, or the next trading day if it was made after the close.
 
 - **Picks that passed the backtest gate:** Approve shows the exact order and needs your PIN. Reject and Withdraw don't. The kill switch cancels every open approval. Nothing is sent, because Dawn can't place orders yet. Approving also needs both hard ceilings set in `.env`.
-- **Research-mode picks:** these can never become orders. Answer Yes or No for practice.
+- **Research-mode picks:** these can never become orders. Answer Yes or No for practice; the Agent page compares your Yes picks with your No picks over the next 5 trading days. How that's measured was fixed before the first answer: [docs/research/practice-answers.md](docs/research/practice-answers.md).
 
 After pulling this change, stop the worker and dashboard, back up (`npm run backup`), run `node node_modules/prisma/build/index.js migrate deploy` (migration `approvals`), build, and start both.
 
