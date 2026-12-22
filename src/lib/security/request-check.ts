@@ -43,10 +43,14 @@ export function isLocalHost(host: string | null): boolean {
   return host !== null && LOCAL_HOSTNAMES.has(hostnameOf(host.toLowerCase()));
 }
 
+/** The port in a Host header. Cookies ignore ports, so names carry it to keep a demo server's apart from the real one's. */
+export function portOf(host: string | null): string {
+  return host?.match(/:(\d+)$/)?.[1] ?? "80";
+}
+
 /** The session cookie's name. It includes the port, so a demo server and the real one don't share it. */
 export function sessionCookieName(host: string | null): string {
-  const port = host?.match(/:(\d+)$/)?.[1] ?? "80";
-  return `dawn_session_${port}`;
+  return `dawn_session_${portOf(host)}`;
 }
 
 /** Compares two strings in time that doesn't depend on where they first differ. */

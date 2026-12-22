@@ -6,8 +6,8 @@ import { etParts } from "@/lib/worker/schedule";
 
 /**
  * Explicit fictional fixtures only. Never invokes the model or relaxes eligibility gates. The
- * newer run is labelled as research mode (failed the gate) so its label and the Agent page's
- * split can be checked; it is still only a fixture.
+ * two newer runs are labelled as research mode (failed the gate) so the label, the Agent page's
+ * split and a recent 5-session score can be checked; they are still only fixtures.
  */
 export async function seedAgentDemo(db: PrismaClient, now: Date) {
   const key = "demo:" + etParts(now).date;
@@ -15,7 +15,11 @@ export async function seedAgentDemo(db: PrismaClient, now: Date) {
   const benchmark = "BMARKX";
   await ingestDailyBars(db, { provider: new FakeProvider({ seed: 7 }), now, symbols: [benchmark],
     range: { from: new Date(now.getTime() - 80 * 86_400_000), to: now } });
-  for (const [n, back] of [40, 1].entries()) {
+  for (const { back, suffix, research } of [
+    { back: 40, suffix: "", research: false },
+    { back: 10, suffix: ":recent", research: true },
+    { back: 1, suffix: ":pending", research: true },
+  ]) {
     const at = new Date(now.getTime() - back * 86_400_000);
     const before = new Date(etParts(at).date + "T00:00:00Z");
     const bench = await db.bar.findFirst({ where: { symbol: benchmark, ts: { lt: before } }, orderBy: { ts: "desc" } });
@@ -23,8 +27,8 @@ export async function seedAgentDemo(db: PrismaClient, now: Date) {
     const run = await db.agentRun.create({ data: {
       status: "demo", startedAt: at, finishedAt: at, promptVersion: "demo-fixture-v1",
       costUsd: 0, reservedCents: 0, ownerPid: 0, seed: 7, benchmark, benchmarkPrice: bench.close,
-      scheduleKey: n === 0 ? key : key + ":pending", detail: "Fictional UI fixture; no model run and no gate override.",
-      ...(n === 1 ? { candidatePolicy: "screen-only", context: { candidatePolicy: "screen-only", candidates: [{ symbol: "AURORA", gateFailure: "in-sample:min-samples" }] } } : {}),
+      scheduleKey: key + suffix, detail: "Fictional UI fixture; no model run and no gate override.",
+      ...(research ? { candidatePolicy: "screen-only", context: { candidatePolicy: "screen-only", candidates: [{ symbol: "AURORA", gateFailure: "in-sample:min-samples" }] } } : {}),
     } });
     for (const [i, source] of ["agent", "top_score", "random"].entries()) {
       const symbol = ["AURORA", "LANTRN", "ZENITH"][i];

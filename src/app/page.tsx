@@ -6,6 +6,10 @@ import { AreaLine } from "@/components/charts/AreaLine";
 import { Empty, Panel, pnlClass } from "@/components/screen";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
+import { DOLLAR_SOURCE_LABEL, loadDollarScores, sampleNote, type DollarScores } from "@/lib/agent/dollars";
+import { POLICIES } from "@/lib/agent/policy";
+import { pretendLabel } from "@/lib/agent/pretend-amount";
+import { readPretendCents } from "@/lib/agent/pretend-cookie";
 import { placedBy, unexpectedOrders } from "@/lib/dashboard/orders";
 import { accountSummary, health, latestPositions, recentActivity, type ActivityItem } from "@/lib/dashboard/today";
 import { ago, cost, etLongDate, etWhen, money, signedMoney, signedPercent } from "@/lib/format";
@@ -74,6 +78,8 @@ async function Today() {
   ]);
   const held = summary ? reserveStatus(summary.cash, now, reserve) : null;
   const goal = summary ? cycleGoal(now, reserve, summary.value) : null;
+  const amountCents = await readPretendCents();
+  const dollars = await loadDollarScores(db, now, amountCents, reserve.dueDay);
 
   return (
     <div className="flex flex-col gap-7">
@@ -197,7 +203,7 @@ async function Today() {
               Includes agent charges/reservations and {status.spend.runs} market data {status.spend.runs === 1 ? "run" : "runs"}. See Agent for budget details.
             </p>
           </Panel>
-          {goal && goal.goalCents > 0 && <GoalPanel goal={goal} value={summary?.value ?? 0} />}
+          {goal && goal.goalCents > 0 && <GoalPanel goal={goal} value={summary?.value ?? 0} dollars={dollars} amountCents={amountCents} />}
         </div>
       </div>
 
@@ -262,7 +268,37 @@ function ReserveReminder({ held }: { held: ReserveStatus }) {
   );
 }
 
-function GoalPanel({ goal, value }: { goal: CycleGoal; value: number }) {
+const MODE = { "gated": "gated", "screen-only": "research mode" } as const;
+
+/** What the agent's scored picks would have made this cycle with pretend money, beside the baselines and SPY. */
+function PretendLines({ dollars, amountCents }: { dollars: DollarScores; amountCents: number }) {
+  const scored = POLICIES.filter((p) => dollars.tables[p].cyclePicks > 0);
+  return (
+    <div className="flex flex-col gap-1.5 border-t border-muted-foreground/10 pt-3 text-sm text-muted-foreground">
+      {scored.length === 0 && <p>Pretend {pretendLabel(amountCents)} per pick: no picks scored yet this cycle.</p>}
+      {scored.map((p) => {
+        const { cyclePicks, rows } = dollars.tables[p];
+        return (
+          <p key={p}>
+            Pretend {pretendLabel(amountCents)} per pick, {MODE[p]}:{" "}
+            {rows.map((r, i) => (
+              <span key={r.source}>
+                {i > 0 && ", "}
+                {DOLLAR_SOURCE_LABEL[r.source]} <span className={`whitespace-nowrap ${pnlClass(Math.round(r.cycleDollars * 100))}`}>{signedMoney(r.cycleDollars)}</span>
+              </span>
+            ))}{" "}
+            ({cyclePicks} {cyclePicks === 1 ? "pick" : "picks"}; {sampleNote(cyclePicks)}).
+          </p>
+        );
+      })}
+      <Link href="/agent" className="self-start text-glow hover:underline">
+        How this is worked out
+      </Link>
+    </div>
+  );
+}
+
+function GoalPanel({ goal, value, dollars, amountCents }: { goal: CycleGoal; value: number; dollars: DollarScores; amountCents: number }) {
   const pct = goal.requiredMonthlyReturn === null ? null : goal.requiredMonthlyReturn * 100;
   return (
     <Panel title="This cycle's goal" labelledBy="goal">
@@ -280,6 +316,7 @@ function GoalPanel({ goal, value }: { goal: CycleGoal; value: number }) {
           balance.{!goal.realistic && " At this balance the goal isn't realistic from trading."}
         </p>
       )}
+      <PretendLines dollars={dollars} amountCents={amountCents} />
     </Panel>
   );
 }

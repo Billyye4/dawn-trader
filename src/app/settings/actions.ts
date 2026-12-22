@@ -3,6 +3,8 @@
 import { refresh } from "next/cache";
 import { z } from "zod";
 import { formatEt, formatLimit, fromDisplay, LIMIT_KEYS, LIMIT_META, planCancel, planEdit, type LimitKey } from "@/lib/checklist/limit-edits";
+import { pretendInput, pretendLabel } from "@/lib/agent/pretend-amount";
+import { writePretendCents } from "@/lib/agent/pretend-cookie";
 import { applyPlan, cancelPending, loadLimitChanges } from "@/lib/checklist/limit-store";
 import { db } from "@/lib/db";
 import { reserveInput, setReserve } from "@/lib/reserve";
@@ -46,6 +48,17 @@ export async function saveReserve(_prev: ReserveState, formData: FormData): Prom
   refresh();
   const dollars = (amount / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
   return { ok: true, message: `Saved: ${dollars} reserved, due on day ${dueDay} of each month.` };
+}
+
+/** The pretend amount dollar scoring uses. A display choice kept in this browser; nothing in the database changes. */
+export async function savePretendAmount(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const denied = await sessionProblem();
+  if (denied) return denied;
+  const parsed = pretendInput.safeParse(formData.get("amount"));
+  if (!parsed.success) return { ok: false, message: parsed.error.issues[0].message };
+  await writePretendCents(parsed.data);
+  refresh();
+  return { ok: true, message: `Saved: ${pretendLabel(parsed.data)} per pick.` };
 }
 
 // ---- Risk limits ----

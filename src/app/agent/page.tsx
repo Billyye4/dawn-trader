@@ -8,7 +8,11 @@ import { Panel, Empty } from "@/components/screen";
 import { signedPercent } from "@/lib/format";
 import { POLICIES, POLICY_LABEL, policyOf } from "@/lib/agent/policy";
 import { comparisonByPolicy } from "@/lib/agent/comparison";
+import { loadDollarScores } from "@/lib/agent/dollars";
+import { readPretendCents } from "@/lib/agent/pretend-cookie";
+import { getReserve } from "@/lib/reserve";
 import { requestAgentRun } from "./actions";
+import { DollarPanel } from "./DollarPanel";
 import { RunAgentButton } from "./RunAgentButton";
 export const metadata: Metadata = { title: "Agent · Dawn" };
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -25,6 +29,8 @@ async function Agent({ searchParams }: { searchParams: PageProps<"/agent">["sear
   ]);
   const runStats = await db.agentRun.groupBy({ by: ["candidatePolicy", "status", "detail"], _count: { _all: true } });
   const tables = comparisonByPolicy(scores.map(s => ({ policy: s.suggestion.run.candidatePolicy, source: s.suggestion.source, horizonDays: s.horizonDays, excessReturnPct: s.excessReturnPct })));
+  const amountCents = await readPretendCents();
+  const dollars = await loadDollarScores(db, new Date(), amountCents, (await getReserve(db)).dueDay);
   const demo = isDemoDatabase(env.DATABASE_URL);
   return <div className="flex flex-col gap-7">
     <div className="flex flex-wrap items-center justify-between gap-4"><h1 className="text-[40px] font-light tracking-tight">Agent</h1>
@@ -50,6 +56,7 @@ async function Agent({ searchParams }: { searchParams: PageProps<"/agent">["sear
         </div>;
       })}
     </Panel>
+    <DollarPanel scores={dollars} amountCents={amountCents} />
     <Panel title="Recent runs" labelledBy="runs">
       {!runs.length ? <Empty title="No runs logged">The worker checks the pre-open and midday slots on trading days. It skips empty candidate sets without starting Claude.</Empty> :
       <ul className="space-y-4">{runs.map(r => <li key={r.id} aria-current={String(r.id) === params.run ? "true" : undefined} className="text-sm">
