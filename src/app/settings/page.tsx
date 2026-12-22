@@ -12,10 +12,12 @@ import { ceilingsFrom, DEFAULT_LIMITS, resolveLimits } from "@/lib/checklist/lim
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { etWhen } from "@/lib/format";
+import { readPretendCents } from "@/lib/agent/pretend-cookie";
 import { getReserve } from "@/lib/reserve";
 import { pinStatus } from "@/lib/security/pin";
 import { LimitsForm, type LimitRow } from "./LimitsForm";
 import { PinForm } from "./PinForm";
+import { PretendForm } from "./PretendForm";
 import { ReserveForm } from "./ReserveForm";
 
 export const metadata: Metadata = { title: "Settings · Dawn" };
@@ -43,6 +45,16 @@ export default function SettingsPage() {
         </p>
         <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}>
           <Reserve />
+        </Suspense>
+      </Panel>
+      <Panel title="Dollar scoring" labelledBy="pretend">
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          Today and Agent show what the agent&apos;s picks would have made with this much pretend money in each one. It only
+          changes that display: never what the agent picks, your risk limits, or an order. Changing it recalculates past
+          figures too. Saved in this browser.
+        </p>
+        <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}>
+          <Pretend />
         </Suspense>
       </Panel>
       <Panel title="Risk limits" labelledBy="limits">
@@ -82,6 +94,11 @@ async function Reserve() {
   const r = await getReserve(db);
   const amount = r.amountCents % 100 === 0 ? String(r.amountCents / 100) : (r.amountCents / 100).toFixed(2);
   return <ReserveForm amount={amount} dueDay={r.dueDay} remindDays={r.remindDays} />;
+}
+
+async function Pretend() {
+  const cents = await readPretendCents();
+  return <PretendForm amount={cents % 100 === 0 ? String(cents / 100) : (cents / 100).toFixed(2)} />;
 }
 
 const AFFIX: Record<Unit, { prefix?: string; suffix?: string }> = {
