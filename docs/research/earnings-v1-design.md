@@ -103,4 +103,32 @@ If several qualify, the one with the largest lead is chosen: its mean excess min
 
 ## Result
 
-Not run yet.
+Run on 2026-12-22 with `npm run research:earnings`, after this note was merged ([PR #49](https://github.com/Billyye4/dawn-trader/pull/49)), with everything above this section and the code unchanged since. It ran twice, with identical output. Fetching the earnings results began after the merge.
+
+**The data was complete.** All 59 windows were stored, with no bad rows. All 75 stocks were used, and 72 of them had 20 quarterly reports; CEG (18), GEV (11) and SPCX (2) listed later. Of 1,471 reports, 1,192 beat, 220 missed, 39 matched, and 20 had no expected figure. Every report had a time of day. These counts, apart from the results, were checked before the test ran.
+
+All returns are per trade, after the 0.20% cost.
+
+| Rule | Closed trades | Mean net return (95% interval) | Mean excess over SPY | Shifted dates: median, 98.33rd percentile | Lead |
+|---|---|---|---|---|---|
+| `beat` | 1,045 | +1.63% (+0.48% to +2.78%) | −0.46% | +0.08%, +0.67% | −1.82 |
+| `beat-rise` | 613 | +1.44% (+0.10% to +2.78%) | −0.36% | +0.13%, +1.02% | −1.22 |
+| `trend-beat` | 2,875 | +0.21% (−0.16% to +0.57%) | −0.18% | −0.21%, +0.02% | +0.27 |
+
+| Rule | At least 200 trades | 1. Mean above 0 | 2. Excess over SPY above 0 | 3. Excess above the shifted runs' 98.33rd percentile | Qualifies |
+|---|---|---|---|---|---|
+| `beat` | Yes | Yes | No | No | No |
+| `beat-rise` | Yes | Yes | No | No | No |
+| `trend-beat` | Yes | Yes | No | No | No |
+
+**Verdict: none qualifies.** This question is closed, and the test group stays unused.
+
+What it means:
+
+- **The gains came from the market again.** All three made money, but holding SPY over the same days made more.
+- **Beating expectations is the normal case.** 82% of the reports with both figures were beats, so a beat says little about which stock will do better.
+- **The cost estimate doesn't explain it.** With no trading cost at all, `trend-beat` would have been 0.02% per trade ahead of SPY and the other two still behind. All three would still fail condition 3, because the shifted runs pay the same cost.
+- **Don't read the negative leads as proof that a beat is bad news.** `beat` did worse than 96% of its shifted runs, but this run was set up to find rules that work, not to show that one is harmful.
+- **A small edge isn't ruled out.** As stated in advance, this run would probably miss one of about 1.5%.
+
+The learn group's earnings results have now been seen for these three rules, and any new design must say so. Rerunning this one with changed settings would be tuning. A new question needs new ideas, a new version and a new note.
