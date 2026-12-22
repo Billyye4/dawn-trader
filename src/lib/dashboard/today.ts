@@ -75,7 +75,7 @@ export async function accountSummary(db: PrismaClient, now: Date, points = 160):
 
 // ---- Activity ----
 
-export type ActivityKind = "bars" | "quotes" | "portfolio" | "research-bars" | "earnings" | "earnings-history" | "earnings-check" | "backup" | "verify";
+export type ActivityKind = "bars" | "quotes" | "portfolio" | "research-bars" | "earnings" | "earnings-history" | "earnings-check" | "research-earnings" | "backup" | "verify";
 
 export interface ActivityItem {
   kind: ActivityKind;
@@ -106,6 +106,7 @@ const NOUN: Record<ActivityKind, string> = {
   earnings: "Earnings calendar",
   "earnings-history": "Past earnings",
   "earnings-check": "Earnings history check",
+  "research-earnings": "Research earnings",
   backup: "Backup",
   verify: "Restore check",
 };
@@ -128,7 +129,7 @@ function describe(kind: ActivityKind, status: string, runs: RunRow[]): Pick<Acti
   if (status === "failed") return { title: `${NOUN[kind]} refresh failed`, detail: runs[0].detail };
   if (status === "running") return { title: `${NOUN[kind]} refreshing`, detail: null };
   if (kind === "earnings-check") return { title: `${NOUN[kind]} finished${times}`, detail: null };
-  const unit = kind === "bars" || kind === "research-bars" ? "bar" : kind === "quotes" ? "quote" : kind === "earnings" ? "report date" : kind === "earnings-history" ? "report" : "snapshot";
+  const unit = kind === "bars" || kind === "research-bars" ? "bar" : kind === "quotes" ? "quote" : kind === "earnings" ? "report date" : kind === "earnings-history" || kind === "research-earnings" ? "report" : "snapshot";
   const parts = [`${written} ${unit}${written === 1 ? "" : "s"} saved`];
   if (rejected > 0) parts.push(`${rejected} rejected`);
   return { title: `${NOUN[kind]} refreshed${times}`, detail: parts.join(", ") };
