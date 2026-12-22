@@ -157,6 +157,22 @@ describe("activity", () => {
     );
   });
 
+  it("names the past-earnings fetch and check apart from the weekday calendar", () => {
+    const items = groupActivity(
+      [
+        run("earnings-check", "ok", "2026-12-04T12:33:00Z", { written: 0 }),
+        run("earnings-history", "ok", "2026-12-04T12:32:00Z", { written: 1 }),
+        run("earnings-check", "failed", "2026-12-04T12:31:00Z", { detail: "timed out" }),
+      ],
+      5,
+    );
+    expect(items.map((i) => [i.title, i.detail])).toEqual([
+      ["Earnings history check finished", null],
+      ["Past earnings refreshed", "1 report saved"],
+      ["Earnings history check refresh failed", "timed out"],
+    ]);
+  });
+
   it("names the weekday earnings calendar fetch, and its failures", () => {
     const items = groupActivity(
       [

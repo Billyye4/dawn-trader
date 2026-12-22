@@ -81,6 +81,13 @@ export const portfolioSchema = z.object({
 /** A calendar date in US Eastern time, YYYY-MM-DD, that really exists. */
 export const etDateSchema = z.string().refine(isEtDate, { message: "not a real YYYY-MM-DD date" });
 
+/** No company's profit per share is near this; past it, the number is a mistake. */
+const EPS_LIMIT = 1_000_000;
+// The checklist's earnings-date rule needs the date, so an odd result must never
+// cost Dawn the row: anything unusable is stored as unknown instead.
+const eps = z.number().finite().min(-EPS_LIMIT).max(EPS_LIMIT).nullable().default(null).catch(null);
+const fiscal = (min: number, max: number) => z.number().int().min(min).max(max).nullable().default(null).catch(null);
+
 /** One scheduled or past earnings report. */
 export const earningsEventSchema = z.object({
   symbol: symbolSchema,
@@ -89,6 +96,12 @@ export const earningsEventSchema = z.object({
   timing: z.enum(["am", "pm"]).nullable(),
   /** Whether the company has confirmed the date. */
   verified: z.boolean().nullable(),
+  fiscalYear: fiscal(1990, 2100),
+  fiscalQuarter: fiscal(1, 4),
+  /** Profit per share analysts expected, in dollars. */
+  epsEstimate: eps,
+  /** Profit per share the company reported; null until it's known. */
+  epsActual: eps,
 });
 
 /**

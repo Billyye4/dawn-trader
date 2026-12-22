@@ -72,7 +72,7 @@ Released in 0.4.0: a native run picker, three-stage screen/gate funnel, semantic
 - Run picker, defaulting to the latest.
 - Funnel: watchlist → passed screen → passed gate → proposed → approved.
 - Table: symbol, score, result (passed, or the first failed rule), hit-rate range, samples, and holdout result.
-- Selecting a row shows each rule's value against its threshold.
+- Selecting a row shows each rule's value against its threshold, and the stock's last earnings result up to the run's date, marked "for reading only" because no rule uses it (built 2026-12-22).
 
 ### Positions
 

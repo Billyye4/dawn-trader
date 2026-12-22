@@ -4,6 +4,7 @@ import { connection } from "next/server";
 import { Suspense } from "react";
 import { Empty, Panel } from "@/components/screen";
 import { db } from "@/lib/db";
+import { describeReport, lastReports } from "@/lib/earnings";
 import { ago, money } from "@/lib/format";
 import { currentScreenRun } from "@/lib/screen/run";
 import { RULE_SET_VERSION } from "@/lib/screen/rules";
@@ -31,6 +32,8 @@ async function Screener({ searchParams }: { searchParams: PageProps<"/screener">
     ? await db.screenRun.findUnique({ where: { id: selectedId }, include: { results: { orderBy: { score: "desc" }, include: { backtests: true } } } })
     : null;
   const now = new Date();
+  // Only reports up to the run's own date, so an old run doesn't show later news.
+  const reports = run ? await lastReports(db, run.results.map(r => r.symbol), etParts(run.asOf).date) : new Map();
   return <div className="flex flex-col gap-7">
     <div className="flex flex-wrap items-center justify-between gap-4">
       <h1 className="text-[40px] leading-none font-light tracking-tight">Screener</h1>
@@ -82,6 +85,7 @@ async function Screener({ searchParams }: { searchParams: PageProps<"/screener">
                       <p key={r.name}>{r.passed ? "Pass" : "Fail"} · {r.threshold}: {r.value?.toFixed(3) ?? "not available"}</p>)}
                     <p>Indicators: {JSON.stringify(row.indicators)}</p>
                     <p>Signal stop {row.stop === null ? "—" : money(row.stop)} · target {row.target === null ? "—" : money(row.target)}</p>
+                    <p>Last earnings: {describeReport(reports.get(row.symbol))}. For reading only; the screen doesn&apos;t use it.</p>
                     <Link className="underline" href={`/markets?symbol=${encodeURIComponent(row.symbol)}`}>Open chart</Link>
                   </div>
                 </details>

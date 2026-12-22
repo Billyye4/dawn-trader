@@ -293,6 +293,13 @@ model EarningsEvent {
   verified   Boolean? // the company confirmed the date
   fetchedAt  DateTime
 
+  // The result, shown on the Screener for reading only: no rule uses it.
+  fiscalYear    Int?
+  fiscalQuarter Int?
+  epsEstimate   Float? // profit per share analysts expected, in dollars; null when unknown
+  epsActual     Float? // profit per share reported; null until it's known
+  actualSeenAt  DateTime? // when Dawn first saw a result, so nothing can use it as if it was known earlier
+
   @@id([symbol, reportDate])
   @@index([reportDate])
 }

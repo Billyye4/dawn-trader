@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { BarInput, OrderInput, PositionInput, QuoteInput } from "@/lib/ingest/types";
+import type { BarInput, EarningsEventInput, OrderInput, PositionInput, QuoteInput } from "@/lib/ingest/types";
 
 // Parsers for Robinhood MCP responses, as recorded by the probe on 2026-12-04.
 // Each tool returns JSON text shaped { data: ..., guide: string }; `guide` is
@@ -297,14 +297,17 @@ export function parseDailyBars(response: unknown): BarInput[] {
 
 // Checked against a real response from the probe (2026-12-20): data.results[]
 // of { symbol, year, quarter, eps: { estimate, actual }, report: { date,
-// timing, verified } }. Dawn keeps only the symbol and report; extra fields are
-// dropped. next_start_date appears only when a window runs past 31 days.
-// Anything else fails loudly, which blocks entries rather than reading a date
-// wrong.
+// timing, verified } }. next_start_date appears only when a window runs past 31
+// days. An unexpected symbol or report fails loudly, which blocks entries
+// rather than reading a date wrong. The year, quarter and eps are only shown,
+// so an odd one becomes unknown (null) and never costs Dawn the date.
 const earningsData = z.object({
   results: z.array(
     z.object({
       symbol: z.string().min(1),
+      year: z.unknown().optional(),
+      quarter: z.unknown().optional(),
+      eps: z.unknown().optional(),
       report: z
         .object({
           date: z.string().nullable().optional(),
@@ -318,8 +321,14 @@ const earningsData = z.object({
   next_start_date: z.string().nullable().optional(),
 });
 
+/** A plain decimal, sent as text or a number; anything else is null, never an error. */
+function decimalOrNull(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  return typeof value === "string" && /^[+-]?(\d+\.?\d*|\.\d+)$/.test(value.trim()) ? Number(value) : null;
+}
+
 export interface ParsedEarnings {
-  events: { symbol: string; reportDate: string; timing: "am" | "pm" | null; verified: boolean | null }[];
+  events: EarningsEventInput[];
   /** Set when the window was cut short: the first date the response doesn't cover. */
   nextStartDate: string | null;
 }
@@ -334,11 +343,16 @@ export function parseEarningsCalendar(response: unknown): ParsedEarnings {
     const date = r.report?.date;
     if (!date) return [];
     const timing = r.report?.timing?.toLowerCase();
+    const eps = typeof r.eps === "object" ? (r.eps as { estimate?: unknown; actual?: unknown } | null) : null;
     return [{
       symbol: r.symbol.toUpperCase(),
       reportDate: date.slice(0, 10),
       timing: timing === "am" || timing === "pm" ? timing : null,
       verified: r.report?.verified ?? null,
+      fiscalYear: decimalOrNull(r.year),
+      fiscalQuarter: decimalOrNull(r.quarter),
+      epsEstimate: decimalOrNull(eps?.estimate),
+      epsActual: decimalOrNull(eps?.actual),
     }];
   });
   return { events, nextStartDate: next_start_date ? next_start_date.slice(0, 10) : null };
