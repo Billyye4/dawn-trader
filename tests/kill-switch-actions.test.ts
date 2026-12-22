@@ -1,11 +1,11 @@
-// The page actions for the kill switch, against a real test database. The
-// session check and page refresh are mocked.
+// The page actions for the kill switch and alerts, against a real test
+// database. The session check, page refresh and Windows are mocked.
 
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
   class SessionError extends Error {}
-  return { SessionError, assertSession: vi.fn(), refresh: vi.fn(), holder: { db: null as unknown } };
+  return { SessionError, assertSession: vi.fn(), refresh: vi.fn(), send: vi.fn(), holder: { db: null as unknown } };
 });
 vi.mock("@/lib/db", () => ({
   get db() {
@@ -14,8 +14,11 @@ vi.mock("@/lib/db", () => ({
 }));
 vi.mock("@/lib/security/action-guard", () => ({ assertSession: mocks.assertSession, SessionError: mocks.SessionError }));
 vi.mock("next/cache", () => ({ refresh: mocks.refresh }));
+vi.mock("@/lib/alerts/toast", () => ({ senderFor: () => mocks.send }));
 import { stopNow } from "@/app/actions";
-import { turnKillSwitchOff } from "@/app/settings/actions";
+import { saveAlerts, sendTestAlert, turnKillSwitchOff } from "@/app/settings/actions";
+import { ALERT_TEXT } from "@/lib/alerts/kinds";
+import { loadPreferences } from "@/lib/alerts/preferences";
 import { readKillSwitch, turnOn } from "@/lib/kill-switch";
 import { setFirstPin } from "@/lib/security/pin";
 import { testDb } from "./helpers/db";
@@ -34,7 +37,8 @@ beforeEach(async () => {
   vi.clearAllMocks();
   mocks.holder.db = db;
   mocks.assertSession.mockResolvedValue(undefined);
-  await db.killSwitchChange.deleteMany();
+  mocks.send.mockResolvedValue({ shown: true });
+  await db.killSwitchChange.deleteMany(); await db.alertPreference.deleteMany();
   await db.pinCredential.deleteMany(); await db.securityEvent.deleteMany();
 });
 
@@ -45,10 +49,14 @@ describe("without a valid session", () => {
     mocks.assertSession.mockRejectedValue(new mocks.SessionError("Your session has expired."));
     const denied = { ok: false, message: "Your session has expired." };
     expect(await turnKillSwitchOff(null, form({ pin: PIN }))).toEqual(denied);
+    expect(await saveAlerts(null, form({ form: "alerts" }))).toEqual(denied);
+    expect(await sendTestAlert()).toEqual(denied);
     expect((await readKillSwitch(db)).on).toBe(true);
     await db.killSwitchChange.deleteMany();
     expect(await stopNow()).toEqual(denied);
     expect((await readKillSwitch(db)).on).toBe(false);
+    expect(await db.alertPreference.count()).toBe(0);
+    expect(mocks.send).not.toHaveBeenCalled();
     expect(mocks.refresh).not.toHaveBeenCalled();
   });
 
@@ -77,5 +85,27 @@ describe("the kill switch", () => {
     expect(mocks.refresh).not.toHaveBeenCalled();
     expect(await turnKillSwitchOff(null, form({ pin: PIN }))).toMatchObject({ ok: true });
     expect((await readKillSwitch(db)).on).toBe(false);
+  });
+});
+
+describe("alert settings", () => {
+  it("saves ticked and unticked boxes", async () => {
+    expect(await saveAlerts(null, form({ form: "alerts", agent: "on", backup: "on" }))).toEqual({ ok: true, message: "Saved." });
+    const p = await loadPreferences(db);
+    expect([p.suggestions.on, p.agent.on, p.refresh.on, p.backup.on]).toEqual([false, true, false, true]);
+    expect(await saveAlerts(null, form({ form: "alerts", agent: "on", backup: "on" }))).toEqual({ ok: true, message: "No change." });
+  });
+
+  it.each([["an empty form", {}], ["another form", { form: "limits", agent: "on" }], ["a made-up value", { form: "alerts", agent: "yes" }]])(
+    "refuses %s instead of turning everything off", async (_name, values) => {
+      expect(await saveAlerts(null, form(values as Record<string, string>))).toMatchObject({ ok: false });
+      expect(await db.alertPreference.count()).toBe(0);
+    });
+
+  it("sends the fixed test text and passes on why it wasn't shown", async () => {
+    expect(await sendTestAlert()).toMatchObject({ ok: true });
+    expect(mocks.send).toHaveBeenCalledWith(ALERT_TEXT.test);
+    mocks.send.mockResolvedValue({ shown: false, error: "Notifications are turned off in Windows." });
+    expect(await sendTestAlert()).toEqual({ ok: false, message: "Notifications are turned off in Windows." });
   });
 });

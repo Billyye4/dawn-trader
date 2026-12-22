@@ -22,6 +22,8 @@ import path from "node:path";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { makeProvider } from "@/lib/ingest/make-provider";
+import { deliverAlerts } from "@/lib/alerts/deliver";
+import { senderFor } from "@/lib/alerts/toast";
 import { backupFolderFor } from "@/lib/backup/backup";
 import { stopOnUnknownOrders } from "@/lib/kill-switch";
 import type { MaintenanceKind } from "@/lib/worker/schedule";
@@ -117,6 +119,7 @@ async function main() {
   const attempts = new Map<AttemptKey, Attempt>();
   const backfilled = new Set<string>();
   let scoreStamp = "";
+  const sendAlert = senderFor(env.DATABASE_URL);
   const maintenanceAttempts = new Map<MaintenanceKind, number>();
   try {
     while (!stopping) {
@@ -159,6 +162,12 @@ async function main() {
       } catch (err) {
         // A database error shouldn't kill the worker; the next tick tries again.
         log(`tick failed: ${err instanceof Error ? err.message : err}`);
+      }
+      // Last, and on its own, so a failed tick still alerts and a failed alert can't stop the worker.
+      try {
+        for (const a of await deliverAlerts(db, new Date(), sendAlert)) log(`alert ${a.kind}: ${a.shown ? "shown" : a.error}`);
+      } catch (error) {
+        log("alerts failed, retrying next tick: " + (error instanceof Error ? error.message : String(error)));
       }
       beat.tickStartedAt = null;
       await new Promise<void>((resolve) => {

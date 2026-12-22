@@ -3,10 +3,14 @@
 import { refresh } from "next/cache";
 import { z } from "zod";
 import { formatEt, formatLimit, fromDisplay, LIMIT_KEYS, LIMIT_META, planCancel, planEdit, type LimitKey } from "@/lib/checklist/limit-edits";
+import { ALERT_TEXT, OPTIONAL_KINDS, type OptionalKind } from "@/lib/alerts/kinds";
+import { savePreferences } from "@/lib/alerts/preferences";
+import { senderFor } from "@/lib/alerts/toast";
 import { pretendInput, pretendLabel } from "@/lib/agent/pretend-amount";
 import { writePretendCents } from "@/lib/agent/pretend-cookie";
 import { applyPlan, cancelPending, loadLimitChanges } from "@/lib/checklist/limit-store";
 import { db } from "@/lib/db";
+import { env } from "@/lib/env";
 import { turnOff } from "@/lib/kill-switch";
 import { reserveInput, setReserve } from "@/lib/reserve";
 import { assertSession, SessionError } from "@/lib/security/action-guard";
@@ -62,7 +66,7 @@ export async function savePretendAmount(_prev: ActionState, formData: FormData):
   return { ok: true, message: `Saved: ${pretendLabel(parsed.data)} per pick.` };
 }
 
-// ---- Kill switch ----
+// ---- Kill switch and alerts ----
 
 /** Turns the kill switch off. The riskier direction, so it needs the PIN. */
 export async function turnKillSwitchOff(_prev: ActionState, formData: FormData): Promise<ActionState> {
@@ -71,6 +75,33 @@ export async function turnKillSwitchOff(_prev: ActionState, formData: FormData):
   const result = await turnOff(db, formData.get("pin"), new Date());
   if (result.ok) refresh();
   return result;
+}
+
+const box = z.literal("on").nullable();
+
+/** Which optional alerts are on. An unticked box sends nothing, so the form also names itself. */
+export async function saveAlerts(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const denied = await sessionProblem();
+  if (denied) return denied;
+  const wanted = {} as Record<OptionalKind, boolean>;
+  for (const kind of OPTIONAL_KINDS) {
+    const value = box.safeParse(formData.get(kind));
+    if (formData.get("form") !== "alerts" || !value.success) return { ok: false, message: "Nothing saved. Reload the page and try again." };
+    wanted[kind] = value.data === "on";
+  }
+  const changed = await savePreferences(db, wanted, new Date());
+  if (changed === 0) return { ok: true, message: "No change." };
+  refresh();
+  return { ok: true, message: "Saved." };
+}
+
+export async function sendTestAlert(): Promise<ActionState> {
+  const denied = await sessionProblem();
+  if (denied) return denied;
+  const result = await senderFor(env.DATABASE_URL)(ALERT_TEXT.test);
+  return result.shown
+    ? { ok: true, message: "Sent. If you don't see it, check that Do Not Disturb is off and look in Windows' notification list." }
+    : { ok: false, message: result.error };
 }
 
 // ---- Risk limits ----
