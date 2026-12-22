@@ -47,5 +47,49 @@ export async function seedAgentDemo(db: PrismaClient, now: Date) {
       } });
     }
   }
+  const recent = await db.suggestion.findFirst({ where: { source: "agent", run: { scheduleKey: key + ":recent" } } });
+  if (recent) await db.practiceAnswer.create({ data: { suggestionId: recent.id, yes: true, answeredAt: recent.createdAt } });
+  await seedWaiting(db, now, key, benchmark);
   await scoreSuggestions(db, now);
+}
+
+/**
+ * Two picks waiting for an answer: one that passed the gate, so the approval flow can be seen, and a
+ * research pick. The gated one gets its own made-up screen snapshot marked as passing. It is never the
+ * live screen, and the real gate isn't touched.
+ */
+async function seedWaiting(db: PrismaClient, now: Date, key: string, benchmark: string) {
+  const at = new Date(now.getTime() - 5 * 60_000);
+  const bench = await db.bar.findFirst({ where: { symbol: benchmark }, orderBy: { ts: "desc" } });
+  const held = await db.position.findMany({ select: { symbol: true }, distinct: ["symbol"] });
+  const taken = new Set([...held.map((h) => h.symbol), ...(await db.brokerOrder.findMany({ select: { symbol: true } })).map((o) => o.symbol)]);
+  const watched = await db.symbol.findMany({ where: { onWatchlist: true }, orderBy: { symbol: "asc" } });
+  for (const { suffix, gated } of [{ suffix: ":approval", gated: true }, { suffix: ":practice", gated: false }]) {
+    // The approval sample needs a stock you don't hold that fits the $100 order limit.
+    let quote = null;
+    for (const { symbol } of watched) {
+      if (gated && taken.has(symbol)) continue;
+      const q = await db.quote.findFirst({ where: { symbol, ts: { lte: now } }, orderBy: { ts: "desc" } });
+      if (q && (!gated || q.last < 95)) { quote = q; break; }
+    }
+    if (!quote || !bench) continue;
+    const { symbol, last } = quote;
+    const [stop, target] = [last * 0.96, last * 1.06];
+    const screen = gated ? await db.screenRun.create({ data: {
+      ts: at, asOf: at, kind: "demo", ruleSetVersion: "demo", validationVersion: "demo", config: {}, cacheKey: key + suffix, watchlistKey: "demo",
+      results: { create: { symbol, score: 80, indicators: {}, rules: [], passed: true, stop, target, eligible: true } },
+    } }) : null;
+    const candidates = [{ symbol, gateFailure: gated ? null : "in-sample:min-samples" }];
+    await db.agentRun.create({ data: {
+      status: "demo", startedAt: at, finishedAt: at, promptVersion: "demo-fixture-v1", costUsd: 0, reservedCents: 0, ownerPid: 0, seed: 7,
+      benchmark, benchmarkPrice: bench.close, scheduleKey: key + suffix, screenRunId: screen?.id, candidatePolicy: gated ? "gated" : "screen-only",
+      detail: "Fictional UI fixture; no model run and no gate override.", context: { candidatePolicy: gated ? "gated" : "screen-only", candidates },
+      suggestions: { create: {
+        source: "agent", pairIndex: 0, symbol, confidence: 0.55, createdAt: at, sessionDate: etParts(at).date,
+        thesis: gated ? "Demo idea marked as having passed the backtest gate, to show how approving works." : "Demo research idea, to show how practice answers work.",
+        risks: ["Generated prices do not represent a real company.", "This fixture is not an agent decision, and nothing can be bought."],
+        priceAtSuggestion: last, priceObservedAt: at, stop, target,
+      } },
+    } });
+  }
 }

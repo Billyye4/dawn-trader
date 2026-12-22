@@ -10,6 +10,7 @@ import {
   thin,
 } from "@/lib/dashboard/today";
 import { unexpectedOrders } from "@/lib/dashboard/orders";
+import { loadInbox } from "@/lib/approvals/inbox";
 import { DEMO_SYMBOLS, seedDemo } from "@/lib/demo/seed";
 import { ago, etWhen, signedMoney, signedPercent } from "@/lib/format";
 import { sessionLabel } from "@/lib/market-session";
@@ -247,5 +248,12 @@ describe("demo seed", () => {
     expect(await readKillSwitch(db)).toMatchObject({ on: true, source: "unknown-order" });
     expect(DEMO_SYMBOLS.map((s) => s.symbol)).toContain(orders.orders[0].symbol);
     expect(h.checks.find((c) => c.name === "Orders")).toMatchObject({ ok: false, text: expect.stringContaining("trade approvals are on") });
+    // One research pick waits for a practice answer; the gated sample waits behind the kill switch,
+    // and can be approved once that's off.
+    const ceilings = { maxOrderCents: 10_000, maxDailyOrderCents: 30_000 };
+    const states = async () => (await loadInbox(db, ceilings, NOW)).slice(0, 2).map((i) => i.state).sort();
+    expect(await states()).toEqual(["blocked", "practice"]);
+    await db.killSwitchChange.create({ data: { at: NOW, on: false, source: "you" } });
+    expect(await states()).toEqual(["practice", "waiting"]);
   });
 });

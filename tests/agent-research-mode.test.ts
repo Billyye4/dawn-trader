@@ -101,7 +101,9 @@ describe("choosing the candidate set", () => {
     expect(await researchContext(db, now, cfg)).toBe("no-screened");
   });
 
-  it("never gives the agent a stock that failed the screen, or uses research mode while one passed the gate (properties)", async () => {
+  // Rewrites the database for each of 40 cases: about 1 s alone, but over the 5 s
+  // default when the whole suite and other checks share the disk.
+  it("never gives the agent a stock that failed the screen, or uses research mode while one passed the gate (properties)", { timeout: 30_000 }, async () => {
     const row = fc.record({ passed: fc.boolean(), eligible: fc.boolean(), watched: fc.boolean(), quote: fc.boolean() })
       .map((r) => ({ ...r, eligible: r.passed && r.eligible })); // the screen only marks screen-passed stocks eligible
     await fc.assert(fc.asyncProperty(fc.array(row, { minLength: 0, maxLength: 5 }), fc.boolean(), async (rows, researchMode) => {

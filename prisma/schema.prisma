@@ -218,6 +218,8 @@ model Suggestion {
   target            Float
   run               AgentRun @relation(fields: [agentRunId], references: [id], onDelete: Cascade)
   scores            SuggestionScore[]
+  approval          Approval?
+  practice          PracticeAnswer?
   @@unique([agentRunId, source, pairIndex])
   @@index([source, createdAt])
 }
@@ -377,4 +379,45 @@ model AlertPreference {
   kind      String   @id
   on        Boolean
   changedAt DateTime
+}
+
+// Your answer to a suggestion that passed the backtest gate (src/lib/approvals/).
+// One per suggestion, never edited: withdrawnAt is the only field set later.
+// An approval holds the exact order, so nothing else can ever be sent for it.
+model Approval {
+  id           Int        @id @default(autoincrement())
+  suggestionId Int        @unique
+  decision     String // "approved" or "rejected"
+  decidedAt    DateTime
+  expiresAt    DateTime
+  symbol       String
+  quantity     Int? // the order; empty when rejected
+  limitCents   Int?
+  stopCents    Int?
+  targetCents  Int?
+  switchId     Int? // the newest KillSwitchChange when approved: any later change ends the approval
+  note         String?
+  withdrawnAt  DateTime?
+  suggestion   Suggestion @relation(fields: [suggestionId], references: [id], onDelete: Restrict)
+
+  @@index([decision, expiresAt])
+}
+
+// Your yes or no on a research pick. Its own table, so it can never be read as an approval.
+model PracticeAnswer {
+  suggestionId Int        @id
+  yes          Boolean
+  answeredAt   DateTime
+  suggestion   Suggestion @relation(fields: [suggestionId], references: [id], onDelete: Restrict)
+}
+
+// Every approval Dawn refused, with the rule that stopped it. Appended, never edited.
+model RiskEvent {
+  id           Int      @id @default(autoincrement())
+  ts           DateTime
+  suggestionId Int?
+  rule         String
+  detail       String
+
+  @@index([ts])
 }

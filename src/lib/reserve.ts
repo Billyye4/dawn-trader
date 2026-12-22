@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { PrismaClient } from "@/generated/prisma/client";
+import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { etParts } from "@/lib/worker/schedule";
 
 // The cash reserve: money kept back to pay your Claude subscription. Dawn never
@@ -35,7 +35,7 @@ export const reserveInput = z.object({
   remindDays: z.coerce.number().int().min(0, "Use 0 to 14 days.").max(14, "Use 0 to 14 days."),
 });
 
-export async function getReserve(db: PrismaClient): Promise<ReserveConfig> {
+export async function getReserve(db: PrismaClient | Prisma.TransactionClient): Promise<ReserveConfig> {
   const row = await db.cashReserve.findUnique({ where: { id: 1 } });
   return row ? { amountCents: row.amountCents, dueDay: row.dueDay, remindDays: row.remindDays } : DEFAULT_RESERVE;
 }

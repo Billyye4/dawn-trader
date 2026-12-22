@@ -1,4 +1,6 @@
 import type { PrismaClient } from "@/generated/prisma/client";
+import { loadWaiting } from "@/lib/approvals/inbox";
+import type { Ceilings } from "@/lib/checklist/limits";
 import { BLOCKED_DETAIL, STOPPED_MID_RUN_DETAIL } from "@/lib/agent/run";
 import { UNSEEN_ORDER } from "@/lib/dashboard/orders";
 import { etDate } from "@/lib/et-date";
@@ -20,7 +22,7 @@ export interface AlertEvent {
   kind: AlertKind;
 }
 
-export async function dueAlerts(db: PrismaClient, now: Date): Promise<AlertEvent[]> {
+export async function dueAlerts(db: PrismaClient, now: Date, ceilings: Ceilings | null): Promise<AlertEvent[]> {
   const oldest = new Date(now.getTime() - MAX_AGE_MS);
   const preferences = await loadPreferences(db);
   /** From when this kind's events count, or null when it's turned off. */
@@ -36,12 +38,23 @@ export async function dueAlerts(db: PrismaClient, now: Date): Promise<AlertEvent
   });
   for (const o of orders) events.push({ key: `unknown-order:${o.firstSeenAt.toISOString()}`, kind: "unknown-order" });
 
+  const approvalFrom = from("approval");
+  const asked = new Set<number>();
+  if (approvalFrom) {
+    for (const { pick, state } of await loadWaiting(db, ceilings, now)) {
+      if (state === "waiting" && pick.createdAt >= approvalFrom) asked.add(pick.agentRunId);
+    }
+    for (const id of asked) events.push({ key: `approval:${id}`, kind: "approval" });
+    // A run you were already asked about gets no second alert, even after you've answered.
+    for (const a of await db.alert.findMany({ where: { kind: "approval", createdAt: { gte: oldest } }, select: { key: true } })) asked.add(Number(a.key.split(":")[1]));
+  }
+
   const suggestionsFrom = from("suggestions");
   if (suggestionsFrom) {
     const runs = await db.agentRun.findMany({
       where: { scheduleKey: { not: null }, status: "ok", finishedAt: { gte: suggestionsFrom }, suggestions: { some: { source: "agent" } } }, select: { id: true },
     });
-    for (const r of runs) events.push({ key: `suggestions:${r.id}`, kind: "suggestions" });
+    for (const r of runs) if (!asked.has(r.id)) events.push({ key: `suggestions:${r.id}`, kind: "suggestions" });
   }
 
   const agentFrom = from("agent");
