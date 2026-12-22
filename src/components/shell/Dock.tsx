@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { NAV, isCurrent } from "./nav";
 
 // The floating dock (docs/DESIGN.md, "Layout"). It slides away a moment after
@@ -30,7 +30,8 @@ function scheduleHide(
   }, ms);
 }
 
-export function Dock() {
+/** `inboxDot` is a small server-rendered mark, shown while something waits for an answer. */
+export function Dock({ inboxDot }: { inboxDot?: ReactNode }) {
   const pathname = usePathname();
   const [shown, setShown] = useState(true);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -94,14 +95,16 @@ export function Dock() {
               key={href}
               href={href}
               title={label}
-              aria-label={current ? undefined : label}
               aria-current={current ? "page" : undefined}
               className={`inline-flex h-11 shrink-0 items-center gap-2 rounded-full font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                 current ? "bg-accent px-4 text-foreground" : "px-3 text-foreground/80 hover:bg-accent/60"
               }`}
             >
-              <Icon aria-hidden="true" className={`size-5 ${current ? "text-glow" : ""}`} strokeWidth={1.8} />
-              {current && <span>{label}</span>}
+              <span className="relative inline-flex">
+                <Icon aria-hidden="true" className={`size-5 ${current ? "text-glow" : ""}`} strokeWidth={1.8} />
+                {href === "/inbox" && inboxDot}
+              </span>
+              <span className={current ? "" : "sr-only"}>{label}</span>
             </Link>
           );
         })}

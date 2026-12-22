@@ -1,4 +1,5 @@
 import type { PrismaClient } from "@/generated/prisma/client";
+import type { Ceilings } from "@/lib/checklist/limits";
 import { dueAlerts, type AlertEvent } from "./collect";
 import { ALERT_TEXT, type AlertKind, type AlertText } from "./kinds";
 
@@ -29,9 +30,9 @@ async function claim(db: PrismaClient, event: AlertEvent, now: Date): Promise<bo
 }
 
 /** Sends every due alert once, trying a failed one up to 3 times, 5 minutes apart. Returns what was tried. */
-export async function deliverAlerts(db: PrismaClient, now: Date, send: SendAlert): Promise<Delivered[]> {
+export async function deliverAlerts(db: PrismaClient, now: Date, send: SendAlert, ceilings: Ceilings | null): Promise<Delivered[]> {
   const out: Delivered[] = [];
-  for (const event of await dueAlerts(db, now)) {
+  for (const event of await dueAlerts(db, now, ceilings)) {
     if (!(await claim(db, event, now))) continue;
     let result: SendResult;
     try {

@@ -20,6 +20,8 @@ export const DEMO_SYMBOLS = [
   { symbol: "KESTRL", name: "Kestrel Aero (demo)" },
   { symbol: "LANTRN", name: "Lantern Grid (demo)" },
   { symbol: "MERIDN", name: "Meridian Seed Co. (demo)" },
+  // Priced under the $100 order limit, so the sample order in the inbox fits it.
+  { symbol: "YARROW", name: "Yarrow Fields (demo)" },
   { symbol: "ZENITH", name: "Zenith Orchards (demo)" },
 ] as const;
 
@@ -129,6 +131,12 @@ export async function seedDemo(db: PrismaClient, now: Date): Promise<{ bars: num
   );
   // The same order turns the kill switch on, so the demo opens stopped.
   await stopOnUnknownOrders(db, new Date(now.getTime() - 30 * 60_000));
+
+  // The demo account already holds the default maximum of 3 stocks. This edit to 4,
+  // in effect since last week, leaves room for the sample order.
+  await db.riskLimitChange.create({ data: {
+    key: "maxSymbolsHeld", oldValue: 3, newValue: 4, riskier: true, requestedAt: new Date(now.getTime() - 8 * DAY_MS), effectiveAt: new Date(now.getTime() - 7 * DAY_MS),
+  } });
 
   await runScreen(db, { asOf: now });
   await seedAgentDemo(db, now);

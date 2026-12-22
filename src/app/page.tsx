@@ -13,6 +13,9 @@ import { readPretendCents } from "@/lib/agent/pretend-cookie";
 import { placedBy, unexpectedOrders } from "@/lib/dashboard/orders";
 import { accountSummary, health, latestPositions, recentActivity, type ActivityItem } from "@/lib/dashboard/today";
 import { ago, cost, etLongDate, etWhen, money, signedMoney, signedPercent } from "@/lib/format";
+import { approvalCeilings } from "@/lib/approvals/check";
+import { timeLeft } from "@/lib/approvals/expiry";
+import { loadWaiting, type InboxItem } from "@/lib/approvals/inbox";
 import { readKillSwitch, SOURCE_TEXT, type KillSwitch } from "@/lib/kill-switch";
 import { cycleGoal, getReserve, reserveStatus, type CycleGoal, type ReserveStatus } from "@/lib/reserve";
 import { heartbeatFileFor, readHeartbeat, workerState, type WorkerState } from "@/lib/worker/heartbeat";
@@ -75,6 +78,26 @@ function StoppedAlert({ stopped, now }: { stopped: KillSwitch; now: Date }) {
   );
 }
 
+/** Suggestions waiting for an answer, each with the time left. */
+function NeedsYou({ waiting, now }: { waiting: InboxItem[]; now: Date }) {
+  return (
+    <Panel title="Needs you" labelledBy="needs-you" action={<Link href="/inbox" className="text-sm text-glow hover:underline">Open the inbox</Link>}>
+      <ul className="flex flex-col gap-2 text-sm">
+        {waiting.slice(0, 5).map(({ pick, state, expiresAt }) => (
+          <li key={pick.id} className="flex justify-between gap-3">
+            <span>
+              <span className="font-medium">{pick.symbol}</span>{" "}
+              <span className="text-muted-foreground">· {state === "waiting" ? "waiting for your approval" : "practice answer"}</span>
+            </span>
+            <span className="shrink-0 text-muted-foreground">{timeLeft(expiresAt, now)}</span>
+          </li>
+        ))}
+        {waiting.length > 5 && <li className="text-muted-foreground">and {waiting.length - 5} more</li>}
+      </ul>
+    </Panel>
+  );
+}
+
 function greeting(now: Date): string {
   const hour = Math.floor(etParts(now).minutes / 60);
   if (hour < 12) return "Good morning";
@@ -87,7 +110,7 @@ async function Today() {
   await connection();
   const now = new Date();
   const worker = workerState(readHeartbeat(heartbeatFileFor(env.DATABASE_URL)), now);
-  const [summary, activity, status, positions, reserve, orders, stopped] = await Promise.all([
+  const [summary, activity, status, positions, reserve, orders, stopped, waiting] = await Promise.all([
     accountSummary(db, now),
     recentActivity(db, now),
     health(db, now, worker),
@@ -95,6 +118,7 @@ async function Today() {
     getReserve(db),
     unexpectedOrders(db),
     readKillSwitch(db),
+    loadWaiting(db, approvalCeilings(env), now),
   ]);
   const held = summary ? reserveStatus(summary.cash, now, reserve) : null;
   const goal = summary ? cycleGoal(now, reserve, summary.value) : null;
@@ -119,6 +143,7 @@ async function Today() {
           }))}
         />
       )}
+      {waiting.length > 0 && <NeedsYou waiting={waiting} now={now} />}
       <section aria-label="Account" className="flex flex-col gap-4">
         <span className="text-muted-foreground">
           {greeting(now)} · {etLongDate(now)}

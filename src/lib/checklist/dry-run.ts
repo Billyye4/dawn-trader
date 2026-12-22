@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@/generated/prisma/client";
+import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { getReserve } from "@/lib/reserve";
 import { checkEntry, dollars, ENTRY_RULES, type EarningsKnowledge, type EntryResult, type EntryRule, type EntryState } from "./checklist";
 import { DAY_TRADE_WEEKDAYS, dayTradeActivity, type OrderRow } from "./day-trades";
@@ -63,7 +63,7 @@ export type DryRun =
   | {
       kind: "checked";
       result: EntryResult;
-      marks: { rule: EntryRule; label: string; mark: Mark }[];
+      marks: RuleMark[];
       /** Dollars lost if the stop is hit, and the order's share of equity, for an approved order. */
       riskCents: number | null;
       equityShareBps: number | null;
@@ -73,7 +73,25 @@ export type DryRun =
 export const cents = (dollarAmount: number) => Math.round(dollarAmount * 100);
 
 /** Robinhood can report fractional shares; the checklist counts whole ones, so any holding counts as at least 1. */
-const wholeShares = (quantity: number) => (quantity > 0 ? Math.max(1, Math.floor(quantity)) : 0);
+export const wholeShares = (quantity: number) => (quantity > 0 ? Math.max(1, Math.floor(quantity)) : 0);
+
+export interface RuleMark {
+  rule: EntryRule;
+  label: string;
+  mark: Mark;
+}
+
+/**
+ * One mark per rule. Rules before the failed one passed (or were assumed);
+ * later ones weren't reached. A failure before rule 1 (bad input, limits or
+ * ceilings) reaches none of them.
+ */
+export function marksFor(result: EntryResult, assumed: ReadonlySet<EntryRule>): RuleMark[] {
+  const failedAt = result.ok ? SHOWN_RULES.length : SHOWN_RULES.indexOf(result.rule);
+  const markFor = (rule: EntryRule, i: number): Mark =>
+    failedAt === -1 || i > failedAt ? "not reached" : i === failedAt ? "failed" : assumed.has(rule) ? "assumed" : "passed";
+  return SHOWN_RULES.map((rule, i) => ({ rule, label: RULE_LABELS[rule]!, mark: markFor(rule, i) }));
+}
 
 export function dryRunEntry(rows: DryRunRows, limits: ResolvedLimits, envCeilings: Ceilings | null): DryRun {
   const { suggestion: s, quote: q, snapshot } = rows;
@@ -103,12 +121,7 @@ export function dryRunEntry(rows: DryRunRows, limits: ResolvedLimits, envCeiling
   };
   const proposal = { symbol: s.symbol, limitCents: askCents || cents(q.last), stopCents: cents(s.stop), targetCents: cents(s.target) };
   const result = checkEntry(proposal, state, limits, envCeilings ?? SUGGESTED_CEILINGS);
-  // Rules before the failed one passed (or were assumed); later ones weren't reached.
-  // A failure before rule 1 (bad input, limits or ceilings) reaches none of them.
-  const failedAt = result.ok ? SHOWN_RULES.length : SHOWN_RULES.indexOf(result.rule);
-  const markFor = (rule: EntryRule, i: number): Mark =>
-    failedAt === -1 || i > failedAt ? "not reached" : i === failedAt ? "failed" : ASSUMED_RULES.has(rule) ? "assumed" : "passed";
-  const marks = SHOWN_RULES.map((rule, i) => ({ rule, label: RULE_LABELS[rule]!, mark: markFor(rule, i) }));
+  const marks = marksFor(result, ASSUMED_RULES);
   const riskCents = result.ok ? result.order.quantity * (proposal.limitCents - proposal.stopCents) : null;
   const equityShareBps = result.ok && state.equityCents > 0 ? Math.round((result.order.valueCents * 10_000) / state.equityCents) : null;
   return { kind: "checked", result, marks, riskCents, equityShareBps, ceilings: envCeilings ? "env" : "suggested" };
@@ -144,6 +157,7 @@ export function approvedLine(r: Extract<DryRun, { kind: "checked" }>): string | 
   return `Would pass: ${o.quantity} ${o.quantity === 1 ? "share" : "shares"} at ${dollars(o.limitCents)} (${dollars(o.valueCents)})`;
 }
 
+type Client = PrismaClient | Prisma.TransactionClient;
 type SuggestionRow = { id: number; symbol: string; stop: number; target: number; priceObservedAt: Date; createdAt: Date; run: { screenRunId: number | null } };
 
 /** Loads each suggestion's rows: the last snapshot before it, the quote it saw, and its screen result. */
@@ -172,7 +186,7 @@ export async function loadDryRuns(db: PrismaClient, suggestions: readonly Sugges
 }
 
 /** Each symbol's stored earnings calendar: its latest coverage and the report dates inside it. */
-export async function loadEarnings(db: PrismaClient, symbols: readonly string[]): Promise<Map<string, EarningsKnowledge>> {
+export async function loadEarnings(db: Client, symbols: readonly string[]): Promise<Map<string, EarningsKnowledge>> {
   const [coverage, events] = await Promise.all([
     db.earningsCoverage.findMany({ where: { symbol: { in: [...symbols] } } }),
     db.earningsEvent.findMany({ where: { symbol: { in: [...symbols] } }, select: { symbol: true, reportDate: true } }),
@@ -191,7 +205,7 @@ export async function loadEarnings(db: PrismaClient, symbols: readonly string[])
  * The order history the day-trade rule needs: from the window before the
  * earliest suggestion on. Seven weekdays never span more than 11 calendar days.
  */
-export async function loadOrders(db: PrismaClient, suggestions: readonly { priceObservedAt: Date }[]): Promise<OrderRow[]> {
+export async function loadOrders(db: Client, suggestions: readonly { priceObservedAt: Date }[]): Promise<OrderRow[]> {
   if (suggestions.length === 0) return [];
   const earliest = Math.min(...suggestions.map((s) => s.priceObservedAt.getTime()));
   const lookbackDays = Math.ceil((DAY_TRADE_WEEKDAYS * 7) / 5) + 2;

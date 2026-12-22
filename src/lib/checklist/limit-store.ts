@@ -1,16 +1,18 @@
-import type { PrismaClient } from "@/generated/prisma/client";
+import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { effectiveOverrides, type EditPlan, type LimitChangeRow } from "./limit-edits";
 import { resolveLimits, type ResolvedLimits } from "./limits";
 
 // Reading and writing the risk-limit change log (RiskLimitChange). The rules
 // for what a change does live in limit-edits.ts; this only stores them.
 
-export function loadLimitChanges(db: PrismaClient): Promise<LimitChangeRow[]> {
+type Client = PrismaClient | Prisma.TransactionClient;
+
+export function loadLimitChanges(db: Client): Promise<LimitChangeRow[]> {
   return db.riskLimitChange.findMany({ orderBy: { id: "asc" } });
 }
 
 /** The limits in force at `now`: defaults with the stored edits that have taken effect. Pending raises don't count yet. */
-export async function loadLimits(db: PrismaClient, now: Date): Promise<ResolvedLimits> {
+export async function loadLimits(db: Client, now: Date): Promise<ResolvedLimits> {
   return resolveLimits(effectiveOverrides(await loadLimitChanges(db), now));
 }
 
