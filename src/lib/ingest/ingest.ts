@@ -19,7 +19,9 @@ import {
 
 // "research-bars" is history for the research list (src/lib/research/universe.ts).
 // It has its own kind so it never counts as the worker's scheduled bars run.
-export type IngestKind = "bars" | "quotes" | "portfolio" | "research-bars" | "earnings";
+// "earnings-history" and "earnings-check" (npm run earnings) are apart from
+// "earnings" for the same reason: only that one refreshes the checklist's dates.
+export type IngestKind = "bars" | "quotes" | "portfolio" | "research-bars" | "earnings" | "earnings-history" | "earnings-check";
 export type IngestStatus = "ok" | "partial" | "failed";
 
 export interface Rejection {
@@ -76,7 +78,7 @@ function summarize(rejected: Rejection[]): string | null {
  * Records the run, runs `work`, then records how it went. A thrown error marks
  * the run failed and is returned, not rethrown, so one bad job can't stop the worker.
  */
-async function recorded(
+export async function recorded(
   db: PrismaClient,
   kind: IngestKind,
   provider: MarketDataProvider,
@@ -305,6 +307,32 @@ export const EARNINGS_BACK_DAYS = 7;
 export const EARNINGS_AHEAD_DAYS = 23;
 
 /**
+ * The rows to store for these reports, with their results. A result Dawn
+ * already has is kept when the new fetch doesn't have it, and so is the time it
+ * was first seen, also when the same fiscal quarter's report date moved. A
+ * report still to come can't have a result, so one claiming to is ignored.
+ */
+async function withResults(db: PrismaClient, events: readonly EarningsEventInput[], now: Date) {
+  const stored = await db.earningsEvent.findMany({ where: { symbol: { in: [...new Set(events.map((e) => e.symbol))] } } });
+  const today = etDate(now);
+  return events.map((e) => {
+    const before = stored.find((s) => s.symbol === e.symbol && s.reportDate === e.reportDate)
+      ?? stored.find((s) => s.symbol === e.symbol && e.fiscalYear !== null && e.fiscalQuarter !== null
+        && s.fiscalYear === e.fiscalYear && s.fiscalQuarter === e.fiscalQuarter);
+    const epsActual = e.reportDate > today ? null : e.epsActual ?? before?.epsActual ?? null;
+    return {
+      ...e,
+      fiscalYear: e.fiscalYear ?? before?.fiscalYear ?? null,
+      fiscalQuarter: e.fiscalQuarter ?? before?.fiscalQuarter ?? null,
+      epsEstimate: e.epsEstimate ?? before?.epsEstimate ?? null,
+      epsActual,
+      actualSeenAt: epsActual === null ? null : before?.actualSeenAt ?? now,
+      fetchedAt: now,
+    };
+  });
+}
+
+/**
  * The earnings calendar for the symbols, from a week back to about three weeks
  * ahead. For each symbol whose data all checked out, the reports in that window
  * are replaced and its coverage is recorded. A symbol with any bad row keeps
@@ -349,12 +377,12 @@ export async function ingestEarnings(db: PrismaClient, options: IngestOptions): 
     // A bad row we can't tie to a symbol could belong to any of them.
     const covered = unattributed ? [] : symbols.filter((symbol) => !bad.has(symbol));
     const coveredSet = new Set(covered);
-    const events = [...valid.values()].filter((e) => coveredSet.has(e.symbol));
+    const events = await withResults(db, [...valid.values()].filter((e) => coveredSet.has(e.symbol)), now);
     await db.$transaction([
       db.earningsEvent.deleteMany({
         where: { symbol: { in: covered }, reportDate: { gte: window.from, lte: through.data } },
       }),
-      db.earningsEvent.createMany({ data: events.map((e) => ({ ...e, fetchedAt: now })) }),
+      db.earningsEvent.createMany({ data: events }),
       ...covered.map((symbol) => {
         const values = { fromDate: window.from, throughDate: through.data, fetchedAt: now };
         return db.earningsCoverage.upsert({ where: { symbol }, create: { symbol, ...values }, update: values });
@@ -363,4 +391,42 @@ export async function ingestEarnings(db: PrismaClient, options: IngestOptions): 
     if (unattributed) rejected.push({ reason: "a row without a usable symbol, so no symbol's coverage was updated" });
     return { written: events.length, rejected };
   });
+}
+
+/**
+ * Past reports for one window, with their results, for the Screener. It only
+ * adds or updates reports: it never deletes one and never records coverage, so
+ * the checklist's earnings-date rule can't be loosened by it. A bad row is
+ * skipped and counted. `next` is where the provider stopped early, if it did.
+ */
+export async function ingestEarningsHistory(
+  db: PrismaClient, options: IngestOptions & { symbols: string[]; window: { from: string; through: string } },
+): Promise<IngestResult & { next: string | null }> {
+  const now = options.now ?? new Date();
+  const { provider, symbols, window } = options;
+  let next: string | null = null;
+  const result = await recorded(db, "earnings-history", provider, now, async () => {
+    if (!provider.getEarnings) throw new Error(`The ${provider.name} provider has no earnings calendar.`);
+    const calendar = await provider.getEarnings(symbols, window);
+    const through = etDateSchema.safeParse(calendar.through);
+    if (calendar.from !== window.from || !through.success || through.data < window.from || through.data > window.through) {
+      throw new Error("The earnings calendar came back for a different window than asked.");
+    }
+    const rejected: Rejection[] = [];
+    const valid = new Map<string, EarningsEventInput>();
+    for (const item of calendar.events) {
+      const parsed = earningsEventSchema.safeParse(item);
+      if (!parsed.success) rejected.push({ symbol: symbolOf(item), reason: describe(parsed.error.issues) });
+      else if (!symbols.includes(parsed.data.symbol)) rejected.push({ symbol: parsed.data.symbol, reason: "symbol was not requested" });
+      else if (parsed.data.reportDate < window.from || parsed.data.reportDate > through.data) {
+        rejected.push({ symbol: parsed.data.symbol, reason: `report date ${parsed.data.reportDate} is outside the window asked for` });
+      } else valid.set(`${parsed.data.symbol} ${parsed.data.reportDate}`, parsed.data);
+    }
+    const events = await withResults(db, [...valid.values()], now);
+    await db.$transaction(events.map(({ symbol, reportDate, ...data }) =>
+      db.earningsEvent.upsert({ where: { symbol_reportDate: { symbol, reportDate } }, create: { symbol, reportDate, ...data }, update: data })));
+    if (through.data < window.through) next = addDays(through.data, 1);
+    return { written: events.length, rejected };
+  });
+  return { ...result, next };
 }

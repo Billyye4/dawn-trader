@@ -55,6 +55,8 @@ describe("ET dates", () => {
 describe("Robinhood earnings calendar", () => {
   const wrap = (data: unknown) => JSON.stringify({ data, guide: "advice for the model" });
   const row = (symbol: string, report: object | null) => ({ symbol, year: 2027, quarter: 1, eps: { estimate: "1.10", actual: null }, report });
+  /** What `row` says besides the report. */
+  const result = { fiscalYear: 2027, fiscalQuarter: 1, epsEstimate: 1.1, epsActual: null };
 
   it("is one of Dawn's read tools, not hidden from the bridge", () => {
     expect(READ_TOOLS).toContain("get_earnings_calendar");
@@ -70,10 +72,10 @@ describe("Robinhood earnings calendar", () => {
       row("DDD", { date: "2027-01-26T00:00:00Z" }),
     ] }));
     expect(parsed).toEqual({ nextStartDate: null, events: [
-      { symbol: "AAA", reportDate: "2027-01-20", timing: "pm", verified: true },
-      { symbol: "BBB", reportDate: "2027-01-22", timing: "am", verified: false },
-      { symbol: "CCC", reportDate: "2027-01-25", timing: null, verified: null },
-      { symbol: "DDD", reportDate: "2027-01-26", timing: null, verified: null },
+      { symbol: "AAA", reportDate: "2027-01-20", timing: "pm", verified: true, ...result },
+      { symbol: "BBB", reportDate: "2027-01-22", timing: "am", verified: false, ...result },
+      { symbol: "CCC", reportDate: "2027-01-25", timing: null, verified: null, ...result },
+      { symbol: "DDD", reportDate: "2027-01-26", timing: null, verified: null, ...result },
     ] });
   });
 
@@ -103,7 +105,7 @@ describe("Robinhood earnings calendar", () => {
     const p = new RobinhoodProvider({}, () => NOW, read);
     const cal = await p.getEarnings(["AAA", "BBB"], { from: FROM, through: THROUGH });
     expect(calls).toEqual([{ tool: "get_earnings_calendar", input: { start_date: FROM, end_date: THROUGH, symbols: ["AAA", "BBB"] } }]);
-    expect(cal).toEqual({ from: FROM, through: THROUGH, events: [{ symbol: "AAA", reportDate: "2027-01-20", timing: "pm", verified: true }] });
+    expect(cal).toEqual({ from: FROM, through: THROUGH, events: [{ symbol: "AAA", reportDate: "2027-01-20", timing: "pm", verified: true, ...result }] });
     expect(p.drainCost()).toBe(0.002);
   });
 

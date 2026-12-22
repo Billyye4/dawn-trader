@@ -17,6 +17,7 @@
     "worker": "node --import tsx worker/index.ts",
     "worker:task": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/worker-task.ps1",
     "refresh": "tsx scripts/refresh.ts",
+    "earnings": "tsx scripts/earnings.ts",
     "research:fetch": "tsx scripts/research-fetch.ts",
     "research": "tsx scripts/research.ts",
     "research:design": "tsx scripts/research-design.ts",

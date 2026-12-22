@@ -1,4 +1,4 @@
-import { addDays } from "@/lib/et-date";
+import { addDays, etDate } from "@/lib/et-date";
 import type {
   BarInput,
   DateRange,
@@ -110,15 +110,26 @@ export class FakeProvider implements MarketDataProvider {
 
   /**
    * Made-up quarterly reports: each symbol reports every 91 days from its own
-   * offset, before or after the market. SPY is a fund and never reports.
+   * offset, before or after the market. SPY is a fund and never reports. Past
+   * reports have made-up results: some beat, some miss, and some have no
+   * expected figure.
    */
   async getEarnings(symbols: string[], window: { from: string; through: string }): Promise<EarningsCalendar> {
     const events: EarningsCalendar["events"] = [];
+    const today = etDate(this.now());
     for (const symbol of symbols) {
       if (symbol === "SPY") continue;
       const h = hash(symbol) ^ this.seed;
       for (let date = addDays("2020-01-01", h % 91); date <= window.through; date = addDays(date, 91)) {
-        if (date >= window.from) events.push({ symbol, reportDate: date, timing: h % 2 === 0 ? "am" : "pm", verified: true });
+        if (date < window.from) continue;
+        const next = rng(h ^ hash(date));
+        const estimate = round2(0.5 + next() * 2), kind = next();
+        events.push({
+          symbol, reportDate: date, timing: h % 2 === 0 ? "am" : "pm", verified: true,
+          fiscalYear: Number(date.slice(0, 4)), fiscalQuarter: Math.ceil(Number(date.slice(5, 7)) / 3),
+          epsEstimate: kind < 0.2 ? null : estimate,
+          epsActual: date >= today ? null : round2(estimate + (kind < 0.7 ? 0.08 : -0.06)),
+        });
       }
     }
     return { ...window, events };

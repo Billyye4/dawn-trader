@@ -1,4 +1,5 @@
 import type { PrismaClient } from "@/generated/prisma/client";
+import { backfillEarnings } from "@/lib/earnings-history";
 import { FakeProvider } from "@/lib/ingest/fake-provider";
 import { ingestDailyBars, ingestEarnings, ingestPortfolio, ingestQuotes, recordOrders } from "@/lib/ingest/ingest";
 import type { PortfolioInput } from "@/lib/ingest/types";
@@ -120,6 +121,9 @@ export async function seedDemo(db: PrismaClient, now: Date): Promise<{ bars: num
   await ingestPortfolio(db, { provider: provider.at(now), now });
   // Made-up quarterly report dates, as the weekday morning fetch would store them.
   await ingestEarnings(db, { provider: provider.at(now), now, symbols: DEMO_SYMBOLS.map((s) => s.symbol) });
+
+  // And the last few months' made-up results, as `npm run earnings -- --backfill` would.
+  await backfillEarnings(db, provider.at(now), now);
 
   // One order Dawn didn't place, so the demo shows the unknown-order alert on
   // Today. Marking it seen there clears it, as it would for a real one.
