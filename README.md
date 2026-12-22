@@ -75,7 +75,7 @@ The app runs at http://127.0.0.1:3000 and listens on localhost only.
 | `npm run worker` | Refresh market data on a schedule, back up nightly, check a backup weekly. It runs at below-normal priority and uses about 130 MB; `node --import tsx worker/index.ts` starts it without npm's extra process (about 60 MB) |
 | `npm run agent` | Request research suggestions; `-- --score` scores pending horizons without model calls |
 | `npm run screen` | Screen stored bars and persist both period backtests; `-- --as-of YYYY-MM-DD` creates a replay |
-| `npm run watchlist` | List the watchlist; `-- add SPY QQQ` or `-- remove QQQ` to change it |
+| `npm run watchlist` | List the watchlist; `-- add SPY QQQ` or `-- remove QQQ` to change it. Up to 50 symbols, and none of the 75 stocks held back for research |
 | `npm run backup` | Back up now; `-- verify` checks the newest backup restores, `-- list` lists them |
 | `npm run pin:reset -- --yes` | Clear a forgotten PIN, so you can set a new one in Settings > Risk limits. Only from a terminal on this computer; the reset is logged |
 | `npm run kill-switch` | Show whether the kill switch is on; `-- --on` turns it on when the dashboard is down. Turning it off needs your PIN, in Settings |
@@ -112,7 +112,7 @@ DAWN_AGENT_MONTHLY_USD="10"
 DAWN_AGENT_MAX_RUN_USD="0.50"
 ```
 
-**Research mode.** While no stock passes the backtest gate, every agent run is skipped, so no track record builds. Set `DAWN_AGENT_RESEARCH_MODE="true"` to let the agent pick from the stocks that pass the quant screen instead. Those runs are labelled "Research mode (failed the gate)", scored in their own table on the Agent page, and blocked by the checklist like any stock that fails the gate. How their results will be judged is fixed in advance in [docs/research/agent-research-mode-v2.md](docs/research/agent-research-mode-v2.md). It adds a migration (`agent_candidate_policy`): back up, then run `node node_modules/prisma/build/index.js migrate deploy`, or Agent and Inbox fail to load.
+**Research mode.** While no stock passes the backtest gate, every agent run is skipped, so no track record builds. Set `DAWN_AGENT_RESEARCH_MODE="true"` to let the agent pick from the stocks that pass the quant screen instead. Those runs are labelled "Research mode (failed the gate)", scored in their own table on the Agent page, and blocked by the checklist like any stock that fails the gate. How their results will be judged is fixed in advance in [docs/research/agent-research-mode-v3.md](docs/research/agent-research-mode-v3.md), which counts only runs whose screen covered its 30 stocks. Research mode adds a migration (`agent_candidate_policy`): back up, then run `node node_modules/prisma/build/index.js migrate deploy`, or Agent and Inbox fail to load.
 
 Run on demand with `npm run agent` or the Agent button. The worker checks the pre-open and midday slots. `npm run agent -- --score` scores pending horizons without calling Claude. `npm run agent -- --check` checks, for free, that the installed Claude CLI accepts the agent's arguments; run it after updating the CLI. Fresh candidate and SPY quotes are required; missing, stale, or ineligible inputs are logged as skipped.
 

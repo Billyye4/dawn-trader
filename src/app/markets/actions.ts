@@ -4,7 +4,7 @@ import { refresh } from "next/cache";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { assertSession, SessionError } from "@/lib/security/action-guard";
-import { addToWatchlist, MAX_WATCHLIST, normalizeSymbols, removeFromWatchlist } from "@/lib/watchlist";
+import { addToWatchlist, heldBackText, MAX_WATCHLIST, normalizeSymbols, removeFromWatchlist } from "@/lib/watchlist";
 
 // Watchlist changes from the Markets screen. Like every Server Action, each
 // one checks the session and validates its own input before touching the
@@ -33,16 +33,13 @@ export async function addSymbols(_prev: WatchlistState, formData: FormData): Pro
   if (valid.length === 0) {
     return { ok: false, message: `Not a symbol: ${invalid.join(", ")}. Use letters, digits, and dots, like BRK.B.` };
   }
-  const current = await db.symbol.count({ where: { onWatchlist: true, symbol: { notIn: valid } } });
-  if (current + valid.length > MAX_WATCHLIST) {
-    return { ok: false, message: `The watchlist holds up to ${MAX_WATCHLIST} symbols.` };
-  }
-
   const result = await addToWatchlist(db, valid);
+  if (result.full) return { ok: false, message: `The watchlist holds up to ${MAX_WATCHLIST} symbols. Nothing was added.` };
   refresh();
   const parts: string[] = [];
   if (result.changed.length) parts.push(`Added ${result.changed.join(", ")}. Prices arrive on the worker's next run.`);
   if (result.unchanged.length) parts.push(`Already watching ${result.unchanged.join(", ")}.`);
+  if (result.heldBack.length) parts.push(heldBackText(result.heldBack));
   if (invalid.length) parts.push(`Skipped ${invalid.join(", ")}: not a symbol.`);
   return { ok: result.changed.length > 0, message: parts.join(" ") };
 }

@@ -6,7 +6,7 @@
 
 import "dotenv/config";
 import { db } from "@/lib/db";
-import { addToWatchlist, listWatchlist, removeFromWatchlist, type WatchlistChange } from "@/lib/watchlist";
+import { addToWatchlist, heldBackText, listWatchlist, MAX_WATCHLIST, removeFromWatchlist, type WatchlistChange } from "@/lib/watchlist";
 
 function report(verb: string, change: WatchlistChange) {
   if (change.changed.length) console.log(`${verb}: ${change.changed.join(", ")}`);
@@ -25,9 +25,16 @@ async function main() {
       process.exitCode = 1;
       return;
     }
-    const change = command === "add" ? await addToWatchlist(db, symbols) : await removeFromWatchlist(db, symbols);
-    report(command === "add" ? "Added" : "Removed", change);
-    if (command === "add" && change.changed.length) {
+    if (command === "remove") {
+      report("Removed", await removeFromWatchlist(db, symbols));
+      return;
+    }
+    const change = await addToWatchlist(db, symbols);
+    report("Added", change);
+    if (change.heldBack.length) console.log(heldBackText(change.heldBack));
+    if (change.full) console.log(`The watchlist holds up to ${MAX_WATCHLIST} symbols. Nothing was added.`);
+    if (change.heldBack.length || change.full) process.exitCode = 1;
+    if (change.changed.length) {
       console.log("A running worker fetches new symbols' history within a minute; a symbol Robinhood doesn't know shows up as rejected in its log.");
     }
     return;

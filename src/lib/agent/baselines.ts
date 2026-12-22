@@ -1,7 +1,7 @@
 import type { Candidate } from "./schema";
 
 // The two comparisons saved next to every agent pick, drawn from the same frozen
-// candidates (docs/research/agent-research-mode-v2.md): the strongest trend, a
+// candidates (docs/research/agent-research-mode-v3.md): the strongest trend, a
 // one-line rule that costs nothing, and a random pick. They're yardsticks only.
 
 /**

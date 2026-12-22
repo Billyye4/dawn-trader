@@ -1,6 +1,6 @@
 import type { CandidatePolicy } from "./schema";
 
-// Research mode (docs/research/agent-research-mode-v2.md): how a run's candidate
+// Research mode (docs/research/agent-research-mode-v3.md): how a run's candidate
 // policy is named on the dashboard, and why a research-mode candidate failed
 // the backtest gate, in plain words. Research-mode runs are always shown and
 // scored apart from gated ones, never pooled.

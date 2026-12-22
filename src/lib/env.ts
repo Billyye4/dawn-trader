@@ -20,7 +20,7 @@ export const envSchema = z.object({
   DAWN_BRIDGE_LEAN: z.enum(["true", "false"]).default("true").transform(v => v === "true"),
   // Phase 4 research agent: off unless "true"; always off on a demo database.
   DAWN_AGENT_ENABLED: z.enum(["true", "false"]).default("false").transform(v => v === "true"),
-  /** Research mode: when no stock passes the backtest gate, the agent picks from those that pass the screen only (docs/research/agent-research-mode-v2.md). */
+  /** Research mode: when no stock passes the backtest gate, the agent picks from those that pass the screen only (docs/research/agent-research-mode-v3.md). */
   DAWN_AGENT_RESEARCH_MODE: z.enum(["true", "false"]).default("false").transform(v => v === "true"),
   DAWN_AGENT_MODEL: z.string().min(1).default("sonnet"),
   DAWN_AGENT_MONTHLY_USD: z.coerce.number().finite().positive().max(1000).default(10),

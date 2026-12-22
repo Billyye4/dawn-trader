@@ -38,7 +38,7 @@ export function retryAfterMs(failures: number): number {
 }
 /** How far back the first bar fetch goes; the backtest gate needs years of history. */
 const BACKFILL_DAYS = 3 * 365;
-/** Later fetches re-read two weeks, which also repairs a missed day or a revised bar. */
+/** Later fetches re-read two weeks before the newest bar, which also repairs a missed day or a revised bar. */
 const REFRESH_DAYS = 14;
 
 async function lastSuccess(db: PrismaClient, kind: JobKind): Promise<Date | null> {
@@ -50,11 +50,33 @@ async function lastSuccess(db: PrismaClient, kind: JobKind): Promise<Date | null
   return run?.startedAt ?? null;
 }
 
-/** Symbols with no daily bars stored yet. */
-async function withoutBars(db: PrismaClient, symbols: string[]): Promise<string[]> {
-  const covered = await db.bar.groupBy({ by: ["symbol"], where: { interval: "day", symbol: { in: symbols } } });
-  const have = new Set(covered.map((row) => row.symbol));
-  return symbols.filter((symbol) => !have.has(symbol));
+/** Each symbol's newest stored daily bar, or null with none. */
+async function newestBars(db: PrismaClient, symbols: string[]): Promise<Map<string, Date | null>> {
+  const rows = await db.bar.groupBy({ by: ["symbol"], where: { interval: "day", symbol: { in: symbols } }, _max: { ts: true } });
+  const have = new Map(rows.map((row) => [row.symbol, row._max.ts]));
+  return new Map(symbols.map((symbol) => [symbol, have.get(symbol) ?? null]));
+}
+
+/**
+ * Symbols the screen can't use as they are: no bars at all, or bars that end
+ * before SPY's. The second happens when a stock with old stored bars joins the
+ * watchlist: one added back after a while, or one from the research lists.
+ */
+function behind(newest: Map<string, Date | null>): string[] {
+  const spy = newest.get("SPY");
+  return [...newest].filter(([, ts]) => ts === null || (spy && ts < spy)).map(([symbol]) => symbol);
+}
+
+/**
+ * Where a bar fetch for these symbols starts: years back when one has no bars,
+ * otherwise two weeks before the oldest of their newest bars, so no gap is left.
+ */
+function barsFrom(newest: Map<string, Date | null>, symbols: string[], now: Date): Date {
+  const backfill = now.getTime() - BACKFILL_DAYS * DAY_MS;
+  const ends = symbols.map((symbol) => newest.get(symbol)?.getTime() ?? null);
+  if (ends.includes(null)) return new Date(backfill);
+  const oldest = Math.min(now.getTime(), ...(ends as number[]));
+  return new Date(Math.max(backfill, oldest - REFRESH_DAYS * DAY_MS));
 }
 
 /** Symbols in the latest portfolio snapshot. */
@@ -87,8 +109,8 @@ export async function refreshNow(db: PrismaClient, provider: MarketDataProvider,
 /**
  * One pass of the worker: runs every job that is due, one after another.
  * `attempts` remembers recent attempts across ticks so a failing job retries
- * every few minutes instead of every tick; `backfilled` remembers which new
- * symbols have already had their history fetched.
+ * every few minutes instead of every tick; `backfilled` remembers which
+ * symbols that were missing bars have already been asked about.
  */
 export async function tick(
   db: PrismaClient,
@@ -107,7 +129,7 @@ export async function tick(
   const symbols = await refreshSymbols(db);
   const results: IngestResult[] = [];
   const due = dueJobs(now, last, cfg);
-  const since = (days: number) => ({ from: new Date(now.getTime() - days * DAY_MS), to: now });
+  const newest = await newestBars(db, symbols);
   // A job that just ran successfully isn't due again until its interval
   // passes, so only failures hold a job back here.
   const retryOk = (kind: AttemptKey) => {
@@ -125,17 +147,20 @@ export async function tick(
     results.push(result);
   };
 
-  // A symbol added since the last bar run has no history, so the screen can't
-  // use it. Fetch just those symbols now instead of waiting for the next
-  // scheduled run. Only when that run isn't due (it backfills everything
+  // A symbol added since the last bar run has no history, or an old one, so the
+  // screen can't use it. Fetch just those symbols now instead of waiting for the
+  // next scheduled run. Only when that run isn't due (it backfills everything
   // anyway), so a backfill can never stand in for a missed scheduled refresh.
   // Each symbol is tried once per worker process unless the whole run failed,
   // so a ticker Robinhood doesn't know isn't asked for every few minutes; the
-  // scheduled runs still include it.
+  // scheduled runs still include it. Once it has caught up, or left the
+  // watchlist, it can be asked for again.
+  const lagging = behind(newest);
+  for (const symbol of backfilled) if (!lagging.includes(symbol)) backfilled.delete(symbol);
   if (!due.includes("bars") && retryOk("backfill")) {
-    const missing = (await withoutBars(db, symbols)).filter((symbol) => !backfilled.has(symbol));
+    const missing = lagging.filter((symbol) => !backfilled.has(symbol));
     if (missing.length > 0) {
-      const result = await ingestDailyBars(db, { provider, now, symbols: missing, range: since(BACKFILL_DAYS) });
+      const result = await ingestDailyBars(db, { provider, now, symbols: missing, range: { from: barsFrom(newest, missing, now), to: now } });
       if (result.status !== "failed") missing.forEach((symbol) => backfilled.add(symbol));
       finished("backfill", result);
     }
@@ -152,8 +177,7 @@ export async function tick(
       continue;
     }
     if (kind === "bars") {
-      const days = (await withoutBars(db, symbols)).length === 0 ? REFRESH_DAYS : BACKFILL_DAYS;
-      finished(kind, await ingestDailyBars(db, { provider, now, symbols, range: since(days) }));
+      finished(kind, await ingestDailyBars(db, { provider, now, symbols, range: { from: barsFrom(newest, symbols, now), to: now } }));
     } else if (kind === "earnings") {
       // Held symbols too, so a position's next report shows even off the watchlist.
       finished(kind, await ingestEarnings(db, { provider, now, symbols: [...new Set([...symbols, ...(await heldSymbols(db))])] }));

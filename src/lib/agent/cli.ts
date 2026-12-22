@@ -30,12 +30,17 @@ export function promptText(version: string = PROMPT_VERSION) {
 export function outputJsonSchema() {
   return JSON.stringify(z.toJSONSchema(outputSchema, { target: "draft-7" }));
 }
+/** Turns in one run. Read one at a time, a candidate takes two (history and performance), and on a
+ *  busy day 9 or more of 30 watchlist stocks pass the screen. The cost cap is separate and unchanged. */
+export const MAX_TURNS = 30;
+/** Past this the run is stopped and its cost is unknown, which blocks later runs until it's settled. */
+export const RUN_TIMEOUT_MS = 300_000;
 export function cliArguments(settings: string, config: string, maxUsd: number, model: string, systemPrompt: string) {
   return ["-p", "--system-prompt", systemPrompt, "--output-format", "json", "--json-schema", outputJsonSchema(),
     "--model", model, "--settings", settings, "--mcp-config", config, "--strict-mcp-config",
     "--setting-sources", "", "--tools", "", "--disable-slash-commands",
     "--allowedTools", DAWN_TOOLS.map(t => "mcp__dawn__" + t).join(","),
-    "--permission-mode", "dontAsk", "--max-turns", "12", "--max-budget-usd", String(maxUsd),
+    "--permission-mode", "dontAsk", "--max-turns", String(MAX_TURNS), "--max-budget-usd", String(maxUsd),
     "--no-session-persistence", "--no-chrome"];
 }
 const defaultCommand = () => process.env.DAWN_CLAUDE_BIN || "claude";
@@ -92,7 +97,7 @@ export function claudeTransport(databaseUrl: string, command: string | string[] 
     const file = (name: string) => path.join(dir, name);
     try {
       const args = prepareRun(dir, databaseUrl, context, maxUsd, model);
-      const { stdout: raw, exitCode } = await spawnCli(command, args, dir, false, 180_000);
+      const { stdout: raw, exitCode } = await spawnCli(command, args, dir, false, RUN_TIMEOUT_MS);
       let parsed: z.infer<typeof envelope>;
       try { parsed = envelope.parse(JSON.parse(raw)); }
       catch { throw new AgentCliError(`Agent returned no valid cost/result envelope (CLI exit code ${exitCode ?? "none"}).`, raw); }

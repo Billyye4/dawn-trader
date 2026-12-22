@@ -311,6 +311,39 @@ describe("RobinhoodProvider", () => {
     expect(p.drainCost()).toBe(0);
   });
 
+  it.each([
+    [0, []], [1, [1]], [10, [10]], [11, [10, 1]], [31, [10, 10, 10, 1]],
+  ])("fetches bars for %i symbols in runs of 10, one after another", async (n, sizes) => {
+    const symbols = Array.from({ length: n }, (_, i) => `S${i}`);
+    const batches: string[][] = [];
+    let running = 0;
+    const read = (async (batch: BridgeCall[]) => {
+      expect(++running).toBe(1);
+      batches.push(batch.map((c) => String(c.input.symbol)));
+      await new Promise((r) => setTimeout(r, 1));
+      running--;
+      return { results: batch.map((c) => ({ ...c, response: historicals(String(c.input.symbol), [bar("2026-12-03")]) })), costUsd: 0.004 };
+    }) as typeof bridgeRead;
+    const p = new RobinhoodProvider({}, () => NOW, read);
+    const bars = await p.getDailyBars(symbols, { from: new Date("2026-11-21T00:00:00Z"), to: NOW });
+    expect(batches.map((b) => b.length)).toEqual(sizes);
+    expect(batches.flat()).toEqual(symbols);
+    expect(bars.map((b) => b.symbol)).toEqual(symbols);
+    expect(p.drainCost()).toBeCloseTo(0.004 * sizes.length);
+  });
+
+  it("fails the whole bar fetch when a later run fails, stops there, and keeps the cost so far", async () => {
+    let runs = 0;
+    const read = (async (batch: BridgeCall[]) => {
+      if (++runs === 2) throw new Error("Claude CLI timed out");
+      return { results: batch.map((c) => ({ ...c, response: historicals(String(c.input.symbol), [bar("2026-12-03")]) })), costUsd: 0.004 };
+    }) as typeof bridgeRead;
+    const p = new RobinhoodProvider({}, () => NOW, read);
+    await expect(p.getDailyBars(Array.from({ length: 31 }, (_, i) => `S${i}`), { from: new Date("2026-11-21T00:00:00Z"), to: NOW })).rejects.toThrow("timed out");
+    expect(runs).toBe(2);
+    expect(p.drainCost()).toBeCloseTo(0.004);
+  });
+
   it("batches quotes 20 symbols per call", async () => {
     const symbols = Array.from({ length: 25 }, (_, i) => `S${i}`);
     const { calls, read } = fakeBridge((c) =>

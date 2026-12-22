@@ -323,7 +323,7 @@ function PretendLines({ dollars, amountCents }: { dollars: DollarScores; amountC
     <div className="flex flex-col gap-1.5 border-t border-muted-foreground/10 pt-3 text-sm text-muted-foreground">
       {scored.length === 0 && <p>Pretend {pretendLabel(amountCents)} per pick: no picks scored yet this cycle.</p>}
       {scored.map((p) => {
-        const { cyclePicks, rows } = dollars.tables[p];
+        const { cyclePicks, cycleDays, rows } = dollars.tables[p];
         return (
           <p key={p}>
             Pretend {pretendLabel(amountCents)} per pick, {MODE[p]}:{" "}
@@ -333,7 +333,7 @@ function PretendLines({ dollars, amountCents }: { dollars: DollarScores; amountC
                 {DOLLAR_SOURCE_LABEL[r.source]} <span className={`whitespace-nowrap ${pnlClass(Math.round(r.cycleDollars * 100))}`}>{signedMoney(r.cycleDollars)}</span>
               </span>
             ))}{" "}
-            ({cyclePicks} {cyclePicks === 1 ? "pick" : "picks"}; {sampleNote(cyclePicks)}).
+            ({cyclePicks} {cyclePicks === 1 ? "pick" : "picks"}; {sampleNote(cyclePicks, cycleDays)}).
           </p>
         );
       })}

@@ -1,4 +1,4 @@
-// Research mode (docs/research/agent-research-mode-v2.md): when no stock passes
+// Research mode (docs/research/agent-research-mode-v3.md): when no stock passes
 // the backtest gate, the agent may pick from those that passed the screen
 // only, labelled and scored apart. All symbols and prices are made up.
 

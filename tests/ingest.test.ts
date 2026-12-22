@@ -296,6 +296,141 @@ describe("worker tick", () => {
     expect(await tick(db, failing, new Date(t1.getTime() + 60_000), fresh, none)).toEqual([]);
     expect(await tick(db, failing, new Date(t1.getTime() + RETRY_AFTER_MS), fresh, none)).toHaveLength(1);
   });
+
+  describe("a stock whose stored prices stop before SPY's", () => {
+    const DAY = 86_400_000;
+    /** A provider that records what each bar fetch asked for. `through` ends its data early; `fail` breaks it. */
+    function recording(o: { now?: Date; through?: string; fail?: string } = {}) {
+      const fake = new FakeProvider({ seed: 1, now: () => o.now ?? NOW });
+      const asked: { symbols: string[]; from: string }[] = [];
+      const provider: MarketDataProvider = {
+        name: "fake",
+        getDailyBars: async (symbols, range) => {
+          asked.push({ symbols, from: range.from.toISOString().slice(0, 10) });
+          if (o.fail) throw new Error(o.fail);
+          const bars = await fake.getDailyBars(symbols, range);
+          return o.through ? bars.filter((b) => b.ts.toISOString().slice(0, 10) <= o.through!) : bars;
+        },
+        getQuotes: (symbols) => fake.getQuotes(symbols),
+        getPortfolio: () => fake.getPortfolio(),
+        getEarnings: (symbols, window) => fake.getEarnings(symbols, window),
+      };
+      return { provider, asked };
+    }
+    /** AAA, BBB and SPY up to date, and OLD on the watchlist with prices only through `last`. */
+    async function withOld(last: string) {
+      const { tick } = await import("@/lib/worker/tick");
+      await tick(db, recording().provider, NOW, new Map());
+      await db.symbol.create({ data: { symbol: "OLD", onWatchlist: true } });
+      const bars = await new FakeProvider({ seed: 1, now: () => NOW }).getDailyBars(["OLD"], { from: new Date("2026-06-01T00:00:00Z"), to: new Date(last + "T12:00:00Z") });
+      await db.bar.createMany({ data: bars.map((b) => ({ ...b, fetchedAt: NOW })) });
+      return tick;
+    }
+    const newest = async (symbol: string) => (await db.bar.aggregate({ where: { symbol }, _max: { ts: true } }))._max.ts!.toISOString().slice(0, 10);
+    const minutes = (m: number) => new Date(NOW.getTime() + m * 60_000);
+
+    it.each([["a day", "2026-12-03", "2026-11-19"], ["two weeks", "2026-11-20", "2026-11-06"], ["months", "2026-07-01", "2026-06-17"]])(
+      "is brought up to date on the next tick, alone and with no gap: %s behind", async (_name, last, from) => {
+        const tick = await withOld(last);
+        const { provider, asked } = recording();
+        expect((await tick(db, provider, minutes(1), new Map())).map((r) => [r.kind, r.status])).toEqual([["bars", "ok"]]);
+        expect(asked).toEqual([{ symbols: ["OLD"], from }]);
+        expect(await newest("OLD")).toBe(await newest("SPY"));
+        const days = (await db.bar.findMany({ where: { symbol: "OLD" }, orderBy: { ts: "asc" } })).map((b) => b.ts.getTime());
+        expect(Math.max(...days.slice(1).map((t, i) => t - days[i]))).toBeLessThanOrEqual(3 * DAY); // weekends only
+        expect(await tick(db, provider, minutes(2), new Map())).toEqual([]);
+      });
+
+    it("isn't fetched when it's already up to date", async () => {
+      const tick = await withOld("2026-12-04");
+      const { provider, asked } = recording();
+      expect(await tick(db, provider, minutes(1), new Map())).toEqual([]);
+      expect(asked).toEqual([]);
+    });
+
+    it("goes back years when another new stock has no prices at all", async () => {
+      const tick = await withOld("2026-12-01");
+      await db.symbol.create({ data: { symbol: "NEW", onWatchlist: true } });
+      const { provider, asked } = recording();
+      await tick(db, provider, minutes(1), new Map());
+      expect(asked).toEqual([{ symbols: expect.arrayContaining(["NEW", "OLD"]), from: "2023-12-05" }]);
+      expect(asked[0].symbols).toHaveLength(2);
+    });
+
+    it("is asked for once if it never catches up, then again after leaving the list", async () => {
+      const tick = await withOld("2026-11-20");
+      const { provider, asked } = recording({ through: "2026-11-20" }); // stopped trading
+      const tried = new Set<string>();
+      for (const m of [1, 2, 10, 20]) await tick(db, provider, minutes(m), new Map(), tried);
+      expect(asked).toHaveLength(1);
+      expect([...tried]).toEqual(["OLD"]);
+
+      await db.symbol.update({ where: { symbol: "OLD" }, data: { onWatchlist: false } });
+      await tick(db, provider, minutes(21), new Map(), tried);
+      expect([...tried]).toEqual([]);
+      await db.symbol.update({ where: { symbol: "OLD" }, data: { onWatchlist: true } });
+      await tick(db, provider, minutes(22), new Map(), tried);
+      expect(asked).toHaveLength(2);
+    });
+
+    it("isn't fetched further back because of another stock that was already asked about", async () => {
+      const tick = await withOld("2026-12-01");
+      await db.symbol.create({ data: { symbol: "NODATA", onWatchlist: true } });
+      const { provider, asked } = recording();
+      await tick(db, provider, minutes(1), new Map(), new Set(["NODATA"]));
+      expect(asked).toEqual([{ symbols: ["OLD"], from: "2026-11-17" }]);
+    });
+
+    it("is tried again after a failed fetch, once the wait is over", async () => {
+      const { RETRY_AFTER_MS } = await import("@/lib/worker/tick");
+      const tick = await withOld("2026-12-01");
+      const { provider, asked } = recording({ fail: "down" });
+      const attempts = new Map(), tried = new Set<string>();
+      expect((await tick(db, provider, minutes(1), attempts, tried)).map((r) => r.status)).toEqual(["failed"]);
+      expect([...tried]).toEqual([]);
+      await tick(db, provider, minutes(2), attempts, tried);
+      expect(asked).toHaveLength(1);
+      await tick(db, provider, new Date(minutes(1).getTime() + RETRY_AFTER_MS), attempts, tried);
+      expect(asked).toHaveLength(2);
+    });
+
+    it("waits for SPY's own prices before calling any stock behind", async () => {
+      const tick = await withOld("2026-12-01");
+      await db.bar.deleteMany({ where: { symbol: "SPY" } });
+      const { provider, asked } = recording();
+      await tick(db, provider, minutes(1), new Map());
+      expect(asked.map((a) => a.symbols)).toEqual([["SPY"]]);
+      await tick(db, provider, minutes(2), new Map());
+      expect(asked.map((a) => a.symbols)).toEqual([["SPY"], ["OLD"]]);
+    });
+
+    it("is covered by a scheduled fetch due at the same moment, however long the gap", async () => {
+      const tick = await withOld("2026-10-01");
+      await db.ingestRun.deleteMany({ where: { kind: "bars" } });
+      const { provider, asked } = recording();
+      const results = await tick(db, provider, minutes(1), new Map());
+      expect(results.filter((r) => r.kind === "bars")).toHaveLength(1);
+      expect(asked).toHaveLength(1);
+      expect([...asked[0].symbols].sort()).toEqual(["AAA", "BBB", "OLD", "SPY"]);
+      expect(asked[0].from).toBe("2026-09-17");
+      expect(await newest("OLD")).toBe("2026-12-04");
+    });
+
+    it("leaves an ordinary scheduled fetch at two weeks, and reaches back over a long worker stop", async () => {
+      const { tick } = await import("@/lib/worker/tick");
+      await tick(db, recording().provider, NOW, new Map());
+      const monday = new Date("2026-12-07T22:00:00Z");
+      const { provider, asked } = recording({ now: monday });
+      await tick(db, provider, monday, new Map());
+      expect(asked).toEqual([{ symbols: expect.arrayContaining(["AAA", "BBB", "SPY"]), from: "2026-11-20" }]);
+
+      const january = new Date("2027-01-11T22:00:00Z");
+      const later = recording({ now: january });
+      await tick(db, later.provider, january, new Map());
+      expect(later.asked[0].from).toBe("2026-11-23"); // 14 days before the last stored bar, not before today
+    });
+  });
+
   it("waits longer after each failure in a row, up to an hour, and resets on success", async () => {
     const { tick, retryAfterMs } = await import("@/lib/worker/tick");
     expect([1, 2, 3, 4, 5, 6].map((n) => retryAfterMs(n) / 60_000)).toEqual([5, 10, 20, 40, 60, 60]);
