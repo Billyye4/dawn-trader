@@ -3,9 +3,10 @@ import path from "node:path";
 import fc from "fast-check";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import {
-  CHECK_MIN_PICKS, CHECK_PICKS, DOLLAR_HORIZON, DOLLAR_SOURCE_LABEL, dollarsByPolicy, hadChoice, loadDollarScores, pickDollars, sampleNote, type DollarPick, type DollarTable,
+  CHECK_DAYS, CHECK_MIN_DAYS, CHECK_MIN_PICKS, CHECK_PICKS, DOLLAR_HORIZON, DOLLAR_SOURCE_LABEL, dollarsByPolicy, hadChoice, loadDollarScores, pickDollars, sampleNote, type DollarPick, type DollarTable,
 } from "@/lib/agent/dollars";
 import { RESEARCH_PROMPT_VERSION } from "@/lib/agent/schema";
+import { CHECK_STOCKS, EXAMINED, WATCHLIST_ADDED } from "@/lib/research/universe";
 import { testDb } from "./helpers/db";
 
 const { db, close } = testDb();
@@ -20,7 +21,7 @@ function set(runId: number, returns: { agent: number | null; strongest_trend?: n
   return (["agent", "strongest_trend", "random"] as const).map((source) => {
     const r = source === "agent" ? returns.agent : returns[source] === undefined ? 0 : returns[source]!;
     return {
-      runId, pairIndex: 0, policy: "screen-only", source,
+      runId, pairIndex: 0, policy: "screen-only", source, day: "2026-12-22",
       score: r === null ? null : { returnPct: r, benchmarkReturnPct: returns.spy ?? 0, observedAt: at(date) },
       ...rest,
     };
@@ -106,6 +107,19 @@ describe("the dollar tables", () => {
   });
 });
 
+describe("how many different days the picks came from", () => {
+  it("counts each day once, all time and this cycle", () => {
+    const t = research([
+      ...set(1, { agent: 1 }, { day: "2026-12-10", date: "2026-12-17" }), // last cycle
+      ...set(2, { agent: 1 }), ...set(2, { agent: 1 }, { pairIndex: 1 }), ...set(3, { agent: 1 }), // one day, two runs
+      ...set(4, { agent: 1 }, { day: "2026-12-23" }),
+      ...set(5, { agent: null }, { day: "2026-12-24" }), // still waiting
+    ]);
+    expect(t).toMatchObject({ picks: 5, days: 3, cyclePicks: 4, cycleDays: 2, waiting: 1 });
+  });
+  it("is 0 with no picks", () => expect(research([])).toMatchObject({ days: 0, cycleDays: 0 }));
+});
+
 describe("dollar table properties", () => {
   const pct = fc.double({ min: -99, max: 300, noNaN: true });
   const sets = fc.array(fc.record({ agent: fc.option(pct), strongest_trend: fc.option(pct), random: fc.option(pct), spy: pct, day: fc.integer({ min: 10, max: 31 }) }), { maxLength: 12 });
@@ -142,31 +156,54 @@ describe("dollar table properties", () => {
 
 describe("how much the number of picks can say", () => {
   it.each([
-    [0, "too few to judge"], [9, "too few to judge"], [10, "not enough for a verdict yet"],
-    [39, "not enough for a verdict yet"], [40, "enough to run the research check"], [500, "enough to run the research check"],
-  ])("%i picks: %s", (n, text) => expect(sampleNote(n)).toBe(text));
+    [0, 0, "too few to judge"], [9, 9, "too few to judge"], [9, 20, "too few to judge"], [40, 9, "too few to judge"], [500, 9, "too few to judge"],
+    [10, 10, "not enough for a verdict yet"], [39, 20, "not enough for a verdict yet"], [40, 19, "not enough for a verdict yet"], [500, 19, "not enough for a verdict yet"],
+    [40, 20, "enough to run the research check"], [500, 200, "enough to run the research check"],
+  ])("%i picks from %i days: %s", (picks, days, text) => expect(sampleNote(picks, days)).toBe(text));
 
   it("matches the numbers written down in the research note", () => {
-    const note = readFileSync("docs/research/agent-research-mode-v2.md", "utf8");
-    expect(note).toContain(`once ${CHECK_PICKS} agent picks have a ${DOLLAR_HORIZON}-session score, or on 2027-02-15`);
-    expect(note).toContain(`fewer than ${CHECK_MIN_PICKS} scored picks that had a choice`);
+    const note = readFileSync("docs/research/agent-research-mode-v3.md", "utf8");
+    expect(note).toContain(`once ${CHECK_PICKS} agent picks from at least ${CHECK_DAYS} different days have a ${DOLLAR_HORIZON}-session score, or on 2027-02-15`);
+    expect(note).toContain(`fewer than ${CHECK_MIN_PICKS} scored picks that had a choice, or picks from fewer than ${CHECK_MIN_DAYS} different days`);
+    expect(note).toContain(`the 10 already watched: ${EXAMINED.join(", ")};`);
+    expect(note).toContain(`20 added: ${WATCHLIST_ADDED.join(", ")}.`);
+  });
+
+  it("leaves the two older notes closed", () => {
+    for (const f of ["agent-research-mode.md", "agent-research-mode-v2.md"]) {
+      const result = readFileSync("docs/research/" + f, "utf8").split("## Result")[1];
+      expect(result).toContain("**Closed without running, 2026-12-22.**");
+    }
   });
 });
 
 describe("loading from the database", () => {
   const now = new Date("2027-01-05T15:00:00Z");
-  beforeEach(async () => { await db.agentRun.deleteMany(); });
+  let covering = 0;
+  /** A stored screen over these stocks. */
+  async function screened(symbols: readonly string[]) {
+    const { id } = await db.screenRun.create({ data: {
+      ts: now, asOf: now, kind: "live", ruleSetVersion: "t", validationVersion: "t", config: {}, cacheKey: `k${Math.random()}`, watchlistKey: "t",
+      results: { create: symbols.map((symbol) => ({ symbol, score: 0, indicators: {}, rules: [], passed: false, eligible: false })) },
+    } });
+    return id;
+  }
+  beforeEach(async () => {
+    await db.agentRun.deleteMany();
+    await db.screenRun.deleteMany();
+    covering = await screened(CHECK_STOCKS);
+  });
 
-  async function run(data: { startedAt?: Date; costUsd?: number | null; reservedCents?: number; candidatePolicy?: string; promptVersion?: string; context?: object } = {}) {
+  async function run(data: { screenRunId?: number | null; startedAt?: Date; costUsd?: number | null; reservedCents?: number; candidatePolicy?: string; promptVersion?: string; context?: object } = {}) {
     return db.agentRun.create({ data: {
       startedAt: new Date("2026-12-22T14:00:00Z"), status: "ok", promptVersion: RESEARCH_PROMPT_VERSION, ownerPid: 0, seed: 1,
-      costUsd: 0, candidatePolicy: "screen-only", ...data,
+      costUsd: 0, candidatePolicy: "screen-only", screenRunId: covering, ...data,
     } });
   }
-  async function suggest(agentRunId: number, source: string, scores: Record<number, number>) {
+  async function suggest(agentRunId: number, source: string, scores: Record<number, number>, sessionDate = "2026-12-22") {
     const createdAt = new Date("2026-12-22T14:00:00Z");
     const s = await db.suggestion.create({ data: { agentRunId, source, pairIndex: 0, symbol: "FICTA", thesis: "Fixture", risks: ["Fixture"], createdAt,
-      sessionDate: "2026-12-22", priceAtSuggestion: 50, priceObservedAt: createdAt, stop: 48, target: 55 } });
+      sessionDate, priceAtSuggestion: 50, priceObservedAt: createdAt, stop: 48, target: 55 } });
     for (const [days, returnPct] of Object.entries(scores)) {
       await db.suggestionScore.create({ data: { suggestionId: s.id, horizonDays: Number(days), returnPct, benchmarkReturnPct: 0.7, excessReturnPct: returnPct - 0.7, observedAt: at("2026-12-30"), computedAt: now } });
     }
@@ -198,6 +235,35 @@ describe("loading from the database", () => {
     await suggest((await run({ promptVersion: "suggestions-v9" })).id, "agent", { 5: 1 });
     await suggest((await run()).id, "random", { 5: 1 });
     expect((await loadDollarScores(db, now, 10_000, 20)).checkPicks).toBe(1);
+  });
+
+  it.each([
+    ["exactly the 30", [...CHECK_STOCKS], 1],
+    ["the 30 and one more", [...CHECK_STOCKS, "FICTA"], 1],
+    ["the old 10", [...EXAMINED], 0],
+    ["one of the 30 swapped for another stock", [...CHECK_STOCKS.slice(1), "FICTA"], 0],
+    ["one of the 30 missing", CHECK_STOCKS.slice(1), 0],
+    ["no screen recorded", null, 0],
+  ] as [string, string[] | null, number][])("a run whose screen covered %s", async (_name, symbols, counted) => {
+    await suggest((await run({ screenRunId: symbols && await screened(symbols) })).id, "agent", { 5: 1 });
+    const s = await loadDollarScores(db, now, 10_000, 20);
+    expect([s.checkPicks, s.checkDays]).toEqual([counted, counted]);
+    expect(s.tables["screen-only"].waiting).toBe(1); // the dollar table still shows every pick
+  });
+
+  it("counts the days of the picks in the dollar table", async () => {
+    for (const day of ["2026-12-22", "2026-12-22", "2026-12-23"]) {
+      const { id } = await run();
+      for (const source of ["agent", "strongest_trend", "random"]) await suggest(id, source, { 5: 1 }, day);
+    }
+    expect((await loadDollarScores(db, now, 10_000, 20)).tables["screen-only"]).toMatchObject({ picks: 3, days: 2, cyclePicks: 3, cycleDays: 2 });
+  });
+
+  it("counts the different days those picks came from", async () => {
+    for (const day of ["2026-12-22", "2026-12-22", "2026-12-23", "2026-12-28"]) await suggest((await run()).id, "agent", { 5: 1 }, day);
+    await suggest((await run({ screenRunId: null })).id, "agent", { 5: 1 }, "2026-12-29"); // not in the check
+    await suggest((await run()).id, "agent", { 1: 1 }, "2026-12-30"); // not scored yet
+    expect(await loadDollarScores(db, now, 10_000, 20)).toMatchObject({ checkPicks: 4, checkDays: 3 });
   });
 
   it("says how many of those had more than one stock to choose from", async () => {

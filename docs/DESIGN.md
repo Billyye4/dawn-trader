@@ -63,6 +63,7 @@ A list of proposals on the left and the selected one on the right.
 ### Markets
 
 - Watchlist table: symbol, last price, day change, score, and a small 30-day line.
+- Adding symbols: up to 50 in all. A stock held back for a research test is refused with the reason, next to anything else the request added or skipped (built 2026-12-22).
 - Selecting a symbol shows its chart: candles, interval picker, stop and target lines for open positions, and markers where proposals and fills happened.
 
 ### Screener

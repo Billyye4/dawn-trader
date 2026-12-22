@@ -2,7 +2,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { strongestFirst, trendStrength } from "@/lib/agent/baselines";
 
-// The strongest-trend comparison (docs/research/agent-research-mode-v2.md).
+// The strongest-trend comparison (docs/research/agent-research-mode-v3.md).
 // All symbols and prices are made up.
 
 const stock = (symbol: string, price: number, sma50: unknown, atr14: unknown) => ({ symbol, price, indicators: { sma50, atr14 } });

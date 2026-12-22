@@ -1,7 +1,8 @@
-// The research list: symbols used only to measure rule sets, never traded or
-// suggested unless someone adds one to the watchlist by hand. Stored bars for
-// them have onWatchlist false, so the screener, agent, quotes, Markets and the
-// worker's scheduled runs never see them.
+// The research list: symbols used to measure rule sets. Stored bars for them
+// have onWatchlist false, so the screener, agent, quotes, Markets and the
+// worker's scheduled runs never see them, unless one is added to the watchlist.
+// The learn half can be added; the test half (TEST_V2) can't, because it has to
+// stay unseen until a rule is ready to be checked on it (src/lib/watchlist.ts).
 //
 // Frozen. Chosen by one fixed rule, not by how the stocks have done: the 50
 // largest US-listed companies by market value as of the freeze date, one share
@@ -67,3 +68,14 @@ export const UNIVERSE_V2: readonly string[] = Object.freeze([...UNIVERSE, ...UNI
 /** universe-v1's halves plus the added symbols split the same way: 1st, 3rd, 5th... learn; 2nd, 4th, 6th... test. */
 export const LEARN_V2: readonly string[] = Object.freeze([...LEARN, ...UNIVERSE_V2_ADDED.filter((_, i) => i % 2 === 0)]);
 export const TEST_V2: readonly string[] = Object.freeze([...TEST, ...UNIVERSE_V2_ADDED.filter((_, i) => i % 2 === 1)]);
+
+// ---- the bigger watchlist ----
+
+/**
+ * The 20 stocks added to the watchlist on 2026-12-22: the first 20 of LEARN_V2, in its frozen
+ * order. Chosen by that rule alone, not by how they've done. The rule tests had already used them.
+ */
+export const WATCHLIST_ADDED: readonly string[] = Object.freeze(LEARN_V2.slice(0, 20));
+
+/** The 30 stocks a run's screen must cover to count (docs/research/agent-research-mode-v3.md). */
+export const CHECK_STOCKS: readonly string[] = Object.freeze([...EXAMINED, ...WATCHLIST_ADDED]);

@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PREFLIGHT_MODEL, START_MESSAGE, checkAgentCli, claudeTransport, cliArguments, outputJsonSchema, promptText } from "@/lib/agent/cli";
+import { MAX_TURNS, PREFLIGHT_MODEL, RUN_TIMEOUT_MS, START_MESSAGE, checkAgentCli, claudeTransport, cliArguments, outputJsonSchema, promptText } from "@/lib/agent/cli";
 import { validatePicks, type AgentContext } from "@/lib/agent/schema";
 const context: AgentContext = {
   screenRunId: 1, asOf: "2026-12-05T15:00:00Z", sessionDate: "2026-12-05",
@@ -46,6 +46,34 @@ it("sends the v2 prompt as the system prompt and only a one-line start message o
     expect(args[args.indexOf("--tools") + 1]).toBe("");
     expect(args[args.indexOf("--max-budget-usd") + 1]).toBe("0.5");
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+describe("room for a longer watchlist", () => {
+  it("allows 30 turns and 5 minutes, and leaves the cost cap to the caller", () => {
+    expect([MAX_TURNS, RUN_TIMEOUT_MS]).toEqual([30, 5 * 60_000]);
+    const args = cliArguments("s", "m", 0.5, "test", "SYSTEM");
+    expect(args[args.indexOf("--max-turns") + 1]).toBe("30");
+    expect(args.filter((a) => a === "--max-turns")).toHaveLength(1);
+    expect(args[args.indexOf("--max-budget-usd") + 1]).toBe("0.5");
+  });
+
+  it("stops a run only at that time limit", async () => {
+    const timer = vi.spyOn(globalThis, "setTimeout");
+    try {
+      await transport()(context, 0.5);
+      expect(timer.mock.calls.map((c) => c[1]).filter((ms) => (ms ?? 0) >= 60_000)).toEqual([RUN_TIMEOUT_MS]);
+    } finally { timer.mockRestore(); }
+  });
+
+  it("is enough turns to read the candidates, then the history and record of 9 stocks one at a time", () => {
+    expect(MAX_TURNS).toBeGreaterThanOrEqual(1 + 9 * 2 + 1 + 1);
+  });
+
+  it("passes a run with 19 candidates, the most in two years of stored prices, through unchanged", async () => {
+    const symbols = Array.from({ length: 19 }, (_, i) => `FIC${String.fromCharCode(65 + i)}`);
+    const reply = await transport()({ ...context, candidates: symbols.map((symbol) => ({ ...context.candidates[0], symbol })) }, 0.5);
+    expect(validatePicks(reply.value, symbols).map((p) => p.symbol)).toEqual(["FICA"]);
+  });
 });
 
 // 2026-12-21: the first live run failed because the CLI couldn't compile zod 4's default

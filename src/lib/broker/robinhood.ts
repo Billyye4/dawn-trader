@@ -207,6 +207,9 @@ const quotesData = z.object({
 /** At most 20 symbols per get_equity_quotes call. */
 export const QUOTE_BATCH = 20;
 
+/** Symbols per Claude CLI run when fetching daily bars: each is its own tool call, about a second apiece. */
+export const BARS_BATCH = 10;
+
 /**
  * Quotes in Dawn's shape. The price is whichever of the regular-hours and
  * extended-hours last trades is more recent, with that trade's time as `ts`,

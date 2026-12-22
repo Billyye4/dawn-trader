@@ -70,7 +70,7 @@ A pass needs all three:
 
 ## Result
 
-Not run yet.
+**Closed without running, 2026-12-22.** Replaced by [`agent-research-mode-v3`](agent-research-mode-v3.md) before any pick had been saved, so nothing was measured. The watchlist grew from 10 stocks to 30, and v3 says which runs count and asks for picks from at least 20 different days.
 
 <!--
 After the run, replace "Not run yet." with: the date, the query, the numbers

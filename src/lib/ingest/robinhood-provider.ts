@@ -1,6 +1,7 @@
 import { bridgeRead, type BridgeCall, type BridgeOptions } from "@/lib/broker/cli-bridge";
 import {
   agenticAccountNumber,
+  BARS_BATCH,
   parseDailyBars,
   parseEarningsCalendar,
   parseOrders,
@@ -101,14 +102,22 @@ export class RobinhoodProvider implements MarketDataProvider {
     return this.account;
   }
 
+  /**
+   * One CLI run per BARS_BATCH symbols, one after another, so a long watchlist
+   * can't run into a single run's time or cost cap. If one fails, the whole
+   * fetch fails and the worker tries it again.
+   */
   async getDailyBars(symbols: string[], range: DateRange): Promise<BarInput[]> {
     if (symbols.length === 0) return [];
     // Spans count back from today, so the span must reach range.from.
     const days = Math.ceil((this.now().getTime() - range.from.getTime()) / DAY_MS) + 1;
     const span = spanFor(days);
-    const responses = await this.call(
-      symbols.map((symbol) => ({ tool: "get_equity_historicals", input: { symbol, interval: "day", span } })),
-    );
+    const responses: unknown[] = [];
+    for (let i = 0; i < symbols.length; i += BARS_BATCH) {
+      responses.push(...await this.call(
+        symbols.slice(i, i + BARS_BATCH).map((symbol) => ({ tool: "get_equity_historicals", input: { symbol, interval: "day", span } })),
+      ));
+    }
     const from = Date.UTC(range.from.getUTCFullYear(), range.from.getUTCMonth(), range.from.getUTCDate());
     return responses
       .flatMap(parseDailyBars)

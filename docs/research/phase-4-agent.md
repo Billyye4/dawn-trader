@@ -29,7 +29,8 @@ The first live run (2026-12-21) was skipped: 3 stocks passed the screen, but non
 - **Unchanged:** the tools, the gate hook, the CLI restrictions, the budget, pick validation, the baselines (drawn from the same research set) and scoring.
 - **Reporting:** the Agent page scores gated and research-mode runs in separate tables and never pools them. An unknown stored policy counts as research mode.
 - **Phase 5:** the checklist's gate rule blocks every research-mode stock.
-- **How results are judged:** pre-registered in [agent-research-mode-v2.md](agent-research-mode-v2.md), which replaced [v1](agent-research-mode.md) on 2026-12-22, before any pick was saved.
+- **How results are judged:** pre-registered in [agent-research-mode-v3.md](agent-research-mode-v3.md). It replaced [v2](agent-research-mode-v2.md) and [v1](agent-research-mode.md) on 2026-12-22, before any pick was saved.
+- **Limits per run (2026-12-22):** 30 turns and 5 minutes, up from 12 and 3, for the 30-stock watchlist. Read one at a time, a candidate takes two turns (history and performance), and on the busiest 1 day in 10 at least 9 of the 30 stocks pass the screen. The $0.50 cost cap is unchanged. A run that times out has an unknown cost, which blocks later runs until it's settled.
 
 ## Cost policy
 Scheduled runs are disabled by default. Set DAWN_AGENT_ENABLED=true and restart only when ready for paid runs.
