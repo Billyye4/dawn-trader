@@ -13,8 +13,10 @@ import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { etWhen } from "@/lib/format";
 import { readPretendCents } from "@/lib/agent/pretend-cookie";
+import { readKillSwitch, SOURCE_TEXT } from "@/lib/kill-switch";
 import { getReserve } from "@/lib/reserve";
 import { pinStatus } from "@/lib/security/pin";
+import { KillSwitchForm } from "./KillSwitchForm";
 import { LimitsForm, type LimitRow } from "./LimitsForm";
 import { PinForm } from "./PinForm";
 import { PretendForm } from "./PretendForm";
@@ -25,7 +27,6 @@ export const metadata: Metadata = { title: "Settings · Dawn" };
 const LATER = [
   { name: "Auto-trading", phase: "phase 5", what: "Off by default, with its own limits and track-record requirement." },
   { name: "Trading hours", phase: "phase 5", what: "Which sessions new entries may use. Exits run in every session." },
-  { name: "Notifications", phase: "phase 5", what: "Which events notify you." },
 ];
 
 export default function SettingsPage() {
@@ -55,6 +56,16 @@ export default function SettingsPage() {
         </p>
         <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}>
           <Pretend />
+        </Suspense>
+      </Panel>
+      <Panel title="Kill switch" labelledBy="kill-switch">
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          While it&apos;s on, no agent run starts and one already going saves no suggestions. Prices, your portfolio, the
+          unknown-order check and backups carry on. Dawn turns it on by itself if an order it didn&apos;t place shows up. To
+          turn it on, use the red button at the top of any page.
+        </p>
+        <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}>
+          <KillSwitchState />
         </Suspense>
       </Panel>
       <Panel title="Risk limits" labelledBy="limits">
@@ -99,6 +110,36 @@ async function Reserve() {
 async function Pretend() {
   const cents = await readPretendCents();
   return <PretendForm amount={cents % 100 === 0 ? String(cents / 100) : (cents / 100).toFixed(2)} />;
+}
+
+async function KillSwitchState() {
+  await connection();
+  const now = new Date();
+  const s = await readKillSwitch(db);
+  if (s.on && s.since === null) return <p role="alert" className="rounded-2xl bg-loss/12 px-4 py-3 text-sm">{SOURCE_TEXT.unreadable}</p>;
+  const [pin, history] = await Promise.all([pinStatus(db, now), db.killSwitchChange.findMany({ orderBy: { id: "desc" }, take: 10 })]);
+  const by: Record<string, string> = { you: "by you", terminal: "from a terminal", "unknown-order": "by Dawn, for an order it didn't place" };
+  return (
+    <div className="flex flex-col gap-4">
+      <p className="text-sm" data-testid="kill-switch-state">
+        {s.on ? <><strong className="font-medium text-loss">On</strong> since {etWhen(s.since!, now)}. {SOURCE_TEXT[s.source!]}</> : <><strong className="font-medium">Off</strong>.</>}
+      </p>
+      {s.on && <KillSwitchForm pinSet={pin.set} />}
+      {history.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <h3 className="text-sm font-medium">Recent changes</h3>
+          <ul className="flex flex-col gap-1 text-sm">
+            {history.map((h) => (
+              <li key={h.id} className="flex flex-wrap gap-x-2">
+                <span className="text-muted-foreground">{etWhen(h.at, now)}</span>
+                <span>Turned {h.on ? "on" : "off"} {by[h.source] ?? h.source}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
 }
 
 const AFFIX: Record<Unit, { prefix?: string; suffix?: string }> = {

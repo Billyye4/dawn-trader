@@ -23,6 +23,7 @@ import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { makeProvider } from "@/lib/ingest/make-provider";
 import { backupFolderFor } from "@/lib/backup/backup";
+import { stopOnUnknownOrders } from "@/lib/kill-switch";
 import type { MaintenanceKind } from "@/lib/worker/schedule";
 import { maintenanceTick, tick, type Attempt, type AttemptKey } from "@/lib/worker/tick";
 import { agentMaintenance } from "@/lib/agent/maintenance";
@@ -131,6 +132,12 @@ async function main() {
           const cost = typeof r.costUsd === "number" ? ` ($${r.costUsd.toFixed(4)})` : "";
           log(`${r.kind}: ${r.status}, ${r.written} written${extra}${cost}`);
           if (r.alert) log(`ALERT: ${r.alert}`);
+        }
+        // Already done as orders are saved; this repairs a stop between the two.
+        try {
+          if (await stopOnUnknownOrders(db, new Date())) log("ALERT: kill switch turned on, because of an order Dawn didn't place");
+        } catch (error) {
+          log("kill switch check failed, retrying next tick: " + (error instanceof Error ? error.message : String(error)));
         }
         try {
           const screenRun = await screenTick(db, new Date());

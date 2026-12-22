@@ -10,6 +10,7 @@ import { money, signedPercent } from "@/lib/format";
 import { dollars } from "@/lib/checklist/checklist";
 import { approvedLine, loadDryRuns, summarize, type DryRun, type Mark } from "@/lib/checklist/dry-run";
 import { ceilingsFrom } from "@/lib/checklist/limits";
+import { readKillSwitch } from "@/lib/kill-switch";
 import { researchLabel } from "@/lib/agent/policy";
 import { loadLimits } from "@/lib/checklist/limit-store";
 export const metadata: Metadata = { title: "Inbox · Dawn" };
@@ -24,10 +25,12 @@ async function Inbox() {
   });
   const ceilings = ceilingsFrom(env);
   const runs = await loadDryRuns(db, picks, await loadLimits(db, new Date()), ceilings);
+  const stopped = await readKillSwitch(db);
   const summary = summarize([...runs.values()]);
   return <div className="flex flex-col gap-7">
     <h1 className="text-[40px] font-light tracking-tight">Suggestions</h1>
     <p className="text-sm text-muted-foreground">Research only. These are logged ideas, not orders or approvals. Confidence does not control sizing or eligibility.</p>
+    {stopped.on && <p role="status" className="text-sm text-loss" data-testid="inbox-stopped">The kill switch is on, so every real order would be blocked. The dry run below still assumes it&apos;s off, to show how the other rules do.</p>}
     {picks.length > 0 && <Panel title="Checklist dry run" labelledBy="dry-run-summary">
       <p className="text-sm" data-testid="dry-run-summary">
         Of {summary.total} {summary.total === 1 ? "suggestion" : "suggestions"}, {summary.passed} would pass

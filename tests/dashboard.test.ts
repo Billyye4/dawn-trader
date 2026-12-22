@@ -13,6 +13,7 @@ import { unexpectedOrders } from "@/lib/dashboard/orders";
 import { DEMO_SYMBOLS, seedDemo } from "@/lib/demo/seed";
 import { ago, etWhen, signedMoney, signedPercent } from "@/lib/format";
 import { sessionLabel } from "@/lib/market-session";
+import { readKillSwitch } from "@/lib/kill-switch";
 import { testDb } from "./helpers/db";
 
 const { db, close } = testDb();
@@ -242,6 +243,8 @@ describe("demo seed", () => {
     const orders = await unexpectedOrders(db);
     expect(orders.total).toBe(1);
     expect(orders.orders[0]).toMatchObject({ symbol: "KESTRL", side: "buy", quantity: 4 });
+    // It turned the kill switch on, as a real one would.
+    expect(await readKillSwitch(db)).toMatchObject({ on: true, source: "unknown-order" });
     expect(DEMO_SYMBOLS.map((s) => s.symbol)).toContain(orders.orders[0].symbol);
     expect(h.checks.find((c) => c.name === "Orders")).toMatchObject({ ok: false, text: expect.stringContaining("trade approvals are on") });
   });

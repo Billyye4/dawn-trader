@@ -7,6 +7,7 @@ import { pretendInput, pretendLabel } from "@/lib/agent/pretend-amount";
 import { writePretendCents } from "@/lib/agent/pretend-cookie";
 import { applyPlan, cancelPending, loadLimitChanges } from "@/lib/checklist/limit-store";
 import { db } from "@/lib/db";
+import { turnOff } from "@/lib/kill-switch";
 import { reserveInput, setReserve } from "@/lib/reserve";
 import { assertSession, SessionError } from "@/lib/security/action-guard";
 import { changePin, checkPin, pinStatus, setFirstPin } from "@/lib/security/pin";
@@ -59,6 +60,17 @@ export async function savePretendAmount(_prev: ActionState, formData: FormData):
   await writePretendCents(parsed.data);
   refresh();
   return { ok: true, message: `Saved: ${pretendLabel(parsed.data)} per pick.` };
+}
+
+// ---- Kill switch ----
+
+/** Turns the kill switch off. The riskier direction, so it needs the PIN. */
+export async function turnKillSwitchOff(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const denied = await sessionProblem();
+  if (denied) return denied;
+  const result = await turnOff(db, formData.get("pin"), new Date());
+  if (result.ok) refresh();
+  return result;
 }
 
 // ---- Risk limits ----

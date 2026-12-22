@@ -27,6 +27,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   mocks.enabled = true;
   await db.agentRun.deleteMany();
+  await db.killSwitchChange.deleteMany();
   await db.quote.deleteMany();
   await db.ingestRun.deleteMany();
   await db.symbol.deleteMany();
@@ -50,6 +51,15 @@ describe("quotes before a scheduled agent run", () => {
     const result = await agentMaintenance(db, PREOPEN, "", wrapped);
     expect(asked).toEqual([["AAA", "SPY"]]);
     expect(result.quotes?.status).toBe("ok");
+    expect(mocks.runAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it("pays for no quotes while the kill switch is on, and leaves the run to log its skip", async () => {
+    await db.killSwitchChange.create({ data: { at: PREOPEN, on: true, source: "you" } });
+    const { asked, wrapped } = counting(new FakeProvider({ seed: 1, now: () => PREOPEN }));
+    const result = await agentMaintenance(db, PREOPEN, "", wrapped);
+    expect(asked).toEqual([]);
+    expect(result.quotes).toBeNull();
     expect(mocks.runAgent).toHaveBeenCalledTimes(1);
   });
 

@@ -93,9 +93,9 @@ describe("recording orders", () => {
 describe("portfolio ingest with orders", () => {
   it("stores orders and the approvals setting, and raises an alert for new orders", async () => {
     const result = await ingestPortfolio(db, { provider: provider(portfolio({ orders: [order()], tradeApprovals: true })), now: NOW });
-    expect(result).toMatchObject({ status: "ok", written: 1, alert: "1 new order Dawn didn't place; see Today" });
+    expect(result).toMatchObject({ status: "ok", written: 1, alert: "1 new order Dawn didn't place; see Today. Kill switch turned on" });
     const run = await db.ingestRun.findUniqueOrThrow({ where: { id: result.runId } });
-    expect(run.detail).toBe("1 new order Dawn didn't place; see Today");
+    expect(run.detail).toBe("1 new order Dawn didn't place; see Today. Kill switch turned on");
     const snap = await db.portfolioSnapshot.findFirstOrThrow();
     expect(snap.tradeApprovals).toBe(true);
   });

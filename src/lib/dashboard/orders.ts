@@ -3,7 +3,7 @@ import type { PrismaClient } from "@/generated/prisma/client";
 // The unknown-order check on Today (docs/research/unattended-orders.md).
 // Dawn places no orders before phase 5 and you never trade by hand in the
 // agentic account, so any order there that Dawn didn't place is shown until you
-// mark it seen. From phase 5 the same orders also turn the kill switch on.
+// mark it seen. The same orders turn the kill switch on (src/lib/kill-switch.ts).
 
 /** How many unseen orders the banner lists; the count covers the rest. */
 const SHOWN = 20;
@@ -24,13 +24,14 @@ export interface UnexpectedOrders {
   orders: UnexpectedOrder[];
 }
 
-const unseen = { placedByDawn: false, acknowledgedAt: null } as const;
+/** An order Dawn didn't place that you haven't marked as seen. */
+export const UNSEEN_ORDER = { placedByDawn: false, acknowledgedAt: null } as const;
 
 export async function unexpectedOrders(db: PrismaClient): Promise<UnexpectedOrders> {
   const [total, orders] = await Promise.all([
-    db.brokerOrder.count({ where: unseen }),
+    db.brokerOrder.count({ where: UNSEEN_ORDER }),
     db.brokerOrder.findMany({
-      where: unseen,
+      where: UNSEEN_ORDER,
       orderBy: { createdAt: "desc" },
       take: SHOWN,
       select: { id: true, symbol: true, side: true, quantity: true, state: true, createdAt: true, placedAgent: true, agentInitiated: true },
@@ -56,7 +57,7 @@ export function placedBy(o: { placedAgent: string | null; agentInitiated: boolea
 export async function acknowledgeOrders(db: PrismaClient, ids: number[], now: Date): Promise<number> {
   if (ids.length === 0) return 0;
   const { count } = await db.brokerOrder.updateMany({
-    where: { id: { in: ids }, ...unseen },
+    where: { id: { in: ids }, ...UNSEEN_ORDER },
     data: { acknowledgedAt: now },
   });
   return count;
