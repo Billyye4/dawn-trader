@@ -86,12 +86,35 @@ Either way nothing becomes tradable. That needs `validation-v2`'s forward test (
 
 ## Result
 
-Not run yet.
+Run on 2026-12-21 with `npm run research:design`, after this note was merged ([PR #41](https://github.com/Billyye4/dawn-trader/pull/41)) and unchanged since. It ran twice, with identical output. `npm run research:fetch` stored daily bars for all 150 stocks and SPY through 2026-12-18. 74 of the 75 learn stocks were used; SPCX was left out, with 132 bars since its June 2026 listing. Price fetching began after the note was pushed.
 
-<!--
-After the run, replace "Not run yet." with: the date, the command, the numbers
-(tables), each condition's yes or no, the verdict exactly as the rules above
-give it, and what it means in plain words. Then mark the note closed: running
-it again with changed settings would be tuning. A new question gets a new
-version and a new note.
--->
+All returns are per trade, after the 0.20% cost.
+
+| Candidate | Closed trades | Mean net return (95% interval) | Mean excess over SPY | Shifted dates: median, 99.17th percentile | Lead |
+|---|---|---|---|---|---|
+| `strength` | 1,235 | +2.28% (+1.03% to +3.52%) | −0.21% | +0.69%, +1.20% | −3.91 |
+| `strength+market` | 1,193 | +1.65% (+0.54% to +2.76%) | −0.12% | +0.68%, +1.24% | −3.26 |
+| `near-high` | 923 | +1.32% (+0.49% to +2.14%) | −0.34% | +0.17%, +0.95% | −1.78 |
+| `near-high+market` | 902 | +1.41% (+0.57% to +2.24%) | −0.12% | +0.20%, +0.97% | −1.08 |
+| `dip` | 2,241 | +0.10% (−0.19% to +0.38%) | −0.18% | −0.14%, +0.06% | −0.56 |
+| `dip+market` | 2,047 | +0.12% (−0.18% to +0.42%) | −0.10% | −0.14%, +0.08% | +0.46 |
+
+| Candidate | 1. Mean above 0 | 2. Excess over SPY above 0 | 3. Excess above the shifted runs' 99.17th percentile | Qualifies |
+|---|---|---|---|---|
+| `strength` | Yes | No | No | No |
+| `strength+market` | Yes | No | No | No |
+| `near-high` | Yes | No | No | No |
+| `near-high+market` | Yes | No | No | No |
+| `dip` | Yes | No | No | No |
+| `dip+market` | Yes | No | No | No |
+
+**Verdict: none qualifies.** This design is closed and the test group stays unused.
+
+What it means:
+
+- **The gains came from the market.** The first four made 1.3% to 2.3% per trade, but holding SPY over the same days made slightly more. The 95% intervals above 0 don't change that.
+- **The cost estimate doesn't explain it.** With no trading cost at all, the best candidate would have been 0.10% per trade ahead of SPY, and all six would still fail condition 3, because the shifted runs pay the same cost.
+- **Don't read the large negative leads as proof that strong stocks do worse.** This was noticed after the run: moving a stock's signals within its own history probably counts against rules that buy after a rise, since a stock that has already made much of its five-year gain has less of it left. In the full-size run on made-up prices, where nothing works, `strength` also came out behind (−0.95). The verdict doesn't rest on it: all six also fail condition 2, which doesn't use shifted dates.
+- **A small edge isn't ruled out.** As stated in advance, this run can miss one.
+
+The learn group has now been seen for these six candidates, and any new design must say so. Rerunning this one with changed settings would be tuning. A new question needs new ideas, a new version and a new note.
