@@ -8,7 +8,6 @@ import { scoreSuggestions } from "./scoring";
 import { readKillSwitch } from "@/lib/kill-switch";
 import { etParts } from "@/lib/worker/schedule";
 
-/** Memory stamp is only an optimization: horizon upserts stay idempotent after restart. */
 /** A quote run this recent is fresh enough for the agent; don't fetch another. */
 const PRE_RUN_QUOTES_GAP_MS = 5 * 60_000;
 
@@ -18,14 +17,21 @@ const PRE_RUN_QUOTES_GAP_MS = 5 * 60_000;
  * and SPY, so the agent prices candidates from seconds-old quotes whatever the
  * background cadence. If that fetch fails, the agent falls back to its usual
  * rule (a quote under an hour old) and skips the run without one.
+ *
+ * The run is timed from when the fetch finished, not from `now`. A run ignores
+ * quotes stamped after its own time, and a fetch returns quotes a few seconds
+ * newer than its start, so timing it from `now` threw the fresh prices away.
  */
-export async function agentMaintenance(db: PrismaClient, now: Date, previousScoreStamp: string, provider?: MarketDataProvider) {
+export async function agentMaintenance(db: PrismaClient, now: Date, previousScoreStamp: string, provider?: MarketDataProvider,
+  clock: () => Date = () => new Date()) {
+  // The stamp is only an optimization: horizon upserts stay idempotent after a restart.
   const bars = await db.ingestRun.findFirst({ where: { kind: "bars", status: { in: ["ok", "partial"] } }, orderBy: { id: "desc" } });
   const stamp = etParts(now).date + ":" + (bars?.id ?? 0);
   const scored = stamp !== previousScoreStamp ? await scoreSuggestions(db, now) : 0;
   const cfg = agentConfig();
   const key = cfg.enabled ? scheduledAgentKey(now) : null;
   let quotes: IngestResult | null = null;
+  let runAt = now;
   if (key && !await db.agentRun.findUnique({ where: { scheduleKey: key } })) {
     // At most one pre-run fetch every few minutes, even if the run keeps
     // failing before it's recorded, so a stuck run can't start a CLI run each tick.
@@ -36,8 +42,11 @@ export async function agentMaintenance(db: PrismaClient, now: Date, previousScor
     if (provider && !recent && !(await readKillSwitch(db)).on) {
       const watched = await db.symbol.findMany({ where: { onWatchlist: true }, select: { symbol: true } });
       quotes = await ingestQuotes(db, { provider, now, symbols: [...new Set([...watched.map(s => s.symbol), "SPY"])] });
+      runAt = clock();
     }
-    await runAgent(db, cfg, claudeTransport(cfg.databaseUrl, undefined, cfg.model), now, key);
+    // If the slot ended during the fetch (midday came, or the market closed), don't start a late
+    // run under its name. The next tick takes whichever slot is due then, if any.
+    if (scheduledAgentKey(runAt) === key) await runAgent(db, cfg, claudeTransport(cfg.databaseUrl, undefined, cfg.model), runAt, key);
   }
   return { stamp, scored, quotes };
 }
