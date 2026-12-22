@@ -339,7 +339,8 @@ Lot matching and wash-sale detection are pure functions, tested against hand-wor
 
 - **Backups** (`src/lib/backup/backup.ts`, `npm run backup`):
   - Each night after 1 AM ET (or at the first chance after, if the machine was off), the worker copies the database with SQLite's `VACUUM INTO` to `dawn-<date>.db`. The copy is written under a temporary name and renamed when complete, so a half-written file never counts.
-  - Backups go to `DAWN_BACKUP_DIR` (default `Dawn/backups` in your home folder), in a subfolder per database, so a demo database never mixes with the real one. The last 30 are kept.
+  - Backups go to `DAWN_BACKUP_DIR` (default `Dawn/backups` in your home folder), in a subfolder per database, so a demo database never mixes with the real one. The last 30 nightly ones are kept.
+  - `npm run backup` always makes a new copy, `dawn-manual-<date>-<time>.db`, so the one made before a migration is up to date. The last 10 are kept, and they never replace or stand in for a nightly one.
   - Once a week the worker restores the newest backup into a temporary folder and reads it back: `PRAGMA integrity_check`, the same migrations as the live database, and row counts. The audit hash-chain check joins it in phase 5. A failed check is retried the next day. A backup that was never restored is not known to work.
   - Each backup and check is recorded in `MaintenanceRun` for the health panel.
   - To restore: stop the worker and the app, copy the chosen backup over `dawn.db` (keep the old file until you've checked the restored one), delete any `dawn.db-wal` and `dawn.db-shm` next to it, then start the app.
@@ -639,7 +640,7 @@ dawn-trader/
 - **Ingest:** a migrated test database per file; idempotent upserts, revised bars, invalid rows skipped with reasons, failed runs recorded; recorded MCP responses as fixtures once the probe has run.
 - **CLI bridge:** the gate's decisions (exact match, once only, key order, string-for-number, unlisted tools), and end-to-end runs through a fake `claude` that executes the real hook scripts: an injected order call is blocked, a missing result fails the run, and a result that skipped the gate discards it.
 - **Worker schedule:** daylight saving, the refresh window edges, bar cutoffs after the close and the next morning, nightly backups and weekly checks, and retry backoff.
-- **Backups:** a backup restores and reads back, a damaged file fails the check, one backup per day, pruning keeps the newest 30 and nothing else is touched.
+- **Backups:** a backup restores and reads back, a damaged file fails the check, one nightly backup per day, a copy by hand is always new and never replaces another, pruning keeps the newest 30 nightly and 10 manual and nothing else is touched.
 - **Watchlist:** symbol validation, adding and removing without losing stored data, the 50-symbol limit, and refusing the research test stocks, on Markets and in the terminal.
 - **Agent runner:** fixture CLI outputs covering valid, malformed, empty, and "symbol not a survivor".
 - **Executor:** a pretend broker that can fill in steps, refuse, time out, answer wrongly or ignore a cancel. The process is made to die at every database and broker call of a sending and a following pass, then restarted, and random sequences of passes, crashes, stops and refreshes are run: never two orders for one suggestion, none lost, none reopened. The real order process is started on a non-demo database to show it sends nothing.

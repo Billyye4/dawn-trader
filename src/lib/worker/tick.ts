@@ -2,7 +2,7 @@ import path from "node:path";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { ingestDailyBars, ingestEarnings, ingestPortfolio, ingestQuotes, type IngestResult } from "@/lib/ingest/ingest";
 import type { MarketDataProvider } from "@/lib/ingest/types";
-import { runBackup, runVerify } from "@/lib/backup/backup";
+import { MANUAL_PREFIX, runBackup, runVerify } from "@/lib/backup/backup";
 import {
   DEFAULT_SCHEDULE,
   dueJobs,
@@ -208,10 +208,12 @@ export async function maintenanceTick(
   attempts: Map<MaintenanceKind, number>,
   cfg: ScheduleConfig = DEFAULT_SCHEDULE,
 ): Promise<MaintenanceResult[]> {
+  // A copy made by hand doesn't stand in for the nightly one: it's kept for less time.
+  const notManual = { OR: [{ file: null }, { file: { not: { startsWith: MANUAL_PREFIX } } }] };
   const latest = async (kind: MaintenanceKind, statuses: string[]) =>
     (
       await db.maintenanceRun.findFirst({
-        where: { kind, status: { in: statuses } },
+        where: { kind, status: { in: statuses }, ...(kind === "backup" ? notManual : {}) },
         orderBy: { startedAt: "desc" },
         select: { startedAt: true },
       })

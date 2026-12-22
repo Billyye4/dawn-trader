@@ -1,6 +1,6 @@
 // Back up the database by hand, or check a backup restores.
 //
-//   npm run backup              back up now (once per day; skipped if today's exists)
+//   npm run backup              back up now, always to a new file (the newest 10 are kept)
 //   npm run backup -- verify    restore the newest backup into a temp folder and read it back
 //   npm run backup -- list      list backups, newest first
 //
@@ -8,7 +8,6 @@
 // restore check each week. To actually restore, see ARCHITECTURE.md, "Operations".
 
 import "dotenv/config";
-import path from "node:path";
 import { backupFolderFor, listBackups, runBackup, runVerify } from "@/lib/backup/backup";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
@@ -33,13 +32,12 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  const r = await runBackup(db, dir, new Date());
+  const r = await runBackup(db, dir, new Date(), true);
   if (r.status === "failed") {
     console.log(`Backup failed: ${r.detail}`);
     process.exitCode = 1;
   } else {
-    const where = r.file ? path.join(dir, path.basename(r.file)) : dir;
-    console.log(r.status === "skipped" ? `Today's backup already exists: ${where}` : `Backed up to ${where}`);
+    console.log(`Backed up to ${r.file}`);
     if (r.detail) console.log(r.detail);
   }
 }

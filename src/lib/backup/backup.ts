@@ -5,12 +5,17 @@ import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3";
 import { PrismaClient } from "@/generated/prisma/client";
 import { etParts } from "@/lib/worker/schedule";
 
-// Nightly copies of the database, kept outside the repository, and a weekly
-// check that the newest copy really restores. The copies hold your whole
+// Nightly copies of the database, copies you make by hand (before a migration,
+// say), both kept outside the repository, and a weekly check that the newest
+// copy really restores. The copies hold your whole
 // trading history: keep the folder on an encrypted disk (see ARCHITECTURE.md).
 
 export const KEEP = 30;
-const NAME = /^dawn-\d{4}-\d{2}-\d{2}\.db$/;
+/** Copies made by hand are counted apart, so they never push out a nightly one. */
+export const KEEP_MANUAL = 10;
+export const MANUAL_PREFIX = "dawn-manual-";
+const NIGHTLY = /^dawn-(\d{4}-\d{2}-\d{2})\.db$/;
+const MANUAL = /^dawn-manual-(\d{4}-\d{2}-\d{2}-\d{6})\.db$/;
 
 /** DAWN_BACKUP_DIR, or a Dawn folder in your home directory. Never inside the repo. */
 export function backupDir(env: Record<string, string | undefined> = process.env): string {
@@ -31,13 +36,25 @@ export function backupName(now: Date): string {
   return `dawn-${etParts(now).date}.db`;
 }
 
-/** Backup files in the folder, newest first. Other files are never touched. */
+/** A backup made by hand, named to the second in ET: dawn-manual-2026-12-04-163105.db. */
+export function manualBackupName(now: Date): string {
+  const { date, minutes } = etParts(now);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${MANUAL_PREFIX}${date}-${two(Math.floor(minutes / 60))}${two(minutes % 60)}${two(now.getUTCSeconds())}.db`;
+}
+
+const madeAt = (name: string): string | null => (NIGHTLY.exec(name) ?? MANUAL.exec(name))?.[1] ?? null;
+
+/**
+ * Backup files in the folder, newest first. A nightly copy has no time in its
+ * name, so it counts as the oldest of its day. Other files are never touched.
+ */
 export function listBackups(dir: string): string[] {
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
-    .filter((f) => NAME.test(f))
-    .sort()
-    .reverse();
+    .flatMap((name) => { const at = madeAt(name); return at ? [{ name, at }] : []; })
+    .sort((a, b) => (a.at < b.at ? 1 : -1))
+    .map((f) => f.name);
 }
 
 export interface BackupResult {
@@ -50,25 +67,30 @@ export interface BackupResult {
  * Copies the database with VACUUM INTO, which gives a consistent snapshot even
  * while the worker writes. The copy is made under a temporary name and renamed
  * when complete, so a half-written file never counts as a backup. If today's
- * backup already exists, nothing is copied.
+ * nightly backup already exists, nothing is copied. A manual backup is always
+ * copied, to a file of its own.
  */
-export async function backupDatabase(db: PrismaClient, dir: string, now: Date, keep = KEEP): Promise<BackupResult> {
+export async function backupDatabase(db: PrismaClient, dir: string, now: Date, manual = false): Promise<BackupResult> {
   mkdirSync(dir, { recursive: true });
-  const name = backupName(now);
-  const file = path.join(dir, name);
-  if (existsSync(file)) return { file, skipped: true, pruned: [] };
+  const file = path.join(dir, manual ? manualBackupName(now) : backupName(now));
+  if (existsSync(file)) {
+    // Renaming over it would replace a backup, and skipping would claim a fresh one.
+    if (manual) throw new Error(`${path.basename(file)} already exists. Run it again.`);
+    return { file, skipped: true, pruned: [] };
+  }
 
   const partial = `${file}.partial`;
   rmSync(partial, { force: true });
   // The file name is a bound parameter, not pasted into the SQL.
   await db.$executeRawUnsafe("VACUUM INTO ?", partial);
   renameSync(partial, file);
-  return { file, skipped: false, pruned: pruneBackups(dir, keep) };
+  return { file, skipped: false, pruned: pruneBackups(dir) };
 }
 
-/** Deletes all but the newest `keep` backups; returns the names removed. */
-export function pruneBackups(dir: string, keep = KEEP): string[] {
-  const old = listBackups(dir).slice(keep);
+/** Deletes all but the newest nightly and the newest manual backups; returns the names removed. */
+export function pruneBackups(dir: string, keep = KEEP, keepManual = KEEP_MANUAL): string[] {
+  const all = listBackups(dir);
+  const old = [...all.filter((f) => NIGHTLY.test(f)).slice(keep), ...all.filter((f) => MANUAL.test(f)).slice(keepManual)];
   for (const name of old) rmSync(path.join(dir, name), { force: true });
   return old;
 }
@@ -124,10 +146,10 @@ export async function verifyBackup(file: string, live: PrismaClient): Promise<Ve
 }
 
 /** Runs a backup and records it in MaintenanceRun. Never throws. */
-export async function runBackup(db: PrismaClient, dir: string, now: Date) {
+export async function runBackup(db: PrismaClient, dir: string, now: Date, manual = false) {
   const run = await db.maintenanceRun.create({ data: { kind: "backup", startedAt: now, status: "running" } });
   try {
-    const r = await backupDatabase(db, dir, now);
+    const r = await backupDatabase(db, dir, now, manual);
     const detail = r.pruned.length ? `removed ${r.pruned.length} old backup(s)` : null;
     const status = r.skipped ? "skipped" : "ok";
     await db.maintenanceRun.update({
