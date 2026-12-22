@@ -4,6 +4,7 @@ import { agentConfig } from "@/lib/agent/config";
 import { checkAgentCli, claudeTransport } from "@/lib/agent/cli";
 import { runAgent } from "@/lib/agent/run";
 import { scoreSuggestions } from "@/lib/agent/scoring";
+import { settleIngest } from "@/lib/ingest/settle";
 
 async function main() {
   const args = process.argv.slice(2);
@@ -30,10 +31,7 @@ async function main() {
     const id = Number(args[1]), usd = Number(args[2]);
     if (!Number.isSafeInteger(id) || id < 1 || !Number.isFinite(usd) || usd < 0 || args[2].trim() === "") throw new Error("Invalid run id or cost.");
     if (args[0] === "--settle-ingest") {
-      const ingest = await db.ingestRun.findUniqueOrThrow({ where: { id } });
-      if (ingest.status === "running" || ingest.costUsd !== null || ingest.provider !== "robinhood") throw new Error("Only finished unresolved Robinhood usage can be settled.");
-      await db.ingestRun.update({ where: { id }, data: { costUsd: usd } });
-      console.log("Ingest usage settled for #" + id); return;
+      console.log(await settleIngest(db, id, usd)); return;
     }
     const run = await db.agentRun.findUniqueOrThrow({ where: { id } });
     if (run.status !== "failed" || run.runningSlot || run.costUsd !== null) throw new Error("Only a finished failed run with unknown cost can be settled.");
