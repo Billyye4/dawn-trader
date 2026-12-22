@@ -36,3 +36,34 @@ export const TEST: readonly string[] = Object.freeze(UNIVERSE.filter((_, i) => i
 
 /** SPY, the benchmark every excess return is measured against. */
 export const BENCHMARK = "SPY";
+
+// ---- universe-v2 ----
+//
+// universe-v1 plus the next 100 largest US companies by the same rule: one
+// share class each, leaving out universe-v1 and EXAMINED (Alphabet's GOOG is
+// the same company as GOOGL). Ranking read from companiesmarketcap.com's list of
+// US companies on 2026-12-21; the page shows no date of its own. Frozen before
+// any of the new prices were fetched. See docs/research/trend-v2-design.md.
+
+export const UNIVERSE_V2_VERSION = "universe-v2";
+export const UNIVERSE_V2_FROZEN = "2026-12-21";
+
+/** Largest first. The order fixes the learn/test split, so it never changes. */
+export const UNIVERSE_V2_ADDED: readonly string[] = Object.freeze([
+  "SPCX", "PANW", "INTC", "ANET", "TXN", "CRWD", "AMGN", "AMAT", "LRCX", "DELL",
+  "GEV", "APH", "GILD", "KLAC", "WELL", "C", "ADI", "BLK", "NEE", "DE",
+  "UNP", "DHR", "APP", "SCHW", "COP", "TJX", "PFE", "FTNT", "NET", "IBKR",
+  "LMT", "WDC", "SPGI", "VRTX", "PGR", "BA", "MO", "PLD", "MCK", "SCCO",
+  "ADP", "LOW", "PH", "SBUX", "BMY", "CME", "SYK", "NEM", "ABNB", "SO",
+  "REGN", "SNOW", "EQIX", "MAR", "HCA", "COF", "GD", "CVS", "VLO", "PWR",
+  "MRNA", "ICE", "CEG", "MPC", "MRSH", "HWM", "DUK", "PSX", "MMM", "UPS",
+  "GLW", "BNY", "WM", "CMCSA", "MSI", "AMT", "WMB", "SNPS", "CVNA", "EMR",
+  "CSX", "CTAS", "CDNS", "KKR", "MNST", "ECL", "RCL", "SPG", "MCO", "SHW",
+  "USB", "ELV", "NOC", "EPD", "PNC", "MDLZ", "ADBE", "HLT", "ITW", "TRV",
+]);
+
+export const UNIVERSE_V2: readonly string[] = Object.freeze([...UNIVERSE, ...UNIVERSE_V2_ADDED]);
+
+/** universe-v1's halves plus the added symbols split the same way: 1st, 3rd, 5th... learn; 2nd, 4th, 6th... test. */
+export const LEARN_V2: readonly string[] = Object.freeze([...LEARN, ...UNIVERSE_V2_ADDED.filter((_, i) => i % 2 === 0)]);
+export const TEST_V2: readonly string[] = Object.freeze([...TEST, ...UNIVERSE_V2_ADDED.filter((_, i) => i % 2 === 1)]);

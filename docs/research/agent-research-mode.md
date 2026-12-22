@@ -17,6 +17,7 @@ Why it's asked: `validation-v1` can't pass any stock (see [validation-v2.md](val
 - **What's already been seen:** nothing. No research-mode run has happened.
 - **Note, 2026-12-21:** scheduled runs now skip market holidays. This isn't expected to change what gets scored, because a run on a closed day would already have been skipped for old prices. When this was written there had been one research-mode run, which failed before reaching the model and made no picks.
 - **Note, 2026-12-21 (dollar view):** the Agent page and Today now also show the 5-session scores as pretend dollars. When this was written no pick had been recorded or scored. The dollars don't count toward the verdict, and nothing in the data, method or verdict below changed.
+- **Note, 2026-12-21 (rule research):** the user ended the pause on rule research, so [trend-v2-design.md](trend-v2-design.md) goes ahead without waiting for this check. No pick had been recorded or scored when this was written. This check's data, method, verdict and dates are unchanged.
 
 ## Method
 
