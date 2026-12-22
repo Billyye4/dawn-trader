@@ -87,7 +87,7 @@ model Position {
 // One ingest job run, for the health panel and for finding gaps.
 model IngestRun {
   id         Int       @id @default(autoincrement())
-  kind       String // "bars", "quotes", "portfolio", "research-bars" or "earnings"
+  kind       String // "bars", "quotes", "portfolio", "research-bars", "earnings", "earnings-history", "earnings-check" or "research-earnings"
   provider   String
   startedAt  DateTime
   finishedAt DateTime?
@@ -312,6 +312,34 @@ model EarningsCoverage {
   fromDate    String // YYYY-MM-DD, US Eastern, inclusive
   throughDate String // YYYY-MM-DD, US Eastern, inclusive
   fetchedAt   DateTime
+}
+
+// Past earnings results of the research stocks, for the pre-registered test in
+// docs/research/earnings-v1-design.md. Kept apart from EarningsEvent, so the
+// Screener and the checklist can never read them.
+model ResearchEarnings {
+  symbol        String
+  reportDate    String // YYYY-MM-DD, US Eastern
+  timing        String? // "am", "pm", or null when not stated
+  fiscalYear    Int?
+  fiscalQuarter Int?
+  epsEstimate   Float?
+  epsActual     Float?
+  fetchedAt     DateTime
+
+  @@id([symbol, reportDate])
+}
+
+// The spans of dates already fetched for a group of research stocks. The test
+// refuses to run while any day it needs is missing.
+model ResearchEarningsWindow {
+  group       String // e.g. "universe-v2-learn"
+  fromDate    String // YYYY-MM-DD, US Eastern, inclusive
+  throughDate String // YYYY-MM-DD, US Eastern, inclusive
+  rejected    Int // rows that failed validation and were left out
+  fetchedAt   DateTime
+
+  @@id([group, fromDate])
 }
 
 // Edits to the checklist's risk limits (src/lib/checklist/limits.ts), appended

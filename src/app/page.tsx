@@ -367,7 +367,7 @@ function GoalPanel({ goal, value, dollars, amountCents }: { goal: CycleGoal; val
   );
 }
 
-const ICONS = { quotes: RefreshCw, portfolio: Layers, bars: ChartCandlestick, "research-bars": FlaskConical, earnings: CalendarClock, "earnings-history": CalendarClock, "earnings-check": CalendarClock, backup: DatabaseBackup, verify: ShieldCheck };
+const ICONS = { quotes: RefreshCw, portfolio: Layers, bars: ChartCandlestick, "research-bars": FlaskConical, earnings: CalendarClock, "earnings-history": CalendarClock, "earnings-check": CalendarClock, "research-earnings": FlaskConical, backup: DatabaseBackup, verify: ShieldCheck };
 
 function ActivityRow({ item, now }: { item: ActivityItem; now: Date }) {
   const failed = item.status === "failed";

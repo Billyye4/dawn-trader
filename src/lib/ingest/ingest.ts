@@ -21,7 +21,8 @@ import {
 // It has its own kind so it never counts as the worker's scheduled bars run.
 // "earnings-history" and "earnings-check" (npm run earnings) are apart from
 // "earnings" for the same reason: only that one refreshes the checklist's dates.
-export type IngestKind = "bars" | "quotes" | "portfolio" | "research-bars" | "earnings" | "earnings-history" | "earnings-check";
+// "research-earnings" is the research list's results (npm run research:earnings-fetch).
+export type IngestKind = "bars" | "quotes" | "portfolio" | "research-bars" | "earnings" | "earnings-history" | "earnings-check" | "research-earnings";
 export type IngestStatus = "ok" | "partial" | "failed";
 
 export interface Rejection {
@@ -394,6 +395,30 @@ export async function ingestEarnings(db: PrismaClient, options: IngestOptions): 
 }
 
 /**
+ * One window of past reports from the provider, checked. A bad row is left out
+ * and counted. `through` is earlier than asked when the provider stopped early.
+ */
+export async function pastReports(provider: MarketDataProvider, symbols: string[], window: { from: string; through: string }) {
+  if (!provider.getEarnings) throw new Error(`The ${provider.name} provider has no earnings calendar.`);
+  const calendar = await provider.getEarnings(symbols, window);
+  const through = etDateSchema.safeParse(calendar.through);
+  if (calendar.from !== window.from || !through.success || through.data < window.from || through.data > window.through) {
+    throw new Error("The earnings calendar came back for a different window than asked.");
+  }
+  const rejected: Rejection[] = [];
+  const valid = new Map<string, EarningsEventInput>();
+  for (const item of calendar.events) {
+    const parsed = earningsEventSchema.safeParse(item);
+    if (!parsed.success) rejected.push({ symbol: symbolOf(item), reason: describe(parsed.error.issues) });
+    else if (!symbols.includes(parsed.data.symbol)) rejected.push({ symbol: parsed.data.symbol, reason: "symbol was not requested" });
+    else if (parsed.data.reportDate < window.from || parsed.data.reportDate > through.data) {
+      rejected.push({ symbol: parsed.data.symbol, reason: `report date ${parsed.data.reportDate} is outside the window asked for` });
+    } else valid.set(`${parsed.data.symbol} ${parsed.data.reportDate}`, parsed.data);
+  }
+  return { events: [...valid.values()], rejected, through: through.data };
+}
+
+/**
  * Past reports for one window, with their results, for the Screener. It only
  * adds or updates reports: it never deletes one and never records coverage, so
  * the checklist's earnings-date rule can't be loosened by it. A bad row is
@@ -406,26 +431,11 @@ export async function ingestEarningsHistory(
   const { provider, symbols, window } = options;
   let next: string | null = null;
   const result = await recorded(db, "earnings-history", provider, now, async () => {
-    if (!provider.getEarnings) throw new Error(`The ${provider.name} provider has no earnings calendar.`);
-    const calendar = await provider.getEarnings(symbols, window);
-    const through = etDateSchema.safeParse(calendar.through);
-    if (calendar.from !== window.from || !through.success || through.data < window.from || through.data > window.through) {
-      throw new Error("The earnings calendar came back for a different window than asked.");
-    }
-    const rejected: Rejection[] = [];
-    const valid = new Map<string, EarningsEventInput>();
-    for (const item of calendar.events) {
-      const parsed = earningsEventSchema.safeParse(item);
-      if (!parsed.success) rejected.push({ symbol: symbolOf(item), reason: describe(parsed.error.issues) });
-      else if (!symbols.includes(parsed.data.symbol)) rejected.push({ symbol: parsed.data.symbol, reason: "symbol was not requested" });
-      else if (parsed.data.reportDate < window.from || parsed.data.reportDate > through.data) {
-        rejected.push({ symbol: parsed.data.symbol, reason: `report date ${parsed.data.reportDate} is outside the window asked for` });
-      } else valid.set(`${parsed.data.symbol} ${parsed.data.reportDate}`, parsed.data);
-    }
-    const events = await withResults(db, [...valid.values()], now);
+    const { events: reports, rejected, through } = await pastReports(provider, symbols, window);
+    const events = await withResults(db, reports, now);
     await db.$transaction(events.map(({ symbol, reportDate, ...data }) =>
       db.earningsEvent.upsert({ where: { symbol_reportDate: { symbol, reportDate } }, create: { symbol, reportDate, ...data }, update: data })));
-    if (through.data < window.through) next = addDays(through.data, 1);
+    if (through < window.through) next = addDays(through, 1);
     return { written: events.length, rejected };
   });
   return { ...result, next };
