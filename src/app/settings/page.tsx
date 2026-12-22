@@ -3,6 +3,8 @@ import { connection } from "next/server";
 import { Suspense } from "react";
 import { Panel } from "@/components/screen";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
+import { ALERT_KINDS, ALERT_LABEL, isAlertKind, OPTIONAL_KINDS } from "@/lib/alerts/kinds";
+import { loadPreferences } from "@/lib/alerts/preferences";
 import { dayTradeActivity } from "@/lib/checklist/day-trades";
 import {
   currentValues, effectiveOverrides, formatEt, formatLimit, LIMIT_KEYS, LIMIT_META, pendingChanges, toDisplay, isLimitKey, type LimitKey, type Unit,
@@ -13,8 +15,11 @@ import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { etWhen } from "@/lib/format";
 import { readPretendCents } from "@/lib/agent/pretend-cookie";
+import { readKillSwitch, SOURCE_TEXT } from "@/lib/kill-switch";
 import { getReserve } from "@/lib/reserve";
 import { pinStatus } from "@/lib/security/pin";
+import { AlertsForm, type AlertRow } from "./AlertsForm";
+import { KillSwitchForm } from "./KillSwitchForm";
 import { LimitsForm, type LimitRow } from "./LimitsForm";
 import { PinForm } from "./PinForm";
 import { PretendForm } from "./PretendForm";
@@ -25,7 +30,6 @@ export const metadata: Metadata = { title: "Settings · Dawn" };
 const LATER = [
   { name: "Auto-trading", phase: "phase 5", what: "Off by default, with its own limits and track-record requirement." },
   { name: "Trading hours", phase: "phase 5", what: "Which sessions new entries may use. Exits run in every session." },
-  { name: "Notifications", phase: "phase 5", what: "Which events notify you." },
 ];
 
 export default function SettingsPage() {
@@ -55,6 +59,26 @@ export default function SettingsPage() {
         </p>
         <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}>
           <Pretend />
+        </Suspense>
+      </Panel>
+      <Panel title="Kill switch" labelledBy="kill-switch">
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          While it&apos;s on, no agent run starts and one already going saves no suggestions. Prices, your portfolio, the
+          unknown-order check and backups carry on. Dawn turns it on by itself if an order it didn&apos;t place shows up. To
+          turn it on, use the red button at the top of any page.
+        </p>
+        <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}>
+          <KillSwitchState />
+        </Suspense>
+      </Panel>
+      <Panel title="Notifications" labelledBy="notifications">
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          Windows alerts, sent by the worker. They never show amounts, symbols or account details, and nothing leaves this
+          PC. Windows names the sender &ldquo;Windows PowerShell&rdquo;. Do Not Disturb hides them, and none can appear while
+          the PC sleeps or the worker is stopped.
+        </p>
+        <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}>
+          <Notifications />
         </Suspense>
       </Panel>
       <Panel title="Risk limits" labelledBy="limits">
@@ -99,6 +123,67 @@ async function Reserve() {
 async function Pretend() {
   const cents = await readPretendCents();
   return <PretendForm amount={cents % 100 === 0 ? String(cents / 100) : (cents / 100).toFixed(2)} />;
+}
+
+async function KillSwitchState() {
+  await connection();
+  const now = new Date();
+  const s = await readKillSwitch(db);
+  if (s.on && s.since === null) return <p role="alert" className="rounded-2xl bg-loss/12 px-4 py-3 text-sm">{SOURCE_TEXT.unreadable}</p>;
+  const [pin, history] = await Promise.all([pinStatus(db, now), db.killSwitchChange.findMany({ orderBy: { id: "desc" }, take: 10 })]);
+  const by: Record<string, string> = { you: "by you", terminal: "from a terminal", "unknown-order": "by Dawn, for an order it didn't place" };
+  return (
+    <div className="flex flex-col gap-4">
+      <p className="text-sm" data-testid="kill-switch-state">
+        {s.on ? <><strong className="font-medium text-loss">On</strong> since {etWhen(s.since!, now)}. {SOURCE_TEXT[s.source!]}</> : <><strong className="font-medium">Off</strong>.</>}
+      </p>
+      {s.on && <KillSwitchForm pinSet={pin.set} />}
+      {history.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <h3 className="text-sm font-medium">Recent changes</h3>
+          <ul className="flex flex-col gap-1 text-sm">
+            {history.map((h) => (
+              <li key={h.id} className="flex flex-wrap gap-x-2">
+                <span className="text-muted-foreground">{etWhen(h.at, now)}</span>
+                <span>Turned {h.on ? "on" : "off"} {by[h.source] ?? h.source}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+async function Notifications() {
+  await connection();
+  const now = new Date();
+  const [preferences, recent] = await Promise.all([loadPreferences(db), db.alert.findMany({ orderBy: { id: "desc" }, take: 5 })]);
+  const rows: AlertRow[] = ALERT_KINDS.map((kind) => {
+    const optional = OPTIONAL_KINDS.find((k) => k === kind);
+    return { kind, ...ALERT_LABEL[kind], on: optional ? preferences[optional].on : true, fixed: !optional };
+  });
+  return (
+    <div className="flex flex-col gap-5">
+      <AlertsForm rows={rows} />
+      <div className="flex flex-col gap-2">
+        <h3 className="text-sm font-medium">Recent alerts</h3>
+        {recent.length === 0 ? (
+          <p className="text-sm text-muted-foreground">None yet.</p>
+        ) : (
+          <ul className="flex flex-col gap-1 text-sm">
+            {recent.map((a) => (
+              <li key={a.id} className="flex flex-wrap gap-x-2">
+                <span className="text-muted-foreground">{etWhen(a.createdAt, now)}</span>
+                <span>{isAlertKind(a.kind) ? ALERT_LABEL[a.kind].label : a.kind}</span>
+                {!a.shownAt && <span className="text-loss">not shown: {a.error ?? "still sending"}</span>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
 }
 
 const AFFIX: Record<Unit, { prefix?: string; suffix?: string }> = {

@@ -5,8 +5,8 @@
 # - A clean exit (exit code 0: stopped on request, or another worker was
 #   already running) ends it.
 # - A crash starts the worker again after a pause that grows from 1 to 15
-#   minutes. After 10 crashes in a row it gives up and says so in the log;
-#   Today then shows the worker as stopped responding.
+#   minutes. After 10 crashes in a row it gives up, says so in the log and
+#   shows a Windows alert; Today then shows the worker as stopped responding.
 # - Output goes to worker.log in the logs folder next to the database. The
 #   worker never logs prices or balances. A log over 5 MB is moved to
 #   worker.old.log first.
@@ -18,7 +18,9 @@ param(
   # Seconds in a "minute" of waiting: only tests shorten it.
   [int]$MinuteSeconds = 60,
   # What to run in place of the worker: only tests change it.
-  [string]$Script = "--import tsx worker/index.ts"
+  [string]$Script = "--import tsx worker/index.ts",
+  # The script that shows a Windows alert: only tests change it.
+  [string]$Notify = (Join-Path $PSScriptRoot "notify.ps1")
 )
 
 $ErrorActionPreference = "Stop"
@@ -52,6 +54,13 @@ while ($true) {
   $crashes++
   if ($crashes -ge 10) {
     Write-Log "the worker crashed 10 times in a row (last exit code $code); giving up. Start it with npm run worker:task -- -Start once fixed."
+    # The worker sends Dawn's other alerts, so this one has to come from here.
+    $env:DAWN_NOTIFY_TITLE = "Dawn: the worker stopped"
+    $env:DAWN_NOTIFY_BODY = "It crashed 10 times in a row and won't restart by itself. Open Today to check it."
+    try {
+      $shown = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Notify
+      Write-Log "alert: $shown"
+    } catch { Write-Log "alert failed: $($_.Exception.Message)" }
     exit 1
   }
   $wait = [Math]::Min(15, [Math]::Pow(2, $crashes - 1))

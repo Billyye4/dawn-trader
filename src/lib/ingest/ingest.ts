@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@/generated/prisma/client";
 import { addDays, etDate } from "@/lib/et-date";
+import { stopOnUnknownOrders } from "@/lib/kill-switch";
 import {
   barSchema,
   earningsEventSchema,
@@ -268,7 +269,8 @@ export async function ingestPortfolio(
       },
     });
     const unexpected = p.orders ? await recordOrders(db, p.orders, now) : 0;
-    const alert = unexpected > 0 ? `${unexpected} new order${unexpected === 1 ? "" : "s"} Dawn didn't place; see Today` : undefined;
+    const stopped = await stopOnUnknownOrders(db, now);
+    const alert = unexpected > 0 ? `${unexpected} new order${unexpected === 1 ? "" : "s"} Dawn didn't place; see Today${stopped ? ". Kill switch turned on" : ""}` : undefined;
     return { written: 1, rejected: [], alert };
   });
 }

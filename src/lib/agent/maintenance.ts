@@ -5,6 +5,7 @@ import { claudeTransport } from "./cli";
 import { agentConfig } from "./config";
 import { runAgent, scheduledAgentKey } from "./run";
 import { scoreSuggestions } from "./scoring";
+import { readKillSwitch } from "@/lib/kill-switch";
 import { etParts } from "@/lib/worker/schedule";
 
 /** Memory stamp is only an optimization: horizon upserts stay idempotent after restart. */
@@ -31,7 +32,8 @@ export async function agentMaintenance(db: PrismaClient, now: Date, previousScor
     const recent = await db.ingestRun.findFirst({
       where: { kind: "quotes", startedAt: { gte: new Date(now.getTime() - PRE_RUN_QUOTES_GAP_MS) } },
     });
-    if (provider && !recent) {
+    // With the kill switch on, the run below is logged as skipped; don't pay for quotes first.
+    if (provider && !recent && !(await readKillSwitch(db)).on) {
       const watched = await db.symbol.findMany({ where: { onWatchlist: true }, select: { symbol: true } });
       quotes = await ingestQuotes(db, { provider, now, symbols: [...new Set([...watched.map(s => s.symbol), "SPY"])] });
     }

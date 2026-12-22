@@ -2,6 +2,7 @@ import type { PrismaClient } from "@/generated/prisma/client";
 import { FakeProvider } from "@/lib/ingest/fake-provider";
 import { ingestDailyBars, ingestEarnings, ingestPortfolio, ingestQuotes, recordOrders } from "@/lib/ingest/ingest";
 import type { PortfolioInput } from "@/lib/ingest/types";
+import { stopOnUnknownOrders } from "@/lib/kill-switch";
 import { etParts, etToUtc } from "@/lib/worker/schedule";
 
 import { seedAgentDemo } from "./agent-seed";
@@ -126,6 +127,8 @@ export async function seedDemo(db: PrismaClient, now: Date): Promise<{ bars: num
     [{ brokerId: "demo-order-1", symbol: "KESTRL", side: "buy", quantity: 4, state: "filled", createdAt: placed, placedAgent: "other-agent", agentInitiated: true }],
     new Date(now.getTime() - 30 * 60_000),
   );
+  // The same order turns the kill switch on, so the demo opens stopped.
+  await stopOnUnknownOrders(db, new Date(now.getTime() - 30 * 60_000));
 
   await runScreen(db, { asOf: now });
   await seedAgentDemo(db, now);

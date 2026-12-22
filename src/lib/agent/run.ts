@@ -1,6 +1,7 @@
 import { randomInt } from "node:crypto";
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { isDemoDatabase } from "@/lib/env";
+import { readKillSwitch } from "@/lib/kill-switch";
 import { currentScreenRun } from "@/lib/screen/run";
 import { levels } from "@/lib/screen/rules";
 import { closeMinutes, isTradingDay } from "@/lib/market-calendar";
@@ -15,6 +16,11 @@ export interface AgentConfig {
   researchMode?: boolean;
 }
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
+/** Logged on a scheduled slot too, so turning the switch off later never starts a paid run by surprise. */
+export const STOPPED_DETAIL = "The kill switch is on.";
+export const STOPPED_MID_RUN_DETAIL = "The kill switch was turned on during this run; no suggestions saved.";
+export const BLOCKED_DETAIL = "Agent busy, usage unresolved, or monthly budget cannot reserve this run.";
+class KillSwitchOn extends Error {}
 class AgentBusy extends Error {
   constructor() { super("Another agent run is active."); }
 }
@@ -96,6 +102,7 @@ export async function runAgent(db: PrismaClient, cfg: AgentConfig, transport: Ag
     if (previous) return previous;
   }
   if (isDemoDatabase(cfg.databaseUrl)) return skip("Live agent is disabled in demo mode.");
+  if ((await readKillSwitch(db)).on) return skip(STOPPED_DETAIL);
   if (!cfg.enabled) return skip("Agent disabled. Enable DAWN_AGENT_ENABLED to request model runs.");
   if (![cfg.monthlyBudgetUsd, cfg.maxRunUsd].every(n => Number.isFinite(n) && n > 0)) return skip("Invalid agent budget.");
   const context = await researchContext(db, now, cfg);
@@ -104,6 +111,7 @@ export async function runAgent(db: PrismaClient, cfg: AgentConfig, transport: Ag
   let run;
   try {
     run = await db.$transaction(async tx => {
+      if ((await readKillSwitch(tx)).on) throw new KillSwitchOn();
       if (await tx.agentRun.findUnique({ where: { runningSlot: "live" } })) throw new AgentBusy();
       const usage = await budgetUsage(tx, now);
       if (usage.unknownIngest || usage.unknownAgent) throw new Error("Unresolved Claude usage; settle unknown costs before another run.");
@@ -119,7 +127,7 @@ export async function runAgent(db: PrismaClient, cfg: AgentConfig, transport: Ag
       const active = await db.agentRun.findUnique({ where: { runningSlot: "live" } });
       if (active) return active;
     }
-    return skip("Agent busy, usage unresolved, or monthly budget cannot reserve this run.");
+    return skip(error instanceof KillSwitchOn ? STOPPED_DETAIL : BLOCKED_DETAIL);
   }
   let reply: AgentReply | null = null;
   try {
@@ -128,6 +136,7 @@ export async function runAgent(db: PrismaClient, cfg: AgentConfig, transport: Ag
     const picks = validatePicks(reply.value, context.candidates.map(c => c.symbol));
     const random = baselineIndices(context.candidates.length, seed, picks.length);
     return await db.$transaction(async tx => {
+      if ((await readKillSwitch(tx)).on) throw new KillSwitchOn();
       const state = await tx.screenState.findUnique({ where: { kind: "live" } });
       if (state?.runId !== context.screenRunId) throw new Error("The active screen changed during this run.");
       const watched = await tx.symbol.findMany({ where: { onWatchlist: true }, select: { symbol: true } });
@@ -158,7 +167,7 @@ export async function runAgent(db: PrismaClient, cfg: AgentConfig, transport: Ag
     return db.agentRun.update({ where: { id: run.id }, data: {
       status: "failed", finishedAt: new Date(), runningSlot: null, costUsd: validCost,
       rawResult: reply?.raw ?? (error instanceof AgentCliError ? error.raw : null),
-      detail: error instanceof AgentCliError ? error.message : "Invalid output, changed candidate set, or persistence failure; no suggestions saved.",
+      detail: error instanceof KillSwitchOn ? STOPPED_MID_RUN_DETAIL : error instanceof AgentCliError ? error.message : "Invalid output, changed candidate set, or persistence failure; no suggestions saved.",
     } });
   }
 }

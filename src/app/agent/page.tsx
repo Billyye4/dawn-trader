@@ -10,6 +10,7 @@ import { POLICIES, POLICY_LABEL, policyOf } from "@/lib/agent/policy";
 import { comparisonByPolicy } from "@/lib/agent/comparison";
 import { loadDollarScores } from "@/lib/agent/dollars";
 import { readPretendCents } from "@/lib/agent/pretend-cookie";
+import { readKillSwitch } from "@/lib/kill-switch";
 import { getReserve } from "@/lib/reserve";
 import { requestAgentRun } from "./actions";
 import { DollarPanel } from "./DollarPanel";
@@ -22,10 +23,11 @@ export default function AgentPage({ searchParams }: PageProps<"/agent">) {
 async function Agent({ searchParams }: { searchParams: PageProps<"/agent">["searchParams"] }) {
   await connection();
   const params = await searchParams;
-  const [runs, usage, scores] = await Promise.all([
+  const [runs, usage, scores, stopped] = await Promise.all([
     db.agentRun.findMany({ orderBy: { id: "desc" }, take: 50, include: { _count: { select: { suggestions: true } } } }),
     budgetUsage(db, new Date()),
     db.suggestionScore.findMany({ include: { suggestion: { select: { source: true, run: { select: { candidatePolicy: true } } } } } }),
+    readKillSwitch(db),
   ]);
   const runStats = await db.agentRun.groupBy({ by: ["candidatePolicy", "status", "detail"], _count: { _all: true } });
   const tables = comparisonByPolicy(scores.map(s => ({ policy: s.suggestion.run.candidatePolicy, source: s.suggestion.source, horizonDays: s.horizonDays, excessReturnPct: s.excessReturnPct })));
@@ -34,8 +36,9 @@ async function Agent({ searchParams }: { searchParams: PageProps<"/agent">["sear
   const demo = isDemoDatabase(env.DATABASE_URL);
   return <div className="flex flex-col gap-7">
     <div className="flex flex-wrap items-center justify-between gap-4"><h1 className="text-[40px] font-light tracking-tight">Agent</h1>
-      <form action={requestAgentRun}><RunAgentButton disabled={demo || !env.DAWN_AGENT_ENABLED} /></form></div>
+      <form action={requestAgentRun}><RunAgentButton disabled={demo || !env.DAWN_AGENT_ENABLED || stopped.on} /></form></div>
     <p className="text-sm text-muted-foreground">{demo ? "Demo fixtures only; the model is disabled." : env.DAWN_AGENT_ENABLED ? "Read-only research agent enabled." : "Agent disabled. Set DAWN_AGENT_ENABLED=true in .env and restart to enable paid model runs."}</p>
+    {stopped.on && <p role="status" className="text-sm text-loss" data-testid="agent-stopped">The kill switch is on, so no run starts. Turn it off in Settings.</p>}
     <Panel title="Monthly Claude budget" labelledBy="budget">
       <p className="text-3xl font-light">${usage.totalUsd.toFixed(2)} / ${env.DAWN_AGENT_MONTHLY_USD.toFixed(2)}</p>
       <p className="text-sm text-muted-foreground">Agent charged/reserved ${usage.agentUsd.toFixed(2)} · observed data-ingest cost ${usage.ingestUsd.toFixed(2)} · per-run cap ${env.DAWN_AGENT_MAX_RUN_USD.toFixed(2)}.</p>

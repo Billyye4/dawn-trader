@@ -22,7 +22,10 @@ import path from "node:path";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { makeProvider } from "@/lib/ingest/make-provider";
+import { deliverAlerts } from "@/lib/alerts/deliver";
+import { senderFor } from "@/lib/alerts/toast";
 import { backupFolderFor } from "@/lib/backup/backup";
+import { stopOnUnknownOrders } from "@/lib/kill-switch";
 import type { MaintenanceKind } from "@/lib/worker/schedule";
 import { maintenanceTick, tick, type Attempt, type AttemptKey } from "@/lib/worker/tick";
 import { agentMaintenance } from "@/lib/agent/maintenance";
@@ -116,6 +119,7 @@ async function main() {
   const attempts = new Map<AttemptKey, Attempt>();
   const backfilled = new Set<string>();
   let scoreStamp = "";
+  const sendAlert = senderFor(env.DATABASE_URL);
   const maintenanceAttempts = new Map<MaintenanceKind, number>();
   try {
     while (!stopping) {
@@ -131,6 +135,12 @@ async function main() {
           const cost = typeof r.costUsd === "number" ? ` ($${r.costUsd.toFixed(4)})` : "";
           log(`${r.kind}: ${r.status}, ${r.written} written${extra}${cost}`);
           if (r.alert) log(`ALERT: ${r.alert}`);
+        }
+        // Already done as orders are saved; this repairs a stop between the two.
+        try {
+          if (await stopOnUnknownOrders(db, new Date())) log("ALERT: kill switch turned on, because of an order Dawn didn't place");
+        } catch (error) {
+          log("kill switch check failed, retrying next tick: " + (error instanceof Error ? error.message : String(error)));
         }
         try {
           const screenRun = await screenTick(db, new Date());
@@ -152,6 +162,12 @@ async function main() {
       } catch (err) {
         // A database error shouldn't kill the worker; the next tick tries again.
         log(`tick failed: ${err instanceof Error ? err.message : err}`);
+      }
+      // Last, and on its own, so a failed tick still alerts and a failed alert can't stop the worker.
+      try {
+        for (const a of await deliverAlerts(db, new Date(), sendAlert)) log(`alert ${a.kind}: ${a.shown ? "shown" : a.error}`);
+      } catch (error) {
+        log("alerts failed, retrying next tick: " + (error instanceof Error ? error.message : String(error)));
       }
       beat.tickStartedAt = null;
       await new Promise<void>((resolve) => {

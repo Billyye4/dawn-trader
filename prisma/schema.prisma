@@ -347,3 +347,34 @@ model SecurityEvent {
 
   @@index([ts])
 }
+
+// The kill switch (src/lib/kill-switch.ts): every change, appended and never
+// edited. The newest row is the switch's state; no rows means off.
+model KillSwitchChange {
+  id     Int      @id @default(autoincrement())
+  at     DateTime
+  on     Boolean
+  source String // "you", "terminal" or "unknown-order"
+}
+
+// Windows alerts (src/lib/alerts/): one row per event, whatever happens to it,
+// so an event alerts once even after a restart. Never holds what was said.
+model Alert {
+  id        Int       @id @default(autoincrement())
+  key       String    @unique // the event, e.g. "agent:12"
+  kind      String
+  createdAt DateTime
+  tries     Int       @default(1)
+  lastTryAt DateTime
+  shownAt   DateTime? // handed to Windows
+  error     String? // why it wasn't shown, in Dawn's own words
+
+  @@index([createdAt])
+}
+
+// Which optional alerts are on. No row means on.
+model AlertPreference {
+  kind      String   @id
+  on        Boolean
+  changedAt DateTime
+}

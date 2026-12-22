@@ -1,0 +1,88 @@
+import type { PrismaClient } from "@/generated/prisma/client";
+import { BLOCKED_DETAIL, STOPPED_MID_RUN_DETAIL } from "@/lib/agent/run";
+import { UNSEEN_ORDER } from "@/lib/dashboard/orders";
+import { etDate } from "@/lib/et-date";
+import type { AlertKind } from "./kinds";
+import { loadPreferences } from "./preferences";
+
+// Which events deserve an alert right now. It only reads the database, and it
+// names each event with a key that stays the same on every tick, so
+// deliver.ts can alert once per event.
+
+/** Older events are never alerted: after a day off, yesterday's news isn't urgent. */
+export const MAX_AGE_MS = 12 * 60 * 60_000;
+/** An agent run takes 3 minutes at most, so one this old was cut off. It blocks every later run. */
+export const STUCK_RUN_MS = 30 * 60_000;
+export const FAILURES_IN_A_ROW = 3;
+
+export interface AlertEvent {
+  key: string;
+  kind: AlertKind;
+}
+
+export async function dueAlerts(db: PrismaClient, now: Date): Promise<AlertEvent[]> {
+  const oldest = new Date(now.getTime() - MAX_AGE_MS);
+  const preferences = await loadPreferences(db);
+  /** From when this kind's events count, or null when it's turned off. */
+  const from = (kind: keyof typeof preferences): Date | null => {
+    const { on, changedAt } = preferences[kind];
+    return !on ? null : changedAt && changedAt > oldest ? changedAt : oldest;
+  };
+  const events: AlertEvent[] = [];
+
+  // Orders saved by the same refresh share a time, so they make one alert.
+  const orders = await db.brokerOrder.findMany({
+    where: { ...UNSEEN_ORDER, firstSeenAt: { gte: oldest } }, distinct: ["firstSeenAt"], select: { firstSeenAt: true }, orderBy: { firstSeenAt: "asc" },
+  });
+  for (const o of orders) events.push({ key: `unknown-order:${o.firstSeenAt.toISOString()}`, kind: "unknown-order" });
+
+  const suggestionsFrom = from("suggestions");
+  if (suggestionsFrom) {
+    const runs = await db.agentRun.findMany({
+      where: { scheduleKey: { not: null }, status: "ok", finishedAt: { gte: suggestionsFrom }, suggestions: { some: { source: "agent" } } }, select: { id: true },
+    });
+    for (const r of runs) events.push({ key: `suggestions:${r.id}`, kind: "suggestions" });
+  }
+
+  const agentFrom = from("agent");
+  if (agentFrom) {
+    const runs = await db.agentRun.findMany({
+      where: {
+        OR: [
+          // Not the ones you stopped yourself with the kill switch, and not the
+          // ordinary skips (no candidates), which need nothing from you.
+          { scheduleKey: { not: null }, finishedAt: { gte: agentFrom }, status: "failed",
+            // "not equal" alone would also drop runs with no detail at all.
+            AND: { OR: [{ detail: null }, { detail: { not: STOPPED_MID_RUN_DETAIL } }] } },
+          { scheduleKey: { not: null }, finishedAt: { gte: agentFrom }, status: "skipped", detail: BLOCKED_DETAIL },
+          { status: "running", startedAt: { gte: agentFrom, lte: new Date(now.getTime() - STUCK_RUN_MS) } },
+        ],
+      },
+      select: { id: true },
+    });
+    for (const r of runs) events.push({ key: `agent:${r.id}`, kind: "agent" });
+  }
+
+  const refreshFrom = from("refresh");
+  if (refreshFrom) {
+    // Quotes and the portfolio usually fail together, so one alert covers both.
+    for (const kind of ["quotes", "portfolio"]) {
+      const lastGood = await db.ingestRun.findFirst({ where: { kind, status: { in: ["ok", "partial"] } }, orderBy: { id: "desc" }, select: { id: true } });
+      const failed = await db.ingestRun.findMany({
+        where: { kind, status: "failed", id: { gt: lastGood?.id ?? 0 } }, orderBy: { id: "desc" }, take: FAILURES_IN_A_ROW, select: { startedAt: true },
+      });
+      if (failed.length === FAILURES_IN_A_ROW && failed[0].startedAt >= refreshFrom) {
+        events.push({ key: `refresh:${kind}:${lastGood?.id ?? 0}`, kind: "refresh" });
+        break;
+      }
+    }
+  }
+
+  const backupFrom = from("backup");
+  if (backupFrom) {
+    // A failed job is retried every few minutes; once a day is enough.
+    const failed = await db.maintenanceRun.findMany({ where: { status: "failed", startedAt: { gte: backupFrom } }, select: { kind: true, startedAt: true } });
+    for (const key of new Set(failed.map((f) => `backup:${f.kind}:${etDate(f.startedAt)}`))) events.push({ key, kind: "backup" });
+  }
+  return events;
+}

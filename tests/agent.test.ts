@@ -6,6 +6,8 @@ import { budgetUsage } from "@/lib/agent/budget";
 import { PROMPT_VERSION, validatePicks } from "@/lib/agent/schema";
 import { cliArguments, promptText } from "@/lib/agent/cli";
 import { parseEnv } from "@/lib/env";
+import { turnOn } from "@/lib/kill-switch";
+import { STOPPED_DETAIL, STOPPED_MID_RUN_DETAIL } from "@/lib/agent/run";
 const { db, close } = testDb();
 afterAll(close);
 const now = new Date("2026-12-07T14:00:00Z");
@@ -15,6 +17,7 @@ const reply = () => ({ raw: JSON.stringify(output), value: output, costUsd: 0.1,
 const fake = vi.fn(async () => reply());
 beforeEach(async () => {
   fake.mockClear();
+  await db.killSwitchChange.deleteMany();
   await db.agentRun.deleteMany(); await db.screenRun.deleteMany();
   await db.quote.deleteMany(); await db.bar.deleteMany(); await db.symbol.deleteMany(); await db.ingestRun.deleteMany();
 });
@@ -158,4 +161,55 @@ it("records an over-cap reported bill but refuses every resulting suggestion", a
   expect(run.status).toBe("failed");
   expect(run.costUsd).toBe(0.75);
   expect(await db.suggestion.count()).toBe(0);
+});
+
+describe("the kill switch", () => {
+  const KEY = "2026-12-07:preopen";
+
+  it("stops scheduled and manual runs before the model is called, at no cost", async () => {
+    await candidates();
+    await turnOn(db, "you", now);
+    for (const key of [undefined, KEY]) {
+      expect(await runAgent(db, cfg, fake, now, key)).toMatchObject({ status: "skipped", detail: STOPPED_DETAIL, costUsd: 0, reservedCents: 0 });
+    }
+    expect(fake).not.toHaveBeenCalled();
+    expect(await db.suggestion.count()).toBe(0);
+  });
+
+  it("uses up a scheduled slot, so turning it off later doesn't start a run", async () => {
+    await candidates();
+    await turnOn(db, "you", now);
+    const skipped = await runAgent(db, cfg, fake, now, KEY);
+    await db.killSwitchChange.create({ data: { at: now, on: false, source: "you" } });
+    expect((await runAgent(db, cfg, fake, now, KEY)).id).toBe(skipped.id);
+    expect(fake).not.toHaveBeenCalled();
+    expect((await runAgent(db, cfg, fake, now)).status).toBe("ok"); // a manual run works again
+  });
+
+  it("turned on during a run: no suggestions are saved, the cost is kept, and nothing is left blocked", async () => {
+    await candidates();
+    const run = await runAgent(db, cfg, async () => { await turnOn(db, "you", now); return reply(); }, now, KEY);
+    expect(run).toMatchObject({ status: "failed", detail: STOPPED_MID_RUN_DETAIL, costUsd: 0.1, runningSlot: null });
+    expect(await db.suggestion.count()).toBe(0);
+    expect((await budgetUsage(db, now)).agentUsd).toBe(0.1);
+  });
+
+  it("turned on after the first check, while the run is being set up: still stops it", async () => {
+    await candidates();
+    const racing = new Proxy(db, {
+      get(target, key) {
+        if (key !== "$transaction") return Reflect.get(target, key);
+        return async (work: never) => { await turnOn(target, "you", now); return target.$transaction(work); };
+      },
+    });
+    expect(await runAgent(racing, cfg, fake, now)).toMatchObject({ status: "skipped", detail: STOPPED_DETAIL });
+    expect(fake).not.toHaveBeenCalled();
+  });
+
+  it("stops runs when it can't be read", async () => {
+    await candidates();
+    const unreadable = new Proxy(db, { get: (t, k) => (k === "killSwitchChange" ? { findFirst: async () => { throw new Error("no such table"); } } : Reflect.get(t, k)) });
+    expect(await runAgent(unreadable, cfg, fake, now)).toMatchObject({ status: "skipped", detail: STOPPED_DETAIL });
+    expect(fake).not.toHaveBeenCalled();
+  });
 });

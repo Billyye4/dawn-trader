@@ -13,6 +13,7 @@ import { readPretendCents } from "@/lib/agent/pretend-cookie";
 import { placedBy, unexpectedOrders } from "@/lib/dashboard/orders";
 import { accountSummary, health, latestPositions, recentActivity, type ActivityItem } from "@/lib/dashboard/today";
 import { ago, cost, etLongDate, etWhen, money, signedMoney, signedPercent } from "@/lib/format";
+import { readKillSwitch, SOURCE_TEXT, type KillSwitch } from "@/lib/kill-switch";
 import { cycleGoal, getReserve, reserveStatus, type CycleGoal, type ReserveStatus } from "@/lib/reserve";
 import { heartbeatFileFor, readHeartbeat, workerState, type WorkerState } from "@/lib/worker/heartbeat";
 import { etParts } from "@/lib/worker/schedule";
@@ -56,6 +57,24 @@ function WorkerAlert({ worker, now }: { worker: Extract<WorkerState, { state: "g
   );
 }
 
+/** Red while the kill switch is on, with when and why. */
+function StoppedAlert({ stopped, now }: { stopped: KillSwitch; now: Date }) {
+  return (
+    <section role="alert" aria-labelledby="stopped-alert" className="flex items-start gap-3 rounded-[22px] border border-loss/40 bg-loss/10 px-5 py-4">
+      <OctagonAlert aria-hidden="true" className="mt-0.5 size-[18px] shrink-0 text-loss" />
+      <div className="flex flex-col gap-1">
+        <h2 id="stopped-alert" className="font-medium">
+          Dawn is stopped{stopped.since ? ` since ${etWhen(stopped.since, now)}` : ""}
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          {stopped.source && SOURCE_TEXT[stopped.source]} No agent run starts until you turn the kill switch off in{" "}
+          <Link className="underline" href="/settings#kill-switch">Settings</Link>. Prices, your portfolio and backups carry on.
+        </p>
+      </div>
+    </section>
+  );
+}
+
 function greeting(now: Date): string {
   const hour = Math.floor(etParts(now).minutes / 60);
   if (hour < 12) return "Good morning";
@@ -68,13 +87,14 @@ async function Today() {
   await connection();
   const now = new Date();
   const worker = workerState(readHeartbeat(heartbeatFileFor(env.DATABASE_URL)), now);
-  const [summary, activity, status, positions, reserve, orders] = await Promise.all([
+  const [summary, activity, status, positions, reserve, orders, stopped] = await Promise.all([
     accountSummary(db, now),
     recentActivity(db, now),
     health(db, now, worker),
     latestPositions(db, now),
     getReserve(db),
     unexpectedOrders(db),
+    readKillSwitch(db),
   ]);
   const held = summary ? reserveStatus(summary.cash, now, reserve) : null;
   const goal = summary ? cycleGoal(now, reserve, summary.value) : null;
@@ -84,6 +104,7 @@ async function Today() {
   return (
     <div className="flex flex-col gap-7">
       {(worker.state === "gone" || worker.state === "stuck") && <WorkerAlert worker={worker} now={now} />}
+      {stopped.on && <StoppedAlert stopped={stopped} now={now} />}
       {orders.total > 0 && (
         <UnexpectedOrdersAlert
           total={orders.total}

@@ -92,7 +92,7 @@ describe("refreshNow", () => {
     const order = { brokerId: "ord-1", symbol: "AAA", side: "buy" as const, quantity: 1, state: "filled", createdAt: FRIDAY_NOON, placedAgent: "user", agentInitiated: false };
     const { provider } = recording(FRIDAY_NOON, { orders: [order], tradeApprovals: false });
     const [, p] = await refreshNow(db, provider, FRIDAY_NOON);
-    expect(p.alert).toBe("1 new order Dawn didn't place; see Today");
+    expect(p.alert).toBe("1 new order Dawn didn't place; see Today. Kill switch turned on");
     expect(await db.brokerOrder.count()).toBe(1);
     expect((await db.portfolioSnapshot.findFirstOrThrow()).tradeApprovals).toBe(false);
 
