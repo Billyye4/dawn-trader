@@ -19,6 +19,7 @@
     "refresh": "tsx scripts/refresh.ts",
     "research:fetch": "tsx scripts/research-fetch.ts",
     "research": "tsx scripts/research.ts",
+    "research:design": "tsx scripts/research-design.ts",
     "probe:robinhood": "tsx scripts/probe-robinhood.ts",
     "lock:managed": "tsx scripts/make-managed-settings.ts",
     "watchlist": "tsx scripts/watchlist.ts",
