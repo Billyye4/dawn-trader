@@ -19,7 +19,7 @@ export interface OrderText {
   lines: string[];
 }
 
-export function ApproveForm({ id, quantity, limitCents, order, pinSet }: { id: number; quantity: number; limitCents: number; order: OrderText; pinSet: boolean }) {
+export function ApproveForm({ id, quantity, limitCents, order, pinSet, canSend }: { id: number; quantity: number; limitCents: number; order: OrderText; pinSet: boolean; canSend: boolean }) {
   const [state, action, pending] = useActionState(approvePick, null);
   const dialog = useRef<HTMLDialogElement>(null);
   if (!pinSet) return <p className="text-sm">Approving needs a PIN. Set one in Settings &gt; Risk limits first.</p>;
@@ -34,7 +34,9 @@ export function ApproveForm({ id, quantity, limitCents, order, pinSet }: { id: n
         <form action={action} className="flex flex-col gap-4">
           <h2 id={`approve-${id}`} className="text-lg font-medium">{order.headline}</h2>
           <ul className="flex flex-col gap-1 text-sm text-muted-foreground">{order.lines.map((l) => <li key={l}>{l}</li>)}</ul>
-          <p className="text-sm">Dawn can&apos;t place orders yet, so nothing is sent.</p>
+          <p className="text-sm">{canSend
+            ? "This is the demo: Dawn checks everything again, then sends the order to a pretend broker."
+            : "Dawn can't place orders yet, so nothing is sent."}</p>
           <input type="hidden" name="id" value={id} />
           <input type="hidden" name="quantity" value={quantity} />
           <input type="hidden" name="limitCents" value={limitCents} />
@@ -69,12 +71,13 @@ export function RejectForm({ id }: { id: number }) {
   );
 }
 
-export function WithdrawForm({ id }: { id: number }) {
+/** `ordered`: its order is already with the broker, so withdrawing cancels the rest. */
+export function WithdrawForm({ id, ordered = false }: { id: number; ordered?: boolean }) {
   const [state, action, pending] = useActionState(withdrawPick, null);
   return (
     <form action={action} className="flex flex-wrap items-center gap-3">
       <input type="hidden" name="id" value={id} />
-      <button type="submit" disabled={pending} className={secondary}>{pending ? "Withdrawing…" : "Withdraw"}</button>
+      <button type="submit" disabled={pending} className={secondary}>{pending ? "Withdrawing…" : ordered ? "Cancel what hasn't filled" : "Withdraw"}</button>
       <Status state={state} />
     </form>
   );

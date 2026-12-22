@@ -1,4 +1,7 @@
 import type { PrismaClient } from "@/generated/prisma/client";
+import { isDemoDatabase } from "@/lib/env";
+import type { OrderToSend } from "@/lib/execution/broker";
+import type { Behaviour } from "@/lib/execution/pretend-broker";
 import { FakeProvider } from "@/lib/ingest/fake-provider";
 import { ingestDailyBars } from "@/lib/ingest/ingest";
 import { scoreSuggestions } from "@/lib/agent/scoring";
@@ -53,10 +56,13 @@ export async function seedAgentDemo(db: PrismaClient, now: Date) {
   await scoreSuggestions(db, now);
 }
 
+/** Marks the pick whose order the pretend broker never fills. */
+const NEVER_FILLS = ":never-fills";
+
 /**
- * Two picks waiting for an answer: one that passed the gate, so the approval flow can be seen, and a
- * research pick. The gated one gets its own made-up screen snapshot marked as passing. It is never the
- * live screen, and the real gate isn't touched.
+ * Three picks waiting for an answer: two that passed the gate, so approving and sending can be seen, and a
+ * research pick. The pretend broker fills the first one's order and never the second's. Each gated one gets
+ * its own made-up screen snapshot marked as passing. It is never the live screen, and the real gate isn't touched.
  */
 async function seedWaiting(db: PrismaClient, now: Date, key: string, benchmark: string) {
   const at = new Date(now.getTime() - 5 * 60_000);
@@ -64,8 +70,8 @@ async function seedWaiting(db: PrismaClient, now: Date, key: string, benchmark: 
   const held = await db.position.findMany({ select: { symbol: true }, distinct: ["symbol"] });
   const taken = new Set([...held.map((h) => h.symbol), ...(await db.brokerOrder.findMany({ select: { symbol: true } })).map((o) => o.symbol)]);
   const watched = await db.symbol.findMany({ where: { onWatchlist: true }, orderBy: { symbol: "asc" } });
-  for (const { suffix, gated } of [{ suffix: ":approval", gated: true }, { suffix: ":practice", gated: false }]) {
-    // The approval sample needs a stock you don't hold that fits the $100 order limit.
+  for (const { suffix, gated } of [{ suffix: ":approval", gated: true }, { suffix: NEVER_FILLS, gated: true }, { suffix: ":practice", gated: false }]) {
+    // The approval samples each need a stock you don't hold that fits the $100 order limit.
     let quote = null;
     for (const { symbol } of watched) {
       if (gated && taken.has(symbol)) continue;
@@ -74,6 +80,7 @@ async function seedWaiting(db: PrismaClient, now: Date, key: string, benchmark: 
     }
     if (!quote || !bench) continue;
     const { symbol, last } = quote;
+    if (gated) taken.add(symbol);
     const [stop, target] = [last * 0.96, last * 1.06];
     const screen = gated ? await db.screenRun.create({ data: {
       ts: at, asOf: at, kind: "demo", ruleSetVersion: "demo", validationVersion: "demo", config: {}, cacheKey: key + suffix, watchlistKey: "demo",
@@ -86,10 +93,19 @@ async function seedWaiting(db: PrismaClient, now: Date, key: string, benchmark: 
       detail: "Fictional UI fixture; no model run and no gate override.", context: { candidatePolicy: gated ? "gated" : "screen-only", candidates },
       suggestions: { create: {
         source: "agent", pairIndex: 0, symbol, confidence: 0.55, createdAt: at, sessionDate: etParts(at).date,
-        thesis: gated ? "Demo idea marked as having passed the backtest gate, to show how approving works." : "Demo research idea, to show how practice answers work.",
-        risks: ["Generated prices do not represent a real company.", "This fixture is not an agent decision, and nothing can be bought."],
+        thesis: suffix === NEVER_FILLS ? "Demo idea marked as having passed the backtest gate. The pretend broker never fills its order, to show how one is cancelled."
+          : gated ? "Demo idea marked as having passed the backtest gate, to show how approving and sending work." : "Demo research idea, to show how practice answers work.",
+        risks: ["Generated prices do not represent a real company.", "This fixture is not an agent decision, and nothing real can be bought."],
         priceAtSuggestion: last, priceObservedAt: at, stop, target,
       } },
     } });
   }
+}
+
+/** How the pretend broker treats the demo's orders: filled in two steps, except for the pick that never fills. */
+export async function demoBehaviour(db: PrismaClient, env: { DATABASE_URL: string }): Promise<((order: OrderToSend) => Behaviour) | undefined> {
+  if (!isDemoDatabase(env.DATABASE_URL)) return undefined;
+  const picks = await db.suggestion.findMany({ where: { run: { scheduleKey: { endsWith: NEVER_FILLS } } }, select: { symbol: true } });
+  const never = new Set(picks.map((p) => p.symbol));
+  return ({ symbol, quantity }) => ({ fills: never.has(symbol) ? [0] : [0, Math.ceil(quantity / 2), quantity] });
 }

@@ -9,8 +9,8 @@ import { effectiveOrderMax, type Ceilings, type ResolvedLimits, type RiskLimits 
 //
 // The answer is an approved order or the first rule that failed, in the
 // documented order. There is no override: a failed rule blocks the order.
-// Nothing here places an order; the executor (not built yet) submits only
-// what this approved.
+// Nothing here places an order; src/lib/execution/ sends only what this
+// approved.
 //
 // Money is integer cents and percentages basis points. Any input that isn't
 // a whole, safe number of cents fails closed, as the "input" rule.
@@ -29,6 +29,12 @@ export interface EntryProposal {
   limitCents: number;
   stopCents: number;
   targetCents: number;
+  /**
+   * The shares you approved, when an approved order is checked again just
+   * before it's sent. The order is then for exactly that many or nothing: more
+   * room in the account doesn't grow it, and less room blocks it.
+   */
+  approvedQuantity?: number;
 }
 
 export interface Holding {
@@ -131,6 +137,7 @@ export function checkEntry(p: EntryProposal, s: EntryState, resolved: ResolvedLi
   const counts = [s.last24h.orders, s.ordersLast10m, s.autoTrading.entriesToday, s.dayTrades.count, ...s.holdings.map((h) => h.quantity)];
   const e = s.earnings;
   const badEarnings = e !== null && (Number.isNaN(e.fetchedAt.getTime()) || ![e.coveredFrom, e.coveredThrough, ...e.reportDates].every(isEtDate));
+  if (p.approvedQuantity !== undefined && (!whole(p.approvedQuantity) || p.approvedQuantity < 1)) return fail("input", "The approved number of shares isn't valid.");
   if (!whole(...money, ...counts) || [...money, ...counts].some((v) => v < 0) || Number.isNaN(s.now.getTime()) || Number.isNaN(s.quote.at.getTime()) || badEarnings) {
     return fail("input", "Some of the account or quote data isn't a valid amount, so nothing is approved.");
   }
@@ -210,7 +217,11 @@ export function checkEntry(p: EntryProposal, s: EntryState, resolved: ResolvedLi
   if (byRisk < 1) return fail("size", `1 share risks ${dollars(riskPerShare)}, more than your per-trade limit of ${dollars(riskBudget)}.`, warnings);
   const byValue = Math.floor(orderMax / p.limitCents);
   if (byValue < 1) return fail("size", `1 share costs ${dollars(p.limitCents)}, more than the per-order maximum of ${dollars(orderMax)}.`, warnings);
-  const quantity = Math.min(byRisk, byValue);
+  const room = Math.min(byRisk, byValue);
+  if (p.approvedQuantity !== undefined && room < p.approvedQuantity) {
+    return fail("size", `The limits now allow ${room} ${room === 1 ? "share" : "shares"}, fewer than the ${p.approvedQuantity} you approved.`, warnings);
+  }
+  const quantity = p.approvedQuantity ?? room;
   const valueCents = quantity * p.limitCents;
 
   // 9. Order value: within the maximum, the cash above the reserve, and the 24-hour ceiling.

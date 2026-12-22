@@ -34,8 +34,8 @@ export function UnexpectedOrdersAlert({ total, orders }: { total: number; orders
             {total === 1 ? "An order Dawn didn't place" : `${total} orders Dawn didn't place`}
           </h2>
           <p className="text-sm text-muted-foreground">
-            Dawn hasn&apos;t placed any orders, and you don&apos;t trade by hand in this account. If you don&apos;t
-            recognize {total === 1 ? "it" : "them"}, disconnect the agent in the Robinhood app first, then follow
+            Dawn has no record of sending {total === 1 ? "it" : "them"}, and you don&apos;t trade by hand in this account. If
+            you don&apos;t recognize {total === 1 ? "it" : "them"}, disconnect the agent in the Robinhood app first, then follow
             &ldquo;If something looks wrong&rdquo; in the README. The kill switch can&apos;t be turned off until you mark{" "}
             {total === 1 ? "it" : "them"} as seen.
           </p>

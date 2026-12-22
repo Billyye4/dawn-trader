@@ -63,6 +63,20 @@ describe("checkEntry: approved", () => {
   });
 });
 
+describe("checkEntry: an order you approved, checked again before it's sent", () => {
+  it("is for exactly the approved shares, even when the account now has room for more", () => {
+    const r = entry({ approvedQuantity: 3 });
+    expect(r.ok && [r.order.quantity, r.order.valueCents]).toEqual([3, 6003]);
+    expect(entry({ approvedQuantity: 4 }).ok).toBe(true);
+  });
+  it("is refused, never shrunk, when there's room for fewer", () => {
+    expect(entry({ approvedQuantity: 5 })).toMatchObject({ ok: false, rule: "size", detail: "The limits now allow 4 shares, fewer than the 5 you approved." });
+  });
+  it.each([0, -1, 1.5, Number.NaN])("refuses %s approved shares", (approvedQuantity) => {
+    expect(ruleOf(entry({ approvedQuantity }))).toBe("input");
+  });
+});
+
 describe("checkEntry: each rule", () => {
   it("fails closed on amounts that aren't whole cents, negative, or not numbers", () => {
     expect(ruleOf(entry({ limitCents: 2001.5 }))).toBe("input");
@@ -481,6 +495,7 @@ const limitsArb: fc.Arbitrary<RiskLimits> = fc
     maxDailyLossBps: fc.integer({ min: 1, max: 1_000 }),
     maxOrdersPer24h: fc.integer({ min: 1, max: 10 }),
     maxOrdersPer10m: fc.integer({ min: 1, max: 5 }),
+    entryOrderMinutes: fc.integer({ min: 1, max: 60 }),
     collarBps: fc.integer({ min: 1, max: 500 }),
     maxQuoteAgeSeconds: fc.integer({ min: 1, max: 60 }),
     maxSpreadBpsRegular: fc.integer({ min: 10, max: 500 }),

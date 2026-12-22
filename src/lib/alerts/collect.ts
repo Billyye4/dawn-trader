@@ -38,6 +38,18 @@ export async function dueAlerts(db: PrismaClient, now: Date, ceilings: Ceilings 
   });
   for (const o of orders) events.push({ key: `unknown-order:${o.firstSeenAt.toISOString()}`, kind: "unknown-order" });
 
+  const problems = await db.order.findMany({ where: { problemAt: { gte: oldest } }, select: { id: true, problemAt: true }, orderBy: { id: "asc" } });
+  for (const o of problems) events.push({ key: `order-problem:${o.id}:${o.problemAt!.toISOString()}`, kind: "order-problem" });
+  // A preview that didn't match stops Dawn before there's an order to point at.
+  const previews = await db.riskEvent.findMany({ where: { rule: "preview", ts: { gte: oldest } }, select: { id: true }, orderBy: { id: "asc" } });
+  for (const p of previews) events.push({ key: `order-problem:preview:${p.id}`, kind: "order-problem" });
+
+  const updateFrom = from("order-update");
+  if (updateFrom) {
+    const finished = await db.order.findMany({ where: { finishedAt: { gte: updateFrom }, status: { not: "not-sent" } }, select: { id: true }, orderBy: { id: "asc" } });
+    for (const o of finished) events.push({ key: `order-update:${o.id}`, kind: "order-update" });
+  }
+
   const approvalFrom = from("approval");
   const asked = new Set<number>();
   if (approvalFrom) {

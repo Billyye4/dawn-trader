@@ -6,10 +6,12 @@ import { approvalCeilings } from "@/lib/approvals/check";
 import { answerPractice, approve, NOTE_MAX, reject, withdraw, type Answer } from "@/lib/approvals/store";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
+import { canSendOrders } from "@/lib/execution/make-broker";
 import { assertSession, SessionError } from "@/lib/security/action-guard";
 
 // Your answers in the inbox. Like every Server Action, each checks the session
-// and validates its own input. None of them sends an order.
+// and validates its own input. None of them sends an order: the order loop does
+// that later, after checking everything again (src/lib/execution/send.ts).
 
 export type AnswerState = Answer | null;
 
@@ -38,7 +40,7 @@ async function answer<T>(schema: z.ZodType<T>, input: Record<string, unknown>, r
 
 export async function approvePick(_prev: AnswerState, form: FormData): Promise<AnswerState> {
   return answer(approveInput, { id: form.get("id"), quantity: form.get("quantity"), limitCents: form.get("limitCents") }, (v) =>
-    approve(db, v.id, { quantity: v.quantity, limitCents: v.limitCents }, form.get("pin"), approvalCeilings(env), new Date()));
+    approve(db, v.id, { quantity: v.quantity, limitCents: v.limitCents }, form.get("pin"), approvalCeilings(env), new Date(), canSendOrders(env)));
 }
 
 export async function rejectPick(_prev: AnswerState, form: FormData): Promise<AnswerState> {

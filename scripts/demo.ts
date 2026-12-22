@@ -6,6 +6,8 @@
 // The demo database is separate from dawn.db, and every screen shows a
 // "Demo data" banner. Its backup goes to data/demo-backups, inside the
 // git-ignored data folder, so a demo never touches your real backups.
+// Orders you approve in it go to a pretend broker (worker/orders.ts), at any
+// time of day.
 // The app runs on port 3001 and builds into .next-demo, so it can run next to
 // the real app on 3000.
 
@@ -32,6 +34,7 @@ async function main() {
 
   const { db } = await import("@/lib/db");
   const { seedDemo } = await import("@/lib/demo/seed");
+  const { startOrderProcess } = await import("@/lib/execution/process");
   const { runBackup, runVerify } = await import("@/lib/backup/backup");
   const now = new Date();
   const { bars, snapshots } = await seedDemo(db, now);
@@ -44,12 +47,14 @@ async function main() {
 
   if (process.argv.includes("--seed-only")) return;
   console.log(`Starting the demo at http://127.0.0.1:${PORT}`);
+  const demoEnv = { ...process.env, DATABASE_URL: DEMO_URL, DAWN_DEMO: "1" };
   const child = spawn(
     process.execPath,
     [path.resolve("node_modules/next/dist/bin/next"), "dev", "-H", "127.0.0.1", "-p", PORT],
-    { env: { ...process.env, DATABASE_URL: DEMO_URL, DAWN_DEMO: "1" }, stdio: "inherit" },
+    { env: demoEnv, stdio: "inherit" },
   );
-  child.on("exit", (code) => process.exit(code ?? 0));
+  const orders = startOrderProcess((line) => console.log(line), demoEnv);
+  child.on("exit", (code) => void orders.stop().finally(() => process.exit(code ?? 0)));
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => child.kill(signal));
 }
 

@@ -11,7 +11,7 @@ import { DEFAULT_LIMITS, resolveLimits, type RiskLimits } from "./limits";
 
 export type LimitKey = keyof RiskLimits;
 
-export type Unit = "dollars" | "percent" | "multiple" | "ratio" | "count" | "days" | "seconds";
+export type Unit = "dollars" | "percent" | "multiple" | "ratio" | "count" | "days" | "minutes" | "seconds";
 
 export const LIMIT_GROUPS = ["Per trade", "Per day", "Prices and quotes", "Earnings", "Day trades", "Auto-trading"] as const;
 export type LimitGroup = (typeof LIMIT_GROUPS)[number];
@@ -37,6 +37,7 @@ export const LIMIT_META: Record<LimitKey, LimitMeta> = {
   maxDailyLossBps: { label: "Loss limit per 24 hours", help: "No new buys once realized losses over the last 24 hours reach this share of the account.", group: "Per day", unit: "percent", riskier: "up", min: 1, max: 5_000 },
   maxOrdersPer24h: { label: "Orders per 24 hours", help: "The most orders in any 24 hours.", group: "Per day", unit: "count", riskier: "up", min: 1, max: 100 },
   maxOrdersPer10m: { label: "Orders per 10 minutes", help: "The most orders in any 10 minutes, on top of the 24-hour count.", group: "Per day", unit: "count", riskier: "up", min: 1, max: 20 },
+  entryOrderMinutes: { label: "Unfilled buy stays open", help: "How long a buy order may wait to fill before Dawn cancels the rest. A late fill often means the price is falling.", group: "Prices and quotes", unit: "minutes", riskier: "up", min: 1, max: 60 },
   collarBps: { label: "Price collar", help: "How far an order's limit price may be from the last trade.", group: "Prices and quotes", unit: "percent", riskier: "up", min: 1, max: 1_000 },
   maxQuoteAgeSeconds: { label: "Quote age", help: "How old a quote may be when an order is checked.", group: "Prices and quotes", unit: "seconds", riskier: "up", min: 1, max: 300 },
   maxSpreadBpsRegular: { label: "Spread in regular hours", help: "The widest gap between bid and ask, as a share of the price.", group: "Prices and quotes", unit: "percent", riskier: "up", min: 1, max: 1_000 },
@@ -99,6 +100,7 @@ export function formatLimit(key: LimitKey, value: number): string {
     case "multiple": return `${shown}×`;
     case "ratio": return `${shown} to 1`;
     case "days": return `${shown} ${value === 1 ? "day" : "days"}`;
+    case "minutes": return `${shown} ${value === 1 ? "minute" : "minutes"}`;
     case "seconds": return `${shown} ${value === 1 ? "second" : "seconds"}`;
     default: return shown;
   }

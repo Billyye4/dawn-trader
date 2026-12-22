@@ -23,6 +23,11 @@ const limitsShape = z
     maxDailyLossBps: int(1, 5_000),
     maxOrdersPer24h: int(1, 100),
     maxOrdersPer10m: int(1, 20),
+    /**
+     * Minutes a buy order may stay open without filling before Dawn cancels the
+     * rest. A late fill often means the price is falling, so longer is riskier.
+     */
+    entryOrderMinutes: int(1, 60),
     /** Price collar: an order's limit price stays this close to the last trade. */
     collarBps: int(1, 1_000),
     maxQuoteAgeSeconds: int(1, 300),
@@ -67,7 +72,7 @@ export const limitsSchema = limitsShape
 
 export type RiskLimits = z.infer<typeof limitsSchema>;
 
-/** Starting values, agreed 2026-12-19 (ARCHITECTURE.md open question 9); the earnings and day-trade ones 2026-12-20. */
+/** Starting values, agreed 2026-12-19 (ARCHITECTURE.md open question 9); the earnings and day-trade ones 2026-12-20; entryOrderMinutes 2026-12-22. */
 export const DEFAULT_LIMITS: RiskLimits = {
   riskPerTradeBps: 100,
   maxOrderCents: 10_000,
@@ -76,6 +81,7 @@ export const DEFAULT_LIMITS: RiskLimits = {
   maxDailyLossBps: 300,
   maxOrdersPer24h: 4,
   maxOrdersPer10m: 2,
+  entryOrderMinutes: 10,
   collarBps: 100,
   maxQuoteAgeSeconds: 15,
   maxSpreadBpsRegular: 50,

@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { dailyCandles, watchlistRows } from "@/lib/dashboard/markets";
 import {
   accountSummary,
@@ -11,6 +11,12 @@ import {
 } from "@/lib/dashboard/today";
 import { unexpectedOrders } from "@/lib/dashboard/orders";
 import { loadInbox } from "@/lib/approvals/inbox";
+import { checkApproval } from "@/lib/approvals/check";
+import { approve, openApprovals } from "@/lib/approvals/store";
+import { demoBehaviour } from "@/lib/demo/agent-seed";
+import { orderPass } from "@/lib/execution/loop";
+import { makeOrderBroker } from "@/lib/execution/make-broker";
+import { setFirstPin } from "@/lib/security/pin";
 import { DEMO_SYMBOLS, seedDemo } from "@/lib/demo/seed";
 import { ago, etWhen, signedMoney, signedPercent } from "@/lib/format";
 import { sessionLabel } from "@/lib/market-session";
@@ -264,12 +270,40 @@ describe("demo seed", () => {
     expect(await readKillSwitch(db)).toMatchObject({ on: true, source: "unknown-order" });
     expect(DEMO_SYMBOLS.map((s) => s.symbol)).toContain(orders.orders[0].symbol);
     expect(h.checks.find((c) => c.name === "Orders")).toMatchObject({ ok: false, text: expect.stringContaining("trade approvals are on") });
-    // One research pick waits for a practice answer; the gated sample waits behind the kill switch,
+    // One research pick waits for a practice answer; the two gated samples wait behind the kill switch,
     // and can be approved once that's off.
     const ceilings = { maxOrderCents: 10_000, maxDailyOrderCents: 30_000 };
-    const states = async () => (await loadInbox(db, ceilings, NOW)).slice(0, 2).map((i) => i.state).sort();
-    expect(await states()).toEqual(["blocked", "practice"]);
+    const states = async () => (await loadInbox(db, ceilings, NOW)).slice(0, 3).map((i) => i.state).sort();
+    expect(await states()).toEqual(["blocked", "blocked", "practice"]);
+    await db.brokerOrder.updateMany({ data: { acknowledgedAt: NOW } }); // or the order loop turns it straight back on
     await db.killSwitchChange.create({ data: { at: NOW, on: false, source: "you" } });
-    expect(await states()).toEqual(["practice", "waiting"]);
+    expect(await states()).toEqual(["practice", "waiting", "waiting"]);
+
+    // Both can be approved. The pretend broker fills one in two steps and never fills the other, which is cancelled after 2 minutes.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(NOW);
+      await setFirstPin(db, "482916", NOW);
+      for (const { pick } of (await loadInbox(db, ceilings, NOW)).filter((i) => i.state === "waiting")) {
+        const check = await checkApproval(db, pick, await openApprovals(db, NOW), ceilings, NOW);
+        if (!check.ok) throw new Error(check.detail);
+        expect((await approve(db, pick.id, check.order, "482916", ceilings, NOW, true)).ok).toBe(true);
+      }
+      const demo = { DATABASE_URL: "file:./data/demo.db" };
+      const broker = makeOrderBroker(db, demo, await demoBehaviour(db, demo))!;
+      const seen: string[][] = [];
+      for (let s = 0; s <= 125; s += 5) {
+        vi.setSystemTime(new Date(NOW.getTime() + s * 1000));
+        await orderPass(db, broker, { clock: () => new Date(), ceilings, anyTime: true }, new Map());
+        seen.push((await db.order.findMany({ orderBy: { symbol: "asc" } })).map((o) => `${o.symbol} ${o.status} ${o.filledQty}`));
+      }
+      expect(seen[0]).toEqual(["GRANIT open 0", "YARROW open 0"]);
+      expect(seen.some(([g]) => g === "GRANIT open 2")).toBe(true);
+      expect(seen.at(-1)).toEqual([expect.stringMatching(/^GRANIT filled [34]$/), "YARROW cancelled 0"]);
+      expect((await readKillSwitch(db)).on).toBe(false);
+      expect((await latestPositions(db, new Date()))?.positions.map((p) => p.symbol)).toContain("GRANIT");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

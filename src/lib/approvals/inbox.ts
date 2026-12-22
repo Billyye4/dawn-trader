@@ -13,6 +13,8 @@ export type PickState =
   | "blocked" // gated, but the checklist stops it now
   | "practice" // research pick, waiting for your practice answer
   | "approved" // could still be sent
+  | "ordering" // sent, and not finished yet
+  | "ordered" // sent, and finished: filled, cancelled or refused
   | "stopped" // approved, then the kill switch ended it
   | "withdrawn"
   | "rejected"
@@ -25,10 +27,10 @@ export const TABS: readonly Tab[] = ["waiting", "blocked", "history"];
 export const isTab = (s: unknown): s is Tab => TABS.includes(s as Tab);
 
 export const tabOf = (state: PickState): Tab =>
-  state === "waiting" || state === "practice" || state === "approved" ? "waiting" : state === "blocked" ? "blocked" : "history";
+  state === "waiting" || state === "practice" || state === "approved" || state === "ordering" ? "waiting" : state === "blocked" ? "blocked" : "history";
 
 const include = {
-  scores: { orderBy: { horizonDays: "asc" } }, run: true, approval: true, practice: true,
+  scores: { orderBy: { horizonDays: "asc" } }, run: true, approval: true, practice: true, order: true,
 } satisfies Prisma.SuggestionInclude;
 export type InboxPick = Prisma.SuggestionGetPayload<{ include: typeof include }>;
 
@@ -38,6 +40,8 @@ export interface InboxItem {
   expiresAt: Date;
   /** The live check, for a gated pick you haven't answered yet. */
   check: ApprovalCheck | null;
+  /** Why an approved order hasn't been sent, from the last try. */
+  notSent: string | null;
 }
 
 /** The agent's suggestions, newest first. */
@@ -47,12 +51,19 @@ export async function loadInbox(db: PrismaClient, ceilings: Ceilings | null, now
     openApprovals(db, now),
   ]);
   const live = new Set(open.map((o) => o.suggestionId));
+  const unsent = picks.filter((p) => p.approval?.decision === "approved" && !p.order);
+  const reasons = await db.riskEvent.findMany({ where: { suggestionId: { in: unsent.map((p) => p.id) } }, orderBy: { id: "asc" } });
   const items: InboxItem[] = [];
   for (const pick of picks) {
     const until = expiresAt(pick.createdAt);
     const over = now >= until;
-    const item = (state: PickState, check: ApprovalCheck | null = null) => items.push({ pick, state, expiresAt: until, check });
+    const item = (state: PickState, check: ApprovalCheck | null = null) => items.push({
+      pick, state, expiresAt: until, check,
+      // A reason from before you approved is about an approval that was refused.
+      notSent: !pick.approval ? null : reasons.findLast((r) => r.suggestionId === pick.id && r.ts >= pick.approval!.decidedAt)?.detail ?? null,
+    });
     if (pick.practice) item("practised");
+    else if (pick.order) item(pick.order.finishedAt ? "ordered" : "ordering");
     else if (pick.approval) {
       const a = pick.approval;
       item(a.decision !== "approved" ? "rejected" : a.withdrawnAt ? "withdrawn" : live.has(pick.id) ? "approved" : over ? "lapsed" : "stopped");

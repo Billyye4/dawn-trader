@@ -3,14 +3,15 @@ import { UNSEEN_ORDER } from "@/lib/dashboard/orders";
 import { checkPin } from "@/lib/security/pin";
 
 // The kill switch (ARCHITECTURE.md, "Approvals and limits"). While it's on, no
-// agent run starts, and a run already going saves no picks. The phase 5
-// executor will check it too: no new entries, and Dawn's own unfilled entry
-// orders cancelled. Refreshes, the unknown-order check and backups carry on.
+// agent run starts, and a run already going saves no picks. No approved order
+// is sent, and Dawn's own unfilled buys are cancelled (src/lib/execution/).
+// Refreshes, the unknown-order check and backups carry on.
 //
 // Turning it on is immediate and needs no PIN. Turning it off needs the PIN,
-// and every order Dawn didn't place marked as seen.
+// every order Dawn didn't place marked as seen, and your answer about any order
+// Dawn lost track of.
 
-export type SwitchSource = "you" | "terminal" | "unknown-order";
+export type SwitchSource = "you" | "terminal" | "unknown-order" | "order-problem";
 
 export interface KillSwitch {
   on: boolean;
@@ -23,12 +24,13 @@ export const SOURCE_TEXT: Record<SwitchSource | "unreadable", string> = {
   you: "You turned it on.",
   terminal: "It was turned on from a terminal on this computer.",
   "unknown-order": "Dawn turned it on, because an order it didn't place showed up in your account.",
+  "order-problem": "Dawn turned it on, because something unexpected happened with an order. See Positions.",
   unreadable: "Dawn couldn't read the switch, so it counts as on. Check that the database is up to date (README, \"If something looks wrong\").",
 };
 
 type Client = PrismaClient | Prisma.TransactionClient;
 
-const isSource = (s: string): s is SwitchSource => s === "you" || s === "terminal" || s === "unknown-order";
+const isSource = (s: string): s is SwitchSource => s === "you" || s === "terminal" || s === "unknown-order" || s === "order-problem";
 
 /** The switch now. An error counts as on: when in doubt, Dawn stops. */
 export async function readKillSwitch(db: Client): Promise<KillSwitch> {
@@ -49,17 +51,24 @@ export async function turnOn(db: PrismaClient, source: SwitchSource, now: Date):
   return true;
 }
 
-class UnseenOrders extends Error {}
+class StillOpen extends Error {}
+
+/** Why the switch has to stay on, or null. */
+async function mustStayOn(db: Client): Promise<string | null> {
+  if ((await db.brokerOrder.count({ where: UNSEEN_ORDER })) > 0) return "Check the orders Dawn didn't place first: mark them as seen on Today, then turn this off.";
+  if ((await db.order.count({ where: { status: "unknown" } })) > 0) return "Dawn doesn't know whether one of its orders went through. Answer that on Positions first, then turn this off.";
+  return null;
+}
 
 export type SwitchResult = { ok: boolean; message: string };
 
-/** Turns it off, with the PIN. Refused while an order Dawn didn't place hasn't been marked as seen. */
+/** Turns it off, with the PIN. Refused while an order Dawn didn't place hasn't been marked as seen, or one of its own is unknown. */
 export async function turnOff(db: PrismaClient, pin: unknown, now: Date): Promise<SwitchResult> {
   const current = await readKillSwitch(db);
   if (current.source === "unreadable" && current.since === null) return { ok: false, message: "Dawn can't read the kill switch, so it can't turn it off." };
   if (!current.on) return { ok: true, message: "The kill switch is already off." };
-  const unseen = "Check the orders Dawn didn't place first: mark them as seen on Today, then turn this off.";
-  if ((await db.brokerOrder.count({ where: UNSEEN_ORDER })) > 0) return { ok: false, message: unseen };
+  const early = await mustStayOn(db);
+  if (early) return { ok: false, message: early };
   const check = await checkPin(db, pin, now);
   if (!check.ok) return { ok: false, message: `Still on. ${check.message}` };
   try {
@@ -68,10 +77,11 @@ export async function turnOff(db: PrismaClient, pin: unknown, now: Date): Promis
       // orders are counted. An order saved before it is counted here; one saved
       // after it finds the switch off and turns it back on.
       await tx.killSwitchChange.create({ data: { at: now, on: false, source: "you" } });
-      if ((await tx.brokerOrder.count({ where: UNSEEN_ORDER })) > 0) throw new UnseenOrders();
+      const late = await mustStayOn(tx);
+      if (late) throw new StillOpen(late);
     });
   } catch (error) {
-    if (error instanceof UnseenOrders) return { ok: false, message: unseen };
+    if (error instanceof StillOpen) return { ok: false, message: error.message };
     throw error;
   }
   return { ok: true, message: "The kill switch is off. Agent runs start again at their next scheduled time." };

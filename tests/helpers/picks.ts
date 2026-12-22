@@ -12,7 +12,7 @@ const ago = (minutes: number, from = NOW) => new Date(from.getTime() - minutes *
 let n = 0;
 
 export async function reset(db: PrismaClient) {
-  await db.practiceAnswer.deleteMany(); await db.approval.deleteMany(); await db.riskEvent.deleteMany(); await db.alert.deleteMany();
+  await db.orderEvent.deleteMany(); await db.order.deleteMany(); await db.practiceAnswer.deleteMany(); await db.approval.deleteMany(); await db.riskEvent.deleteMany(); await db.alert.deleteMany();
   await db.alertPreference.deleteMany(); await db.agentRun.deleteMany(); await db.screenRun.deleteMany(); await db.killSwitchChange.deleteMany();
   await db.quote.deleteMany(); await db.bar.deleteMany(); await db.portfolioSnapshot.deleteMany(); await db.brokerOrder.deleteMany();
   await db.earningsCoverage.deleteMany(); await db.earningsEvent.deleteMany(); await db.riskLimitChange.deleteMany();

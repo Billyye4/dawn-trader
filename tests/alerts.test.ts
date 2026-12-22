@@ -143,14 +143,39 @@ describe("an order waiting for your approval", () => {
   });
 });
 
+/** One of Dawn's own orders, finished a minute ago unless told otherwise. */
+const own = async (over: object = {}) => {
+  const suggestion = (await run({ status: "ok", scheduled: false, picks: ["agent"] })).id;
+  const { id } = await db.suggestion.findFirstOrThrow({ where: { agentRunId: suggestion } });
+  return db.order.create({ data: { suggestionId: id, key: `k-${++n}`, symbol: "FICT", side: "buy", quantity: 1, limitCents: 100, stopCents: 90, targetCents: 120, switchId: 0, status: "filled", filledQty: 1, startedAt: ago(5 * MIN), cancelAfter: NOW, finishedAt: ago(MIN), ...over } });
+};
+
+describe("Dawn's own orders", () => {
+  it("alert once each when finished, but not while open, when old, or when you settled it yourself", async () => {
+    const done = [await own(), await own({ status: "cancelled" }), await own({ status: "rejected" })];
+    await own({ status: "open", finishedAt: null }); await own({ status: "not-sent" }); await own({ finishedAt: ago(13 * 60 * MIN) });
+    expect(await dueAlerts(db, NOW, CEILINGS)).toEqual(done.map((o) => ({ key: `order-update:${o.id}`, kind: "order-update" })));
+  });
+  it("a problem alerts even with order updates off, once per problem, and so does a preview that didn't match", async () => {
+    await savePreferences(db, { ...allOn, "order-update": false }, ago(60 * MIN));
+    const o = await own({ status: "open", finishedAt: null, problem: "Made up", problemAt: ago(MIN) });
+    const { id } = await db.riskEvent.create({ data: { ts: ago(MIN), suggestionId: o.suggestionId, rule: "preview", detail: "Made up" } });
+    await db.riskEvent.create({ data: { ts: ago(MIN), suggestionId: o.suggestionId, rule: "quote", detail: "Made up" } });
+    expect((await dueAlerts(db, NOW, CEILINGS)).map((e) => e.key)).toEqual([`order-problem:${o.id}:${ago(MIN).toISOString()}`, `order-problem:preview:${id}`]);
+    expect(await deliverAlerts(db, NOW, shown, CEILINGS)).toHaveLength(2);
+    expect(await deliverAlerts(db, NOW, shown, CEILINGS)).toEqual([]);
+  });
+});
+
 describe("turning alerts off", () => {
   const everything = async () => {
     await waiting();
+    await own({ problem: "Made up", problemAt: ago(MIN) });
     await order(); await run({ status: "ok", picks: ["agent"] }); await run({ status: "failed" }); await backup("backup", "failed");
     for (let i = 0; i < 3; i++) await refresh("quotes", "failed");
   };
 
-  it("silences only the ones turned off; an unknown order always alerts", async () => {
+  it("silences only the ones turned off; an unknown order or an order problem always alerts", async () => {
     await everything();
     expect((await kinds()).sort()).toEqual([...ALERT_KINDS].sort());
     for (const off of OPTIONAL_KINDS) {
@@ -159,8 +184,8 @@ describe("turning alerts off", () => {
       // The run you'd have been asked to approve then counts as an ordinary new suggestion.
       expect(new Set(await kinds()).size).toBe(ALERT_KINDS.length - 1);
     }
-    await savePreferences(db, { approval: false, suggestions: false, agent: false, refresh: false, backup: false }, NOW);
-    expect(await kinds()).toEqual(["unknown-order"]);
+    await savePreferences(db, { approval: false, "order-update": false, suggestions: false, agent: false, refresh: false, backup: false }, NOW);
+    expect(await kinds()).toEqual(["unknown-order", "order-problem"]);
   });
 
   it("turned back on, it doesn't bring up what happened meanwhile", async () => {

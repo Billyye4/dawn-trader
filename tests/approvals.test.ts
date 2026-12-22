@@ -130,7 +130,7 @@ describe("approving", () => {
 
   it("stores the exact order, and says nothing was sent", async () => {
     expect(await yes(id)).toEqual({ ok: true, message: "Approved. Nothing was sent: Dawn can't place orders yet." });
-    expect(await liveApproval(db, id, NOW)).toEqual({ suggestionId: id, symbol: "TEST", ...ORDER, stopCents: 1801, targetCents: 2301, expiresAt: CLOSE });
+    expect(await liveApproval(db, id, NOW)).toEqual({ suggestionId: id, symbol: "TEST", ...ORDER, stopCents: 1801, targetCents: 2301, switchId: 0, expiresAt: CLOSE });
     expect(await db.brokerOrder.count()).toBe(0);
   });
 

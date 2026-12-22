@@ -1,0 +1,36 @@
+import type { PrismaClient } from "@/generated/prisma/client";
+import { isDemoDatabase } from "@/lib/env";
+import type { OrderBroker, OrderToSend } from "./broker";
+import { PretendBroker, type Behaviour } from "./pretend-broker";
+
+// The one place that decides whether orders can go anywhere. Only a demo
+// database gets a broker, and it's a pretend one. On any other database there
+// is none, so the order loop never starts and nothing is ever sent.
+//
+// A real broker needs its own plan first: automatic exits, the real order
+// tools (which the Claude bridge refuses and your settings deny), and one very
+// small first trade. See docs/research/unattended-orders.md.
+
+export const canSendOrders = (env: { DATABASE_URL: string }): boolean => isDemoDatabase(env.DATABASE_URL);
+
+export function makeOrderBroker(db: PrismaClient, env: { DATABASE_URL: string }, behave?: (order: OrderToSend) => Behaviour): OrderBroker | null {
+  if (!canSendOrders(env)) return null;
+  let start: Promise<Awaited<ReturnType<typeof account>>> | null = null;
+  const account = async () => {
+    const snap = await db.portfolioSnapshot.findFirst({ orderBy: { ts: "desc" }, include: { positions: true } });
+    if (!snap) throw new Error("The demo account has no reading yet.");
+    return {
+      accountValue: snap.accountValue, cash: snap.cash, buyingPower: snap.buyingPower, tradeApprovals: snap.tradeApprovals ?? false,
+      positions: snap.positions.map(({ symbol, quantity, avgCost, marketValue }) => ({ symbol, quantity, avgCost, marketValue })),
+    };
+  };
+  return new PretendBroker({
+    behave,
+    // Read once: the pretend broker adds its own fills on top, and saves them as new readings.
+    account: () => (start ??= account()),
+    quote: async (symbol) => {
+      const q = await db.quote.findFirst({ where: { symbol }, orderBy: { ts: "desc" } });
+      return q && { last: q.last, bid: q.bid, ask: q.ask, previousClose: q.previousClose };
+    },
+  });
+}

@@ -70,7 +70,7 @@ function StoppedAlert({ stopped, now }: { stopped: KillSwitch; now: Date }) {
           Dawn is stopped{stopped.since ? ` since ${etWhen(stopped.since, now)}` : ""}
         </h2>
         <p className="text-sm text-muted-foreground">
-          {stopped.source && SOURCE_TEXT[stopped.source]} No agent run starts until you turn the kill switch off in{" "}
+          {stopped.source && SOURCE_TEXT[stopped.source]} No agent run starts and no order is sent until you turn the kill switch off in{" "}
           <Link className="underline" href="/settings#kill-switch">Settings</Link>. Prices, your portfolio and backups carry on.
         </p>
       </div>

@@ -220,6 +220,7 @@ model Suggestion {
   scores            SuggestionScore[]
   approval          Approval?
   practice          PracticeAnswer?
+  order             Order?
   @@unique([agentRunId, source, pairIndex])
   @@index([source, createdAt])
 }
@@ -261,8 +262,7 @@ model CashReserveChange {
 }
 
 // Equity orders in the agentic account, as read with each portfolio refresh.
-// Dawn places none before phase 5 and you never trade there by hand, so any row
-// with placedByDawn false is shown on Today until you mark it seen
+// You never trade there by hand, so any row with placedByDawn false is shown on Today until you mark it seen
 // (docs/research/unattended-orders.md). Never holds account numbers.
 model BrokerOrder {
   id             Int       @id @default(autoincrement())
@@ -276,7 +276,7 @@ model BrokerOrder {
   agentInitiated Boolean? // Robinhood's agent_initiated: an agent started it, even if you approved it in the app
   firstSeenAt    DateTime
   lastSeenAt     DateTime
-  placedByDawn   Boolean   @default(false) // set by the phase 5 executor for its own orders
+  placedByDawn   Boolean   @default(false) // set when it belongs to one of Dawn's own orders (Order.brokerId)
   acknowledgedAt DateTime? // when you marked it seen on Today
 
   @@index([placedByDawn, acknowledgedAt])
@@ -391,7 +391,7 @@ model KillSwitchChange {
   id     Int      @id @default(autoincrement())
   at     DateTime
   on     Boolean
-  source String // "you", "terminal" or "unknown-order"
+  source String // "you", "terminal", "unknown-order" or "order-problem"
 }
 
 // Windows alerts (src/lib/alerts/): one row per event, whatever happens to it,
@@ -446,7 +446,56 @@ model PracticeAnswer {
   suggestion   Suggestion @relation(fields: [suggestionId], references: [id], onDelete: Restrict)
 }
 
-// Every approval Dawn refused, with the rule that stopped it. Appended, never edited.
+// A buy order Dawn sent, or tried to send, for one approved suggestion
+// (src/lib/execution/). The row is written before anything is sent, so a crash
+// can't lose track of an order, and suggestionId is unique, so a suggestion can
+// never have a second one. Never deleted.
+model Order {
+  id           Int       @id @default(autoincrement())
+  suggestionId Int       @unique
+  key          String    @unique // the same for every try at this order, for brokers that refuse a repeated key
+  symbol       String
+  side         String // "buy"; sales come with the exit monitor
+  quantity     Int
+  limitCents   Int
+  stopCents    Int
+  targetCents  Int
+  switchId     Int // the approval's switchId: any later kill switch change cancels what's unfilled
+  status       String // see src/lib/execution/state.ts
+  brokerId     String?   @unique // the broker's order id, once known
+  startedAt    DateTime // written just before sending
+  cancelAfter  DateTime // when an unfilled order is cancelled
+  cancelReason String? // why Dawn asked to cancel it
+  cancelAt     DateTime? // when it first asked
+  looks        Int       @default(0) // times an unknown order was looked for in the account and not found
+  lastLookAt   DateTime? // the last time the account's orders were read for it
+  filledQty    Int       @default(0)
+  avgFillPrice Float? // dollars per share
+  finishedAt   DateTime?
+  problem      String? // the last thing that went wrong, if any; each new one also turns the kill switch on
+  problemAt    DateTime?
+  suggestion   Suggestion   @relation(fields: [suggestionId], references: [id], onDelete: Restrict)
+  events       OrderEvent[]
+
+  @@index([finishedAt])
+  @@index([startedAt])
+}
+
+// Everything that happened to an order, in Dawn's own words. Appended, never edited.
+model OrderEvent {
+  id        Int      @id @default(autoincrement())
+  orderId   Int
+  at        DateTime
+  status    String
+  filledQty Int
+  detail    String
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([orderId, id])
+}
+
+// Every approval Dawn refused, and every approved order it couldn't send yet,
+// with the rule that stopped it. Appended, never edited.
 model RiskEvent {
   id           Int      @id @default(autoincrement())
   ts           DateTime

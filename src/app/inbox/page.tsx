@@ -13,6 +13,8 @@ import { isTab, loadInbox, TABS, tabOf, type InboxItem, type PickState, type Tab
 import { dollars } from "@/lib/checklist/checklist";
 import { approvedLine, loadDryRuns, summarize, type DryRun, type Mark, type RuleMark } from "@/lib/checklist/dry-run";
 import { ceilingsFrom } from "@/lib/checklist/limits";
+import { orderStatus } from "@/lib/execution/describe";
+import { canSendOrders } from "@/lib/execution/make-broker";
 import { readKillSwitch } from "@/lib/kill-switch";
 import { researchLabel } from "@/lib/agent/policy";
 import { loadLimits } from "@/lib/checklist/limit-store";
@@ -40,13 +42,15 @@ async function Inbox({ searchParams }: { searchParams: PageProps<"/inbox">["sear
   const shown = items.filter((i) => tabOf(i.state) === tab);
   return <div className="flex flex-col gap-7">
     <h1 className="text-[40px] font-light tracking-tight">Inbox</h1>
-    <p className="text-sm text-muted-foreground">The agent&apos;s suggestions. Dawn can&apos;t place orders yet, so nothing here buys or sells. Each one waits for you until the market closes.</p>
+    <p className="text-sm text-muted-foreground">The agent&apos;s suggestions. {canSendOrders(env)
+      ? "This is the demo: orders you approve go to a pretend broker, at any time of day."
+      : "Dawn can't place orders yet, so nothing here buys or sells."} Each one waits for you until the market closes.</p>
     <nav aria-label="Inbox" className="flex flex-wrap gap-2">{TABS.map((t) =>
       <Link key={t} href={t === "waiting" ? "/inbox" : `/inbox?tab=${t}`} aria-current={t === tab ? "page" : undefined}
         className={`inline-flex h-10 items-center rounded-full px-4 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring ${t === tab ? "bg-accent text-foreground" : "text-foreground/80 hover:bg-accent/60"}`}>
         {TAB_LABEL[t]} ({counts[t]})
       </Link>)}</nav>
-    {stopped.on && <p role="status" className="text-sm text-loss" data-testid="inbox-stopped">The kill switch is on, so nothing can be approved, and turning it on ended any open approval. Practice answers still work.</p>}
+    {stopped.on && <p role="status" className="text-sm text-loss" data-testid="inbox-stopped">The kill switch is on, so nothing can be approved or sent, and turning it on ended any open approval. Practice answers still work.</p>}
     {tab === "history" && items.length > 0 && <DryRunSummaryPanel items={items} now={now} />}
     {!items.length ? <Empty title="No agent suggestions yet">Eligible candidates and fresh quotes are needed before an enabled agent runs. <Link className="underline" href="/agent">Check Agent status</Link>.</Empty>
       : !shown.length ? <Empty title={EMPTY[tab].title}>{EMPTY[tab].text}</Empty>
@@ -97,35 +101,41 @@ async function Picks({ items, now, pinSet }: { items: InboxItem[]; now: Date; pi
   });
 }
 
-const STATE_TEXT: Record<Exclude<PickState, "waiting" | "practice" | "blocked" | "practised">, string> = {
+const STATE_TEXT: Record<Exclude<PickState, "waiting" | "practice" | "blocked" | "practised" | "ordering" | "ordered">, string> = {
   approved: "Approved, not sent", stopped: "Approval ended by the kill switch", withdrawn: "Withdrawn", rejected: "Rejected",
   expired: "Expired without an answer", lapsed: "Approved, expired before it was sent",
 };
 function stateText({ state, pick, expiresAt }: InboxItem, now: Date): string {
   if (state === "waiting" || state === "practice" || state === "blocked") return timeLeft(expiresAt, now);
+  if (pick.order && (state === "ordering" || state === "ordered")) return orderStatus(pick.order, now) + (pick.order.finishedAt ? ` · ${etWhen(pick.order.finishedAt, now)}` : "");
   if (state === "practised") return `Practice answer: ${pick.practice?.yes ? "Yes" : "No"}`;
   const at = pick.approval?.withdrawnAt ?? pick.approval?.decidedAt;
+  if (state === "ordering" || state === "ordered") return "";
   return state === "approved" ? `${STATE_TEXT.approved} · ${timeLeft(expiresAt, now)}` : STATE_TEXT[state] + (at ? ` · ${etWhen(at, now)}` : "");
 }
 
 /** The order and the buttons, or what was decided. */
-function AnswerPanel({ item: { pick, state, check }, pinSet }: { item: InboxItem; pinSet: boolean }) {
+function AnswerPanel({ item: { pick, state, check, notSent }, pinSet }: { item: InboxItem; pinSet: boolean }) {
   if (state === "practice") return <PracticeForm id={pick.id} />;
   if (state === "blocked" || state === "waiting") return <div className="flex flex-col gap-3 rounded-2xl bg-muted-foreground/5 p-4" data-testid="answer">
     {check && (check.ok ? <>
       <p className="font-medium">{headline(check.order)}</p>
       <ul className="text-sm text-muted-foreground">{orderLines(check.order).map((l) => <li key={l}>{l}</li>)}</ul>
       {check.warnings.map((w) => <p key={w.kind} className="text-sm">Warning: {w.detail}</p>)}
-      <ApproveForm id={pick.id} quantity={check.order.quantity} limitCents={check.order.limitCents} order={{ headline: headline(check.order), lines: orderLines(check.order) }} pinSet={pinSet} />
+      <ApproveForm id={pick.id} quantity={check.order.quantity} limitCents={check.order.limitCents} order={{ headline: headline(check.order), lines: orderLines(check.order) }} pinSet={pinSet} canSend={canSendOrders(env)} />
     </> : <p className="text-sm"><span className="font-medium text-loss">Can&apos;t be approved now.</span> {check.detail}</p>)}
     <RejectForm id={pick.id} />
   </div>;
   const a = pick.approval;
   if (!a) return null;
   return <div className="flex flex-col gap-3 text-sm" data-testid="answer">
-    {a.decision === "approved" && a.quantity !== null && a.limitCents !== null && <p>{state === "approved" ? "You approved" : "You had approved"}: buy {a.quantity} {a.quantity === 1 ? "share" : "shares"} at {dollars(a.limitCents)} or less. Nothing was sent.</p>}
+    {a.decision === "approved" && a.quantity !== null && a.limitCents !== null && <p>{state === "approved" || pick.order ? "You approved" : "You had approved"}: buy {a.quantity} {a.quantity === 1 ? "share" : "shares"} at {dollars(a.limitCents)} or less.{!pick.order && " Nothing was sent."}</p>}
+    {notSent && <p data-testid="not-sent">{state === "approved" ? "Not sent yet" : "Why it wasn't sent"}: {notSent}{state === "approved" && canSendOrders(env) && " Dawn keeps trying."}</p>}
+    {pick.order && <p>{pick.order.filledQty > 0 && pick.order.avgFillPrice !== null
+      ? `Bought ${pick.order.filledQty} of ${pick.order.quantity} at ${money(pick.order.avgFillPrice)} on average. ` : ""}<Link className="underline" href="/positions#orders">See the order</Link></p>}
     {a.note && <p className="text-muted-foreground">Your note: {a.note}</p>}
     {state === "approved" && <WithdrawForm id={pick.id} />}
+    {state === "ordering" && !a.withdrawnAt && pick.order?.cancelReason === null && <WithdrawForm id={pick.id} ordered />}
   </div>;
 }
 
