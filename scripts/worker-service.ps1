@@ -19,11 +19,14 @@ param(
   [int]$MinuteSeconds = 60,
   # What to run in place of the worker: only tests change it.
   [string]$Script = "--import tsx worker/index.ts",
-  # The script that shows a Windows alert: only tests change it.
-  [string]$Notify = (Join-Path $PSScriptRoot "notify.ps1")
+  # The script that shows a Windows alert: notify.ps1 next to this one unless given.
+  [string]$Notify = ""
 )
 
 $ErrorActionPreference = "Stop"
+# Not a default in param(): Windows PowerShell 5.1 leaves $PSScriptRoot empty there when a
+# script is run with -File, as the scheduled task does, and the script fails before it can log.
+if (-not $Notify) { $Notify = Join-Path $PSScriptRoot "notify.ps1" }
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 $log = Join-Path $LogDir "worker.log"
 
