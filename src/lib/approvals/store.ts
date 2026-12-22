@@ -6,11 +6,12 @@ import { checkApproval, isApprovable, isPractice, type ApprovalCheck, type Clien
 import { expiresAt, isExpired } from "./expiry";
 
 // Your answers to suggestions. Nothing here sends an order: the sending step
-// (not built yet) will read liveApproval and nothing else.
+// (src/lib/execution/send.ts) reads liveApproval and nothing else.
 //
 // Each suggestion gets one answer, for good. An approval ends when you
 // withdraw it, when it expires, or when the kill switch changes at all after
-// it: turning the switch off again doesn't bring it back.
+// it: turning the switch off again doesn't bring it back. Once an order exists
+// for it, it can't be sent again.
 
 export type Answer = { ok: boolean; message: string };
 
@@ -22,18 +23,29 @@ const EXPIRED = "This suggestion has expired.";
 const isDuplicate = (error: unknown) => (error as { code?: string }).code === "P2002";
 
 const loadPick = (db: Client, id: number) =>
-  db.suggestion.findUnique({ where: { id }, include: { run: { select: { screenRunId: true, candidatePolicy: true } }, approval: true, practice: true } });
+  db.suggestion.findUnique({ where: { id }, include: { run: { select: { screenRunId: true, candidatePolicy: true } }, approval: true, practice: true, order: true } });
 
 /** The newest kill switch change, or 0 when it has never been used. */
 export async function latestSwitchId(db: Client): Promise<number> {
   return (await db.killSwitchChange.findFirst({ orderBy: { id: "desc" }, select: { id: true } }))?.id ?? 0;
 }
 
-/** Every approval that could still be sent. Empty while the kill switch is on or can't be read. */
-export async function openApprovals(db: Client, now: Date): Promise<(OpenApproval & { stopCents: number; targetCents: number; expiresAt: Date })[]> {
+export type LiveApproval = OpenApproval & { stopCents: number; targetCents: number; switchId: number; expiresAt: Date };
+
+/**
+ * Every approval that could still be sent. Empty while the kill switch is on or
+ * can't be read. `claiming` is the suggestion whose order row the sending step
+ * has just written, in the same transaction: only its own row is overlooked.
+ */
+export async function openApprovals(db: Client, now: Date, claiming?: number): Promise<LiveApproval[]> {
   if ((await readKillSwitch(db)).on) return [];
+  const switchId = await latestSwitchId(db);
+  const unsent = { suggestion: { order: null } };
   const rows = await db.approval.findMany({
-    where: { decision: "approved", withdrawnAt: null, expiresAt: { gt: now }, switchId: await latestSwitchId(db) },
+    where: {
+      decision: "approved", withdrawnAt: null, expiresAt: { gt: now }, switchId,
+      ...(claiming === undefined ? unsent : { OR: [unsent, { suggestionId: claiming }] }),
+    },
     include: { suggestion: { include: { run: { select: { screenRunId: true, candidatePolicy: true } } } } },
     orderBy: { id: "asc" },
   });
@@ -41,12 +53,12 @@ export async function openApprovals(db: Client, now: Date): Promise<(OpenApprova
     // Checked again here, so a row written any other way still can't be sent.
     !isApprovable(a.suggestion) || a.symbol !== a.suggestion.symbol || isExpired(a.suggestion.createdAt, now) || !a.quantity || !a.limitCents || !a.stopCents || !a.targetCents
       ? []
-      : [{ suggestionId: a.suggestionId, symbol: a.symbol, quantity: a.quantity, limitCents: a.limitCents, stopCents: a.stopCents, targetCents: a.targetCents, expiresAt: a.expiresAt }]);
+      : [{ suggestionId: a.suggestionId, symbol: a.symbol, quantity: a.quantity, limitCents: a.limitCents, stopCents: a.stopCents, targetCents: a.targetCents, switchId, expiresAt: a.expiresAt }]);
 }
 
 /** The one thing the sending step may read: this suggestion's approval, if it can still be sent. */
-export async function liveApproval(db: Client, suggestionId: number, now: Date) {
-  return (await openApprovals(db, now)).find((a) => a.suggestionId === suggestionId) ?? null;
+export async function liveApproval(db: Client, suggestionId: number, now: Date, claiming = false): Promise<LiveApproval | null> {
+  return (await openApprovals(db, now, claiming ? suggestionId : undefined)).find((a) => a.suggestionId === suggestionId) ?? null;
 }
 
 class Refused extends Error {
@@ -61,9 +73,10 @@ export interface Shown {
 /**
  * Approves the exact order you were shown, with your PIN. The order is worked
  * out again inside the transaction that saves it; if it isn't the one on your
- * screen any more, nothing is approved.
+ * screen any more, nothing is approved. `canSend` only words the answer: it's
+ * whether this database has a broker to send to (execution/make-broker.ts).
  */
-export async function approve(db: PrismaClient, id: number, shown: Shown, pin: unknown, ceilings: Ceilings | null, now: Date): Promise<Answer> {
+export async function approve(db: PrismaClient, id: number, shown: Shown, pin: unknown, ceilings: Ceilings | null, now: Date, canSend = false): Promise<Answer> {
   const pick = await loadPick(db, id);
   if (!pick || pick.source !== "agent") return { ok: false, message: GONE };
   if (pick.approval) return { ok: false, message: ANSWERED };
@@ -105,7 +118,7 @@ export async function approve(db: PrismaClient, id: number, shown: Shown, pin: u
     if (isDuplicate(error)) return { ok: false, message: ANSWERED };
     throw error;
   }
-  return { ok: true, message: "Approved. Nothing was sent: Dawn can't place orders yet." };
+  return { ok: true, message: canSend ? "Approved. Dawn checks everything again, then sends it." : "Approved. Nothing was sent: Dawn can't place orders yet." };
 }
 
 /** Rejects a suggestion. Needs no PIN, and can't be undone. */
@@ -123,10 +136,17 @@ export async function reject(db: PrismaClient, id: number, note: string | null, 
   return { ok: true, message: "Rejected." };
 }
 
-/** Takes back an approval. The safer direction: at once, with no PIN. */
+/**
+ * Takes back an approval. The safer direction: at once, with no PIN. If its
+ * order is already with the broker, the order loop cancels what hasn't filled.
+ */
 export async function withdraw(db: PrismaClient, id: number, now: Date): Promise<Answer> {
-  const { count } = await db.approval.updateMany({ where: { suggestionId: id, decision: "approved", withdrawnAt: null }, data: { withdrawnAt: now } });
-  return count === 1 ? { ok: true, message: "Withdrawn." } : { ok: false, message: "There's no approval to withdraw." };
+  const { count } = await db.approval.updateMany({
+    where: { suggestionId: id, decision: "approved", withdrawnAt: null, suggestion: { OR: [{ order: null }, { order: { finishedAt: null } }] } }, data: { withdrawnAt: now },
+  });
+  if (count !== 1) return { ok: false, message: "There's no approval to withdraw." };
+  const sent = await db.order.findUnique({ where: { suggestionId: id }, select: { id: true } });
+  return { ok: true, message: sent ? "Withdrawn. Dawn is cancelling whatever hasn't filled." : "Withdrawn." };
 }
 
 /** Records your practice yes or no on a research pick. No PIN, no order, and no changing it once you may have seen more. */

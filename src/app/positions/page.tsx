@@ -4,12 +4,18 @@ import { Suspense } from "react";
 import { Empty, Panel, pnlClass, SymbolBadge } from "@/components/screen";
 import { db } from "@/lib/db";
 import { latestPositions, type PositionRow } from "@/lib/dashboard/today";
-import { ago, money, shares, signedMoney, signedPercent } from "@/lib/format";
+import { env } from "@/lib/env";
+import { orderStatus } from "@/lib/execution/describe";
+import { canSendOrders } from "@/lib/execution/make-broker";
+import { isLost } from "@/lib/execution/track";
+import { ago, etWhen, money, shares, signedMoney, signedPercent } from "@/lib/format";
+
+import { NotSentForm } from "./NotSentForm";
 
 export const metadata: Metadata = { title: "Positions · Dawn" };
 
-// Positions: the latest portfolio snapshot (docs/DESIGN.md, "Positions").
-// Stops, targets, and orders join in phase 5, when Dawn can place orders.
+// Positions: the latest portfolio snapshot (docs/DESIGN.md, "Positions") and
+// the orders Dawn has sent. Exits join with the exit monitor.
 
 export default function PositionsPage() {
   return (
@@ -30,6 +36,7 @@ async function Positions() {
         <Empty title="No portfolio yet">
           The worker reads the account on its first run. Start it with <code>npm run worker</code>.
         </Empty>
+        <Orders now={now} />
       </div>
     );
   }
@@ -66,13 +73,64 @@ async function Positions() {
         )}
       </Panel>
 
-      <Panel title="Orders and exits" labelledBy="orders">
-        <p className="text-sm leading-relaxed text-muted-foreground">
-          Dawn can&apos;t place orders yet. In phase 5 each position gets a stop and a target, the exit monitor
-          watches them, and every order shows here with its status.
-        </p>
-      </Panel>
+      <Orders now={now} />
     </div>
+  );
+}
+
+const SHOWN = 20;
+
+/** Every order Dawn sent, newest first, with what happened to it. */
+async function Orders({ now }: { now: Date }) {
+  // An order that needs you is shown however old it is.
+  const include = { events: { orderBy: { id: "asc" } } } as const;
+  const [waiting, finished] = await Promise.all([
+    db.order.findMany({ where: { finishedAt: null }, orderBy: { id: "desc" }, include }),
+    db.order.findMany({ where: { finishedAt: { not: null } }, orderBy: { id: "desc" }, take: SHOWN, include }),
+  ]);
+  const orders = [...waiting, ...finished];
+  const canSend = canSendOrders(env);
+  return (
+    <Panel title="Orders" labelledBy="orders">
+      <p className="text-sm leading-relaxed text-muted-foreground">
+        {canSend
+          ? "These go to a pretend broker, because this is the demo. Selling at a stop or target comes later, with the exit monitor."
+          : "Dawn can't place orders yet. Once it can, every order shows here with its status, and the exit monitor sells at each position's stop or target."}
+      </p>
+      {orders.length > 0 && (
+        <ul className="flex flex-col gap-3">
+          {orders.map((o) => (
+            <li key={o.id} className="flex flex-col gap-2 rounded-2xl bg-background/60 px-4 py-3 text-sm" data-testid="order">
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <span className="font-medium">
+                  Buy {o.quantity} {o.symbol} at {money(o.limitCents / 100)} or less
+                </span>
+                <span className="text-muted-foreground">{etWhen(o.startedAt, now)}</span>
+                <span className={`ml-auto ${o.problem && !o.finishedAt ? "text-loss" : ""}`} data-testid="order-status">{orderStatus(o, now)}</span>
+              </div>
+              {o.filledQty > 0 && o.avgFillPrice !== null && (
+                <p className="text-muted-foreground">
+                  Bought {o.filledQty} at {money(o.avgFillPrice)} on average · stop {money(o.stopCents / 100)} · target {money(o.targetCents / 100)}
+                </p>
+              )}
+              {o.problem && <p className={o.finishedAt ? "text-muted-foreground" : "text-loss"}>{o.problem}</p>}
+              {isLost(o, now) && <NotSentForm id={o.id} />}
+              <details>
+                <summary className="cursor-pointer text-muted-foreground">What happened</summary>
+                <ol className="mt-2 flex flex-col gap-1">
+                  {o.events.map((e) => (
+                    <li key={e.id} className="flex flex-wrap gap-x-2">
+                      <span className="text-muted-foreground">{etWhen(e.at, now)}</span>
+                      <span>{e.detail}</span>
+                    </li>
+                  ))}
+                </ol>
+              </details>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Panel>
   );
 }
 

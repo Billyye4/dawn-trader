@@ -4,10 +4,13 @@ import { checkEntry, type EntryRule, type EntryState, type Warning } from "@/lib
 import { dayTradeActivity } from "@/lib/checklist/day-trades";
 import { cents, loadEarnings, loadOrders, marksFor, SUGGESTED_CEILINGS, wholeShares, type RuleMark } from "@/lib/checklist/dry-run";
 import { loadLimits } from "@/lib/checklist/limit-store";
-import { ceilingsFrom, type Ceilings } from "@/lib/checklist/limits";
+import { ceilingsFrom, type Ceilings, type ResolvedLimits } from "@/lib/checklist/limits";
 import { isDemoDatabase } from "@/lib/env";
+import { etDate } from "@/lib/et-date";
+import { ownOrders } from "@/lib/execution/activity";
 import { readKillSwitch } from "@/lib/kill-switch";
 import { getReserve } from "@/lib/reserve";
+import { etToUtc } from "@/lib/worker/schedule";
 
 // Whether a suggestion could be approved right now, and the exact order if so.
 // This is the real checklist against your account as Dawn last read it, not
@@ -70,15 +73,25 @@ export function approvalCeilings(env: { DATABASE_URL: string; DAWN_MAX_ORDER_USD
   return ceilingsFrom(env) ?? (isDemoDatabase(env.DATABASE_URL) ? SUGGESTED_CEILINGS : null);
 }
 
-export async function checkApproval(db: Client, pick: Pick, open: readonly OpenApproval[], ceilings: Ceilings | null, now: Date): Promise<ApprovalCheck> {
-  const no = (rule: string, detail: string): ApprovalCheck => ({ ok: false, rule, detail, warnings: [], marks: [] });
-  if (!isApprovable(pick)) return no("research", "Only the agent's picks that passed the backtest gate can be approved.");
-  const others = open.filter((o) => o.suggestionId !== pick.id);
-  if (others.some((o) => o.symbol === pick.symbol)) return no("openApproval", `You already approved an order for ${pick.symbol}. Withdraw it first.`);
+/** What only the moment of sending can tell. */
+type Moment = { session: EntryState["session"]; symbolTradable: boolean; approval: EntryState["approval"] };
 
-  const [quote, snapshot, screen, watched, reserve, earnings, orders, limits, stopped] = await Promise.all([
-    db.quote.findFirst({ where: { symbol: pick.symbol, ts: { lte: now } }, orderBy: { ts: "desc" } }),
-    db.portfolioSnapshot.findFirst({ where: { ts: { lte: now } }, orderBy: { ts: "desc" }, include: { positions: true } }),
+/** A price and an account reading, either stored or fetched just now. */
+export interface Reading {
+  quote: { last: number; bid: number | null; ask: number | null; at: Date };
+  account: { at: Date; accountValue: number; buyingPower: number; positions: readonly { symbol: string; quantity: number; marketValue: number }[] };
+}
+
+/**
+ * What the checklist needs to know about one pick: the reading, plus the
+ * limits, calendar, screen and orders Dawn has stored. `others` are orders
+ * you've approved that haven't been sent, counted as if they had been.
+ */
+export async function entryFacts(
+  db: Client, pick: Pick, others: readonly OpenApproval[], reading: Reading, now: Date,
+  moment: Moment,
+): Promise<{ state: EntryState; limits: ResolvedLimits; unfinished: string[] }> {
+  const [screen, watched, reserve, earnings, orders, limits, stopped, own] = await Promise.all([
     pick.run.screenRunId === null ? null
       : db.screenResult.findUnique({ where: { screenRunId_symbol: { screenRunId: pick.run.screenRunId, symbol: pick.symbol } }, select: { eligible: true } }),
     db.symbol.findMany({ where: { onWatchlist: true }, select: { symbol: true } }),
@@ -87,39 +100,67 @@ export async function checkApproval(db: Client, pick: Pick, open: readonly OpenA
     loadOrders(db, [{ priceObservedAt: now }]),
     loadLimits(db, now),
     readKillSwitch(db),
+    ownOrders(db, now, reading.account.at, etToUtc(etDate(now), 0), pick.id),
+  ]);
+  const { quote, account } = reading;
+  const waiting = others.map((o) => ({ symbol: o.symbol, quantity: o.quantity, valueCents: o.quantity * o.limitCents }));
+  const total = (rows: readonly { valueCents: number }[]) => rows.reduce((sum, r) => sum + r.valueCents, 0);
+  const uncounted = [...waiting, ...own.uncounted];
+  const activity = dayTradeActivity(orders, now);
+  return {
+    limits,
+    unfinished: own.unfinished,
+    state: {
+      now,
+      killSwitch: stopped.on,
+      ...moment,
+      enabledSessions: { extended: false, overnight: false },
+      allowlist: watched.map((w) => w.symbol),
+      eligible: screen?.eligible === true,
+      earnings: earnings.get(pick.symbol) ?? null,
+      quote: { lastCents: cents(quote.last), bidCents: cents(quote.bid ?? 0), askCents: cents(quote.ask ?? 0), at: quote.at },
+      equityCents: cents(account.accountValue),
+      // Never below zero, which would read as bad data instead of "not enough cash".
+      buyingPowerCents: Math.max(0, cents(account.buyingPower) - total(uncounted)),
+      reserveCents: reserve.amountCents,
+      holdings: [
+        ...account.positions.map((p) => ({ symbol: p.symbol, quantity: wholeShares(p.quantity), marketValueCents: cents(p.marketValue) })),
+        ...uncounted.map((o) => ({ symbol: o.symbol, quantity: o.quantity, marketValueCents: o.valueCents })),
+      ],
+      // Dawn sells nothing yet, so it has no losses to count.
+      last24h: { orders: others.length + own.last24h, orderValueCents: total(waiting) + own.value24hCents, realizedLossCents: 0 },
+      ordersLast10m: own.last10m,
+      autoTrading: { on: false, entriesToday: 0 },
+      dayTrades: { ...activity, boughtToday: [...new Set([...activity.boughtToday, ...waiting.map((o) => o.symbol), ...own.boughtSince])] },
+      soldAtLossLast30d: [],
+    },
+  };
+}
+
+export async function checkApproval(db: Client, pick: Pick, open: readonly OpenApproval[], ceilings: Ceilings | null, now: Date): Promise<ApprovalCheck> {
+  const no = (rule: string, detail: string): ApprovalCheck => ({ ok: false, rule, detail, warnings: [], marks: [] });
+  if (!isApprovable(pick)) return no("research", "Only the agent's picks that passed the backtest gate can be approved.");
+  const others = open.filter((o) => o.suggestionId !== pick.id);
+  if (others.some((o) => o.symbol === pick.symbol)) return no("openApproval", `You already approved an order for ${pick.symbol}. Withdraw it first.`);
+
+  const [quote, snapshot, stopped] = await Promise.all([
+    db.quote.findFirst({ where: { symbol: pick.symbol, ts: { lte: now } }, orderBy: { ts: "desc" } }),
+    db.portfolioSnapshot.findFirst({ where: { ts: { lte: now } }, orderBy: { ts: "desc" }, include: { positions: true } }),
+    readKillSwitch(db),
   ]);
   if (stopped.on) return no("killSwitch", "The kill switch is on.");
   const recent = (at: Date) => now.getTime() - at.getTime() <= MAX_DATA_AGE_MS;
   if (!quote || !recent(quote.ts)) return no("stale", `Dawn has no ${pick.symbol} price from the last 75 minutes. It can be approved after the next refresh.`);
   if (!snapshot || !recent(snapshot.ts)) return no("stale", "Dawn hasn't read your account in the last 75 minutes. It can be approved after the next refresh.");
 
-  const committed = others.reduce((sum, o) => sum + o.quantity * o.limitCents, 0);
-  const activity = dayTradeActivity(orders, now);
-  const state: EntryState = {
-    now,
-    killSwitch: false, // checked above
-    session: "regular", // the sending step waits for it
-    enabledSessions: { extended: false, overnight: false },
-    symbolTradable: true,
-    allowlist: watched.map((w) => w.symbol),
-    eligible: screen?.eligible === true,
-    earnings: earnings.get(pick.symbol) ?? null,
-    quote: { lastCents: cents(quote.last), bidCents: cents(quote.bid ?? 0), askCents: cents(quote.ask ?? 0), at: now }, // its age is checked above
-    equityCents: cents(snapshot.accountValue),
-    // Never below zero, which would read as bad data instead of "not enough cash".
-    buyingPowerCents: Math.max(0, cents(snapshot.buyingPower) - committed),
-    reserveCents: reserve.amountCents,
-    holdings: [
-      ...snapshot.positions.map((p) => ({ symbol: p.symbol, quantity: wholeShares(p.quantity), marketValueCents: cents(p.marketValue) })),
-      ...others.map((o) => ({ symbol: o.symbol, quantity: o.quantity, marketValueCents: o.quantity * o.limitCents })),
-    ],
-    last24h: { orders: others.length, orderValueCents: committed, realizedLossCents: 0 }, // Dawn has placed no orders yet
-    ordersLast10m: 0, // the sending step spaces them out
-    approval: { expiresAt: new Date(now.getTime() + 60_000) },
-    autoTrading: { on: false, entriesToday: 0 },
-    dayTrades: { ...activity, boughtToday: [...new Set([...activity.boughtToday, ...others.map((o) => o.symbol)])] },
-    soldAtLossLast30d: [],
-  };
+  const { state, limits, unfinished } = await entryFacts(
+    db, pick, others, { quote: { ...quote, at: now }, account: { ...snapshot, at: snapshot.ts } }, now, // the price's age is checked above
+    // The sending step waits for regular hours, and for your approval.
+    { session: "regular", symbolTradable: true, approval: { expiresAt: new Date(now.getTime() + 60_000) } },
+  );
+  if (unfinished.includes(pick.symbol)) return no("openOrder", `An order for ${pick.symbol} hasn't finished yet.`);
+  // The sending step also spaces orders out, so this rule can wait for it.
+  state.ordersLast10m = 0;
   const proposal = { symbol: pick.symbol, limitCents: state.quote.askCents || state.quote.lastCents, stopCents: cents(pick.stop), targetCents: cents(pick.target) };
   const result = checkEntry(proposal, state, limits, ceilings);
   const marks = marksFor(result, DEFERRED_RULES);

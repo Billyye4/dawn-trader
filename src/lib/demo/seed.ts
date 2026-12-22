@@ -2,7 +2,7 @@ import type { PrismaClient } from "@/generated/prisma/client";
 import { backfillEarnings } from "@/lib/earnings-history";
 import { FakeProvider } from "@/lib/ingest/fake-provider";
 import { ingestDailyBars, ingestEarnings, ingestPortfolio, ingestQuotes, recordOrders } from "@/lib/ingest/ingest";
-import type { PortfolioInput } from "@/lib/ingest/types";
+import type { BarInput, DateRange, PortfolioInput } from "@/lib/ingest/types";
 import { stopOnUnknownOrders } from "@/lib/kill-switch";
 import { etParts, etToUtc } from "@/lib/worker/schedule";
 
@@ -17,14 +17,19 @@ import { runScreen } from "@/lib/screen/run";
 
 export const DEMO_SYMBOLS = [
   { symbol: "AURORA", name: "Aurora Glassworks (demo)" },
+  // Scaled down to about $25 (CHEAPER), so its sample order is for a few shares and can fill in steps.
+  { symbol: "GRANIT", name: "Granite Ferry (demo)" },
   { symbol: "HALCYN", name: "Halcyon Robotics (demo)" },
   { symbol: "KESTRL", name: "Kestrel Aero (demo)" },
   { symbol: "LANTRN", name: "Lantern Grid (demo)" },
   { symbol: "MERIDN", name: "Meridian Seed Co. (demo)" },
-  // Priced under the $100 order limit, so the sample order in the inbox fits it.
+  // Priced under the $100 order limit, so the second sample order in the inbox fits it.
   { symbol: "YARROW", name: "Yarrow Fields (demo)" },
   { symbol: "ZENITH", name: "Zenith Orchards (demo)" },
 ] as const;
+
+/** The generator starts every stock at $50 or more; this one trades at a fraction of its price. */
+const CHEAPER: Readonly<Record<string, number>> = { GRANIT: 0.3 };
 
 const HOLDINGS = [
   { symbol: "AURORA", quantity: 12 },
@@ -58,6 +63,14 @@ export class DemoProvider extends FakeProvider {
 
   drainCost(): number | null {
     return RUN_COST_USD;
+  }
+
+  // Quotes come from the bars, so this covers both.
+  override async getDailyBars(symbols: string[], range: DateRange): Promise<BarInput[]> {
+    return (await super.getDailyBars(symbols, range)).map((b) => {
+      const by = CHEAPER[b.symbol];
+      return by === undefined ? b : { ...b, open: round2(b.open * by), high: round2(b.high * by), low: round2(b.low * by), close: round2(b.close * by) };
+    });
   }
 
   override async getPortfolio(): Promise<PortfolioInput> {
@@ -136,10 +149,18 @@ export async function seedDemo(db: PrismaClient, now: Date): Promise<{ bars: num
   // The same order turns the kill switch on, so the demo opens stopped.
   await stopOnUnknownOrders(db, new Date(now.getTime() - 30 * 60_000));
 
-  // The demo account already holds the default maximum of 3 stocks. This edit to 4,
-  // in effect since last week, leaves room for the sample order.
+  // The demo account already holds the default maximum of 3 stocks. This edit to 5,
+  // in effect since last week, leaves room for the two sample orders.
   await db.riskLimitChange.create({ data: {
-    key: "maxSymbolsHeld", oldValue: 3, newValue: 4, riskier: true, requestedAt: new Date(now.getTime() - 8 * DAY_MS), effectiveAt: new Date(now.getTime() - 7 * DAY_MS),
+    key: "maxSymbolsHeld", oldValue: 3, newValue: 5, riskier: true, requestedAt: new Date(now.getTime() - 8 * DAY_MS), effectiveAt: new Date(now.getTime() - 7 * DAY_MS),
+  } });
+  // The unknown order above counts as a stock bought today, so two more need a day-trade budget of 3.
+  await db.riskLimitChange.create({ data: {
+    key: "maxDayTrades", oldValue: 2, newValue: 3, riskier: true, requestedAt: new Date(now.getTime() - 8 * DAY_MS), effectiveAt: new Date(now.getTime() - 7 * DAY_MS),
+  } });
+  // And an order that doesn't fill is cancelled after 2 minutes, not 10, so you don't wait long to see it.
+  await db.riskLimitChange.create({ data: {
+    key: "entryOrderMinutes", oldValue: 10, newValue: 2, riskier: false, requestedAt: new Date(now.getTime() - 7 * DAY_MS), effectiveAt: new Date(now.getTime() - 7 * DAY_MS),
   } });
 
   await runScreen(db, { asOf: now });

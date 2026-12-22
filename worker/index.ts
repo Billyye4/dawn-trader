@@ -26,6 +26,8 @@ import { deliverAlerts } from "@/lib/alerts/deliver";
 import { senderFor } from "@/lib/alerts/toast";
 import { approvalCeilings } from "@/lib/approvals/check";
 import { backupFolderFor } from "@/lib/backup/backup";
+import { canSendOrders } from "@/lib/execution/make-broker";
+import { startOrderProcess } from "@/lib/execution/process";
 import { stopOnUnknownOrders } from "@/lib/kill-switch";
 import type { MaintenanceKind } from "@/lib/worker/schedule";
 import { maintenanceTick, tick, type Attempt, type AttemptKey } from "@/lib/worker/tick";
@@ -122,6 +124,8 @@ async function main() {
   let scoreStamp = "";
   const sendAlert = senderFor(env.DATABASE_URL);
   const maintenanceAttempts = new Map<MaintenanceKind, number>();
+  // Only a demo database has a broker, so on yours this process never starts.
+  const orders = canSendOrders(env) ? startOrderProcess(log) : null;
   try {
     while (!stopping) {
       if (existsSync(STOP)) {
@@ -180,6 +184,7 @@ async function main() {
       });
     }
   } finally {
+    await orders?.stop();
     clearInterval(heartbeat);
     beat.tickStartedAt = null;
     beat.stoppedAt = new Date().toISOString();

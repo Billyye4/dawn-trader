@@ -1,9 +1,8 @@
 import type { PrismaClient } from "@/generated/prisma/client";
 
 // The unknown-order check on Today (docs/research/unattended-orders.md).
-// Dawn places no orders before phase 5 and you never trade by hand in the
-// agentic account, so any order there that Dawn didn't place is shown until you
-// mark it seen. The same orders turn the kill switch on (src/lib/kill-switch.ts).
+// You never trade by hand in the agentic account, so any order there that Dawn
+// didn't place is shown until you mark it seen. The same orders turn the kill switch on (src/lib/kill-switch.ts).
 
 /** How many unseen orders the banner lists; the count covers the rest. */
 const SHOWN = 20;

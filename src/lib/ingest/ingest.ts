@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@/generated/prisma/client";
 import { addDays, etDate } from "@/lib/et-date";
+import { brokerOrderRow, linkOwnOrders } from "@/lib/execution/link";
 import { stopOnUnknownOrders } from "@/lib/kill-switch";
 import {
   barSchema,
@@ -280,11 +281,12 @@ export async function ingestPortfolio(
 
 /**
  * Upserts the account's orders by Robinhood's id and returns how many were new
- * and not placed by Dawn. Before phase 5 Dawn places no orders, so every new
- * order counts. A known order only gets its state and last-seen time updated,
- * so marking it seen sticks.
+ * and not placed by Dawn. A known order only gets its state and last-seen time
+ * updated, so marking it seen sticks. A new one that is clearly an order Dawn
+ * is in the middle of sending is linked to it instead of counting.
  */
-export async function recordOrders(db: PrismaClient, orders: OrderInput[], now: Date): Promise<number> {
+export async function recordOrders(db: PrismaClient, orders: (OrderInput & { limitCents?: number | null })[], now: Date): Promise<number> {
+  await linkOwnOrders(db, orders, now);
   let unexpected = 0;
   for (const o of orders) {
     const existing = await db.brokerOrder.findUnique({ where: { brokerId: o.brokerId }, select: { placedByDawn: true } });
@@ -292,7 +294,7 @@ export async function recordOrders(db: PrismaClient, orders: OrderInput[], now: 
       await db.brokerOrder.update({ where: { brokerId: o.brokerId }, data: { state: o.state, lastSeenAt: now } });
       continue;
     }
-    await db.brokerOrder.create({ data: { ...o, firstSeenAt: now, lastSeenAt: now } });
+    await db.brokerOrder.create({ data: brokerOrderRow(o, now) });
     unexpected++;
   }
   return unexpected;

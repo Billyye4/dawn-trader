@@ -14,7 +14,7 @@ export async function main(db: PrismaClient, args: readonly string[], log: (line
     return 1;
   }
   if (args[0] === "--on") {
-    log((await turnOn(db, "terminal", now)) ? "The kill switch is on. No agent run starts until you turn it off in Settings." : "The kill switch was already on.");
+    log((await turnOn(db, "terminal", now)) ? "The kill switch is on. No agent run starts and no order is sent until you turn it off in Settings." : "The kill switch was already on.");
     return 0;
   }
   const s = await readKillSwitch(db);

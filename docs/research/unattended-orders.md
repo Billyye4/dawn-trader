@@ -49,12 +49,12 @@ Dawn already has several of these: a per-order maximum, order-count limits, idem
 3. **Managed-settings lock** (optional, `npm run lock:managed`). This is an admin-only Claude Code settings file that denies the 40 Robinhood tools Dawn never uses: other order types, approval decisions, watchlist, alert, scanner and chart changes, and banking reads. Nothing a user, a project or a command-line flag sets can lift it. It doesn't cover equity orders, which phase 5 needs, and it doesn't stop a stolen sign-in used without Claude. The probe checks that it's installed, current, and in effect on its own.
 
 **Designed for phase 5** (see ARCHITECTURE.md):
-4. The kill switch also cancels Dawn's own unfilled entry orders. It turns on by itself on an unknown order (built), a gate denial in an order run, a result the gate never claimed, or a broker preview that differs from the approved order.
+4. The kill switch also cancels Dawn's own unfilled entry orders (built 2026-12-22, against a pretend broker). It turns on by itself on an unknown order (built), a gate denial in an order run, a result the gate never claimed, a broker preview that differs from the approved order (built), or an order of Dawn's own that it can't find, read or cancel (built).
 5. A price collar: an order's limit price must be within a set percentage of the last trade, for entries and exits.
 6. A short-window throttle: at most a set number of orders in 10 minutes, on top of the 24-hour count.
 7. Hard ceilings from `.env`, read once at startup, that no setting in the app can exceed: maximum order value and maximum daily order value.
 8. Orders Robinhood still holds for approval show as "Waiting for your approval in Robinhood". They're never resubmitted, and they're cancelled when the suggestion expires.
-9. Dawn won't submit orders while its reading of the approval setting is more than a day old.
+9. Dawn won't submit orders while its reading of the approval setting is more than a day old. (Built stricter: the setting is read again right before each order, and nothing is sent if it can't be.)
 
 **Your steps:**
 - Turn on BitLocker.

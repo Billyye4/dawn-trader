@@ -1,0 +1,145 @@
+import type { PortfolioInput, QuoteInput } from "@/lib/ingest/types";
+import type { Fresh, Look, OrderBroker, OrderReading, OrderToSend, Placed, Preview } from "./broker";
+
+// A made-up broker, for tests and the demo. It keeps its orders in memory,
+// reaches no network and holds no money. It can also misbehave in the ways a
+// real one might, so those paths are tested before a real one exists.
+
+export interface Behaviour {
+  /** "yes" books the order, "no" clearly refuses it. */
+  accept?: "yes" | "no";
+  /** What Dawn hears back: the truth, nothing (a timeout), or an answer it can't read. */
+  answer?: "clear" | "lost" | "garbled";
+  /** Shares filled in total after each look at the account; the last one repeats. Default: all of them at once. */
+  fills?: readonly number[];
+  /** Whether a cancel works, is refused, or is accepted and then ignored. */
+  cancel?: "works" | "fails" | "ignored";
+  /** Changes the preview, to test that Dawn notices. */
+  preview?: Partial<Record<keyof Preview, unknown>>;
+}
+
+export interface PretendOrder extends OrderReading {
+  key: string;
+  behaviour: Behaviour;
+  looks: number;
+}
+
+export interface PretendOptions {
+  quote: (symbol: string) => Promise<Omit<QuoteInput, "symbol" | "ts"> | null>;
+  /** The account before any pretend order. */
+  account: () => Promise<Omit<PortfolioInput, "ts" | "orders">>;
+  clock?: () => Date;
+  behave?: (order: OrderToSend) => Behaviour;
+}
+
+const cents = (n: number) => Math.round(n * 100) / 100;
+
+export class PretendBroker implements OrderBroker {
+  readonly name = "pretend";
+  /** Every order that reached it. Public, so a test can count them. */
+  readonly book: PretendOrder[] = [];
+  /** Orders in the account that Dawn didn't place. */
+  readonly foreign: OrderReading[] = [];
+  placeCalls = 0;
+  cancelCalls = 0;
+  private readonly clock: () => Date;
+
+  constructor(private readonly options: PretendOptions) {
+    this.clock = options.clock ?? (() => new Date());
+  }
+
+  private behaviour(order: OrderToSend): Behaviour {
+    return this.options.behave?.(order) ?? {};
+  }
+
+  private async quote(symbol: string): Promise<QuoteInput | null> {
+    const q = await this.options.quote(symbol);
+    return q && { ...q, symbol, ts: this.clock() };
+  }
+
+  private readings(): OrderReading[] {
+    // Only what a broker would show: not the key, nor how this one behaves.
+    const shown = this.book.map((o): OrderReading => ({
+      brokerId: o.brokerId, symbol: o.symbol, side: o.side, quantity: o.quantity, state: o.state, createdAt: o.createdAt,
+      placedAgent: o.placedAgent, agentInitiated: o.agentInitiated, limitCents: o.limitCents, filledQuantity: o.filledQuantity, avgFillPrice: o.avgFillPrice,
+    }));
+    return [...this.foreign, ...shown].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  }
+
+  private async portfolio(): Promise<Fresh["portfolio"]> {
+    const base = await this.options.account();
+    const spent = this.book.reduce((sum, o) => sum + o.filledQuantity * (o.avgFillPrice ?? 0), 0);
+    const positions = base.positions.map((p) => ({ ...p }));
+    for (const o of this.book.filter((b) => b.filledQuantity > 0)) {
+      const price = (await this.quote(o.symbol))?.last ?? o.avgFillPrice ?? 0;
+      const held = positions.find((p) => p.symbol === o.symbol);
+      const paid = o.filledQuantity * (o.avgFillPrice ?? 0);
+      if (!held) {
+        positions.push({ symbol: o.symbol, quantity: o.filledQuantity, avgCost: o.avgFillPrice, marketValue: cents(o.filledQuantity * price) });
+        continue;
+      }
+      const quantity = held.quantity + o.filledQuantity;
+      held.avgCost = held.avgCost === null ? null : (held.avgCost * held.quantity + paid) / quantity;
+      held.quantity = quantity;
+      held.marketValue = cents(quantity * price);
+    }
+    const before = base.positions.reduce((sum, p) => sum + p.marketValue, 0);
+    const after = positions.reduce((sum, p) => sum + p.marketValue, 0);
+    return {
+      ...base, ts: this.clock(), positions, orders: this.readings(),
+      cash: cents(base.cash - spent), buyingPower: Math.max(0, cents(base.buyingPower - spent)), accountValue: cents(base.accountValue - spent + after - before),
+    };
+  }
+
+  async fresh(symbol: string): Promise<Fresh> {
+    const quote = await this.quote(symbol);
+    if (!quote) throw new Error("The pretend broker has no price for this stock.");
+    return { quote, portfolio: await this.portfolio(), tradable: true };
+  }
+
+  async preview(order: OrderToSend): Promise<Preview> {
+    const { symbol, side, type, quantity, limitCents } = order;
+    return { symbol, side, type, quantity, limitCents, ...(this.behaviour(order).preview as Partial<Preview>) };
+  }
+
+  async place(order: OrderToSend): Promise<Placed> {
+    this.placeCalls++;
+    const behaviour = this.behaviour(order);
+    const booked = behaviour.accept !== "no";
+    const brokerId = `pretend-${this.book.length + 1}-${order.key}`;
+    if (booked) {
+      this.book.push({
+        key: order.key, behaviour, looks: 0, brokerId, symbol: order.symbol, side: order.side, quantity: order.quantity, limitCents: order.limitCents,
+        state: "queued", createdAt: this.clock(), placedAgent: "agentic", agentInitiated: true, filledQuantity: 0, avgFillPrice: null,
+      });
+    }
+    if (behaviour.answer === "lost") throw new Error("The pretend broker didn't answer.");
+    if (behaviour.answer === "garbled") return { kind: "accepted" } as Placed;
+    return booked ? { kind: "accepted", brokerId } : { kind: "refused" };
+  }
+
+  async look(symbols: string[]): Promise<Look> {
+    for (const o of this.book) {
+      if (o.state !== "queued" && o.state !== "partially_filled") continue;
+      const fills = o.behaviour.fills ?? [o.quantity as number];
+      const filled = fills[Math.min(o.looks++, fills.length - 1)] ?? 0;
+      if (filled > 0 && o.avgFillPrice === null) {
+        const q = await this.options.quote(o.symbol);
+        // A limit buy fills at the limit or better.
+        o.avgFillPrice = Math.min((o.limitCents as number) / 100, q?.ask ?? q?.last ?? Infinity);
+      }
+      o.filledQuantity = filled;
+      o.state = filled >= (o.quantity as number) ? "filled" : filled > 0 ? "partially_filled" : "queued";
+    }
+    const quotes = (await Promise.all(symbols.map((s) => this.quote(s)))).filter((q) => q !== null);
+    return { orders: this.readings(), quotes };
+  }
+
+  async cancel(brokerId: string): Promise<void> {
+    this.cancelCalls++;
+    const order = this.book.find((o) => o.brokerId === brokerId);
+    if (!order || order.behaviour.cancel === "fails") throw new Error("The pretend broker couldn't cancel it.");
+    if (order.behaviour.cancel === "ignored") return;
+    if (order.state === "queued" || order.state === "partially_filled") order.state = order.filledQuantity > 0 ? "partially_filled_rest_cancelled" : "cancelled";
+  }
+}

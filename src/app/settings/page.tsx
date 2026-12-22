@@ -64,8 +64,8 @@ export default function SettingsPage() {
       <Panel title="Kill switch" labelledBy="kill-switch">
         <p className="text-sm leading-relaxed text-muted-foreground">
           While it&apos;s on, no agent run starts and one already going saves no suggestions. Prices, your portfolio, the
-          unknown-order check and backups carry on. Dawn turns it on by itself if an order it didn&apos;t place shows up. To
-          turn it on, use the red button at the top of any page.
+          unknown-order check and backups carry on, and any buy order still waiting to fill is cancelled. Dawn turns it on by
+          itself if an order it didn&apos;t place shows up, or if something unexpected happens while sending one. To turn it on, use the red button at the top of any page.
         </p>
         <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}>
           <KillSwitchState />
@@ -131,7 +131,7 @@ async function KillSwitchState() {
   const s = await readKillSwitch(db);
   if (s.on && s.since === null) return <p role="alert" className="rounded-2xl bg-loss/12 px-4 py-3 text-sm">{SOURCE_TEXT.unreadable}</p>;
   const [pin, history] = await Promise.all([pinStatus(db, now), db.killSwitchChange.findMany({ orderBy: { id: "desc" }, take: 10 })]);
-  const by: Record<string, string> = { you: "by you", terminal: "from a terminal", "unknown-order": "by Dawn, for an order it didn't place" };
+  const by: Record<string, string> = { you: "by you", terminal: "from a terminal", "unknown-order": "by Dawn, for an order it didn't place", "order-problem": "by Dawn, for a problem with an order" };
   return (
     <div className="flex flex-col gap-4">
       <p className="text-sm" data-testid="kill-switch-state">
@@ -193,6 +193,7 @@ const AFFIX: Record<Unit, { prefix?: string; suffix?: string }> = {
   ratio: { suffix: "to 1" },
   count: {},
   days: { suffix: "days" },
+  minutes: { suffix: "minutes" },
   seconds: { suffix: "seconds" },
 };
 

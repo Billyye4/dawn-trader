@@ -64,7 +64,7 @@ export function KillSwitchButton({ on, detail }: { on: boolean; detail: string |
         ) : (
           <>
             <p className="mt-2 leading-relaxed text-muted-foreground">
-              No agent run starts, and one already going saves no suggestions. Prices, your portfolio and backups keep
+              No agent run starts, and one already going saves no suggestions. Any buy still waiting to fill is cancelled. Prices, your portfolio and backups keep
               updating. Turning it off again needs your PIN.
             </p>
             <form action={action} className="mt-3">
