@@ -8,12 +8,12 @@ import { orderSchema, portfolioSchema, quoteSchema, symbolSchema } from "@/lib/i
 
 const wholeCents = z.number().int().positive();
 
-/** The exact order. Always a limit buy, in whole shares, for the day. */
+/** The exact order. Always a limit order, in whole shares, for the day. */
 export interface OrderToSend {
   /** The same for every try at this order. */
   key: string;
   symbol: string;
-  side: "buy";
+  side: "buy" | "sell";
   type: "limit";
   quantity: number;
   limitCents: number;

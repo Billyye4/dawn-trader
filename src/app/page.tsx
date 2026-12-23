@@ -6,6 +6,7 @@ import { AreaLine } from "@/components/charts/AreaLine";
 import { Empty, Panel, pnlClass } from "@/components/screen";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
+import { canSendOrders } from "@/lib/execution/make-broker";
 import { DOLLAR_SOURCE_LABEL, loadDollarScores, sampleNote, type DollarScores } from "@/lib/agent/dollars";
 import { POLICIES } from "@/lib/agent/policy";
 import { pretendLabel } from "@/lib/agent/pretend-amount";
@@ -16,7 +17,7 @@ import { ago, cost, etLongDate, etWhen, money, signedMoney, signedPercent } from
 import { approvalCeilings } from "@/lib/approvals/check";
 import { timeLeft } from "@/lib/approvals/expiry";
 import { loadWaiting, type InboxItem } from "@/lib/approvals/inbox";
-import { readKillSwitch, SOURCE_TEXT, type KillSwitch } from "@/lib/kill-switch";
+import { exitsText, readKillSwitch, SOURCE_TEXT, type KillSwitch } from "@/lib/kill-switch";
 import { cycleGoal, getReserve, reserveStatus, type CycleGoal, type ReserveStatus } from "@/lib/reserve";
 import { heartbeatFileFor, readHeartbeat, workerState, type WorkerState } from "@/lib/worker/heartbeat";
 import { etParts } from "@/lib/worker/schedule";
@@ -67,11 +68,13 @@ function StoppedAlert({ stopped, now }: { stopped: KillSwitch; now: Date }) {
       <OctagonAlert aria-hidden="true" className="mt-0.5 size-[18px] shrink-0 text-loss" />
       <div className="flex flex-col gap-1">
         <h2 id="stopped-alert" className="font-medium">
-          Dawn is stopped{stopped.since ? ` since ${etWhen(stopped.since, now)}` : ""}
+          {stopped.exitsHalted ? "Everything is halted" : "Dawn is stopped"}{stopped.since ? ` since ${etWhen(stopped.since, now)}` : ""}
         </h2>
         <p className="text-sm text-muted-foreground">
-          {stopped.source && SOURCE_TEXT[stopped.source]} No agent run starts and no order is sent until you turn the kill switch off in{" "}
-          <Link className="underline" href="/settings#kill-switch">Settings</Link>. Prices, your portfolio and backups carry on.
+          {stopped.source && SOURCE_TEXT[stopped.source]} No agent run starts and nothing is bought until you turn the kill switch off in{" "}
+          <Link className="underline" href="/settings#kill-switch">Settings</Link>.{" "}
+          {exitsText(stopped, canSendOrders(env))}{" "}
+          Prices, your portfolio and backups carry on.
         </p>
       </div>
     </section>

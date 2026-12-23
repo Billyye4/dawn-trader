@@ -15,7 +15,7 @@ vi.mock("@/lib/db", () => ({
 vi.mock("@/lib/security/action-guard", () => ({ assertSession: mocks.assertSession, SessionError: mocks.SessionError }));
 vi.mock("next/cache", () => ({ refresh: mocks.refresh }));
 vi.mock("@/lib/alerts/toast", () => ({ senderFor: () => mocks.send }));
-import { stopNow } from "@/app/actions";
+import { haltNow, stopNow } from "@/app/actions";
 import { saveAlerts, sendTestAlert, turnKillSwitchOff } from "@/app/settings/actions";
 import { ALERT_TEXT } from "@/lib/alerts/kinds";
 import { loadPreferences } from "@/lib/alerts/preferences";
@@ -54,6 +54,7 @@ describe("without a valid session", () => {
     expect((await readKillSwitch(db)).on).toBe(true);
     await db.killSwitchChange.deleteMany();
     expect(await stopNow()).toEqual(denied);
+    expect(await haltNow()).toEqual(denied);
     expect((await readKillSwitch(db)).on).toBe(false);
     expect(await db.alertPreference.count()).toBe(0);
     expect(mocks.send).not.toHaveBeenCalled();
@@ -107,5 +108,16 @@ describe("alert settings", () => {
     expect(mocks.send).toHaveBeenCalledWith(ALERT_TEXT.test);
     mocks.send.mockResolvedValue({ shown: false, error: "Notifications are turned off in Windows." });
     expect(await sendTestAlert()).toEqual({ ok: false, message: "Notifications are turned off in Windows." });
+  });
+});
+
+describe("Halt everything", () => {
+  it("needs no PIN, works with the switch already on, and never looks as if it worked when it didn't", async () => {
+    await turnOn(db, "you", NOW);
+    expect(await haltNow()).toEqual({ ok: true, message: "Everything is halted. Your stocks aren't protected." });
+    expect(await readKillSwitch(db)).toMatchObject({ on: true, exitsHalted: true });
+    expect(mocks.refresh).toHaveBeenCalled();
+    mocks.holder.db = { killSwitchChange: { findFirst: async () => { throw new Error("locked"); } } };
+    expect(await haltNow()).toMatchObject({ ok: false, message: expect.stringContaining("may still sell") });
   });
 });

@@ -6,7 +6,7 @@ import type { PrismaClient } from "@/generated/prisma/client";
 import { acknowledgeOrders } from "@/lib/dashboard/orders";
 import { ingestPortfolio } from "@/lib/ingest/ingest";
 import type { MarketDataProvider } from "@/lib/ingest/types";
-import { readKillSwitch, SOURCE_TEXT, stopOnUnknownOrders, turnOff, turnOn } from "@/lib/kill-switch";
+import { exitsText, haltEverything, readKillSwitch, SOURCE_TEXT, stopOnUnknownOrders, turnOff, turnOn } from "@/lib/kill-switch";
 import { setFirstPin } from "@/lib/security/pin";
 import { main as terminal } from "../scripts/kill-switch";
 import { testDb } from "./helpers/db";
@@ -33,9 +33,9 @@ beforeEach(async () => {
 
 describe("turning it on", () => {
   it("starts off, turns on at once with no PIN, and remembers when and who", async () => {
-    expect(await readKillSwitch(db)).toEqual({ on: false, since: null, source: null });
+    expect(await readKillSwitch(db)).toEqual({ on: false, since: null, source: null, exitsHalted: false });
     expect(await turnOn(db, "you", NOW)).toBe(true);
-    expect(await readKillSwitch(db)).toEqual({ on: true, since: NOW, source: "you" });
+    expect(await readKillSwitch(db)).toEqual({ on: true, since: NOW, source: "you", exitsHalted: false });
   });
 
   it("does nothing when it's already on, so the first time and reason stay", async () => {
@@ -45,8 +45,36 @@ describe("turning it on", () => {
     expect(await rows()).toHaveLength(1);
   });
 
+  it("\"Halt everything\" adds to a switch that's off or already on, once, and turning it on again doesn't undo it", async () => {
+    expect(await haltEverything(db, "you", NOW)).toBe(true);
+    expect(await readKillSwitch(db)).toMatchObject({ on: true, source: "you", exitsHalted: true });
+    expect(await haltEverything(db, "terminal", NOW)).toBe(false);
+    expect(await turnOn(db, "order-problem", NOW)).toBe(false);
+    expect(await readKillSwitch(db)).toMatchObject({ exitsHalted: true });
+    await db.killSwitchChange.deleteMany();
+    await turnOn(db, "unknown-order", NOW);
+    expect(await haltEverything(db, "you", NOW)).toBe(true);
+    expect(await readKillSwitch(db)).toMatchObject({ on: true, exitsHalted: true });
+  });
+
+  it("says what happens to sales only where Dawn can sell", () => {
+    expect(exitsText({ exitsHalted: false }, true)).toMatch(/still sells/);
+    expect(exitsText({ exitsHalted: true }, true)).toMatch(/aren't protected/);
+    expect(exitsText({ exitsHalted: true }, false)).toBe("");
+  });
+
+  it("the terminal can halt everything too, and says so", async () => {
+    const lines: string[] = [];
+    expect(await terminal(db, ["--halt"], (l) => lines.push(l), NOW)).toBe(0);
+    expect(await terminal(db, ["--halt"], (l) => lines.push(l), NOW)).toBe(0);
+    expect(await terminal(db, [], (l) => lines.push(l), NOW)).toBe(0);
+    expect(lines).toEqual([expect.stringContaining("Everything is halted"), "Everything was already halted.", expect.stringMatching(/is ON.*Everything is halted/)]);
+    expect(await terminal(db, ["--halt", "--on"], () => {}, NOW)).toBe(1);
+    expect(await db.killSwitchChange.count()).toBe(1);
+  });
+
   it("counts as on when it can't be read, or a stored reason makes no sense", async () => {
-    expect(await readKillSwitch(broken)).toEqual({ on: true, since: null, source: "unreadable" });
+    expect(await readKillSwitch(broken)).toEqual({ on: true, since: null, source: "unreadable", exitsHalted: true });
     await db.killSwitchChange.create({ data: { at: NOW, on: true, source: "nonsense" } });
     expect(await readKillSwitch(db)).toMatchObject({ on: true, source: "unreadable" });
   });

@@ -1,0 +1,60 @@
+import type { PrismaClient } from "@/generated/prisma/client";
+import { isDemoDatabase } from "@/lib/env";
+import { etDate } from "@/lib/et-date";
+
+// Prices that move, for the demo's exit monitor. Two stocks "bought" days ago
+// head for their stop and their target, and the sample buy dips under its stop
+// right after it fills, to show that it isn't sold on the day it was bought.
+// Only a demo database ever gets these made-up prices.
+
+const DAY_MS = 86_400_000;
+const SECOND = 1000;
+
+/** Where each stock starts and ends up, as a share of its price when the demo was built. */
+const MOVES = {
+  AURORA: { stop: 0.97, target: 1.08, end: 0.965, startAfter: 45 * SECOND, takes: 45 * SECOND },
+  LANTRN: { stop: 0.94, target: 1.03, end: 1.035, startAfter: 75 * SECOND, takes: 60 * SECOND },
+} as const;
+/** The approvable pick that fills (agent-seed.ts). Its stop is 4% down, and twice that would count as severe. */
+const DIPS = { symbol: "GRANIT", end: 0.95, startAfter: 20 * SECOND, takes: 30 * SECOND };
+
+const cents = (n: number) => Math.round(n * 100);
+
+/** Buys Dawn "made" 9 and 6 days ago, for two of the demo account's holdings. */
+export async function seedDemoEntries(db: PrismaClient, now: Date): Promise<void> {
+  const snapshot = await db.portfolioSnapshot.findFirst({ orderBy: { ts: "desc" }, include: { positions: true } });
+  for (const [i, [symbol, move]] of Object.entries(MOVES).entries()) {
+    const position = snapshot?.positions.find((p) => p.symbol === symbol);
+    const quote = await db.quote.findFirst({ where: { symbol }, orderBy: { ts: "desc" } });
+    if (!position || !quote) continue;
+    const at = new Date(now.getTime() - (9 - 3 * i) * DAY_MS);
+    const price = position.avgCost ?? quote.last;
+    const order = await db.order.create({ data: {
+      key: `demo-buy-${symbol}`, symbol, side: "buy", quantity: position.quantity, limitCents: cents(price), stopCents: cents(quote.last * move.stop), targetCents: cents(quote.last * move.target),
+      switchId: 0, status: "filled", startedAt: at, cancelAfter: at, finishedAt: at, filledQty: position.quantity, avgFillPrice: price,
+    } });
+    await db.orderEvent.create({ data: { orderId: order.id, at, status: "filled", filledQty: order.quantity, detail: "Demo: bought before the demo started." } });
+  }
+}
+
+/** How far along a move is, 0 to 1. */
+const along = (since: number, { startAfter, takes }: { startAfter: number; takes: number }) => Math.min(1, Math.max(0, (since - startAfter) / takes));
+
+/** Moves the demo's prices one step, as of `now`. Returns a function to call before each pass. */
+export function demoMarket(db: PrismaClient, env: { DATABASE_URL: string }, started: Date): (now: Date) => Promise<void> {
+  const from = new Map<string, number>();
+  const set = async (symbol: string, factor: number, now: Date) => {
+    const quote = await db.quote.findFirst({ where: { symbol }, orderBy: { ts: "desc" } });
+    if (!quote) return;
+    if (!from.has(symbol)) from.set(symbol, quote.last);
+    const last = cents(from.get(symbol)! * factor) / 100;
+    if (last === quote.last || now <= quote.ts) return;
+    await db.quote.create({ data: { symbol, ts: now, last, bid: cents(last - 0.01) / 100, ask: cents(last + 0.01) / 100, previousClose: quote.previousClose, fetchedAt: now } });
+  };
+  return async (now) => {
+    if (!isDemoDatabase(env.DATABASE_URL)) return;
+    for (const [symbol, move] of Object.entries(MOVES)) await set(symbol, 1 + (move.end - 1) * along(now.getTime() - started.getTime(), move), now);
+    const bought = await db.order.findFirst({ where: { symbol: DIPS.symbol, side: "buy", status: "filled" }, orderBy: { id: "desc" } });
+    if (bought?.finishedAt && etDate(bought.startedAt) === etDate(now)) await set(DIPS.symbol, 1 + (DIPS.end - 1) * along(now.getTime() - bought.finishedAt.getTime(), DIPS), now);
+  };
+}

@@ -7,6 +7,7 @@ import { stopOnUnknownOrders } from "@/lib/kill-switch";
 import { etParts, etToUtc } from "@/lib/worker/schedule";
 
 import { seedAgentDemo } from "./agent-seed";
+import { seedDemoEntries } from "./market";
 import { runScreen } from "@/lib/screen/run";
 
 // Demo data for `npm run demo`: made-up companies with generated prices, run
@@ -165,6 +166,8 @@ export async function seedDemo(db: PrismaClient, now: Date): Promise<{ bars: num
 
   await runScreen(db, { asOf: now });
   await seedAgentDemo(db, now);
+  // Two of the holdings count as Dawn's own, so the exit monitor has something to sell. The third doesn't.
+  await seedDemoEntries(db, now);
 
   return { bars: await db.bar.count(), snapshots: await db.portfolioSnapshot.count() };
 }

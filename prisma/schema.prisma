@@ -388,10 +388,11 @@ model SecurityEvent {
 // The kill switch (src/lib/kill-switch.ts): every change, appended and never
 // edited. The newest row is the switch's state; no rows means off.
 model KillSwitchChange {
-  id     Int      @id @default(autoincrement())
-  at     DateTime
-  on     Boolean
-  source String // "you", "terminal", "unknown-order" or "order-problem"
+  id         Int      @id @default(autoincrement())
+  at         DateTime
+  on         Boolean
+  source     String // "you", "terminal", "unknown-order" or "order-problem"
+  haltsExits Boolean  @default(false) // "Halt everything": Dawn doesn't sell at a stop or target either
 }
 
 // Windows alerts (src/lib/alerts/): one row per event, whatever happens to it,
@@ -446,21 +447,24 @@ model PracticeAnswer {
   suggestion   Suggestion @relation(fields: [suggestionId], references: [id], onDelete: Restrict)
 }
 
-// A buy order Dawn sent, or tried to send, for one approved suggestion
-// (src/lib/execution/). The row is written before anything is sent, so a crash
-// can't lose track of an order, and suggestionId is unique, so a suggestion can
-// never have a second one. Never deleted.
+// An order Dawn sent, or tried to send (src/lib/execution/): a buy for one
+// approved suggestion, or a sale of the shares a buy got. The row is written
+// before anything is sent, so a crash can't lose track of an order. suggestionId
+// is unique, so a suggestion can never have a second buy. Never deleted.
 model Order {
   id           Int       @id @default(autoincrement())
-  suggestionId Int       @unique
+  suggestionId Int?      @unique // the suggestion a buy came from; null for a sale
+  entryId      Int? // the buy whose shares a sale sells; null for a buy
+  attempt      Int? // 1 for the first try at selling them, 2 for the next; null for a buy
+  reason       String? // why Dawn sells: "stop" or "target"; null for a buy
   key          String    @unique // the same for every try at this order, for brokers that refuse a repeated key
   symbol       String
-  side         String // "buy"; sales come with the exit monitor
+  side         String // "buy" or "sell"
   quantity     Int
   limitCents   Int
   stopCents    Int
   targetCents  Int
-  switchId     Int // the approval's switchId: any later kill switch change cancels what's unfilled
+  switchId     Int // a buy's approval's switchId: any later kill switch change cancels what's unfilled. A sale ignores it
   status       String // see src/lib/execution/state.ts
   brokerId     String?   @unique // the broker's order id, once known
   startedAt    DateTime // written just before sending
@@ -474,9 +478,13 @@ model Order {
   finishedAt   DateTime?
   problem      String? // the last thing that went wrong, if any; each new one also turns the kill switch on
   problemAt    DateTime?
-  suggestion   Suggestion   @relation(fields: [suggestionId], references: [id], onDelete: Restrict)
+  suggestion   Suggestion?  @relation(fields: [suggestionId], references: [id], onDelete: Restrict)
+  entry        Order?       @relation("sales", fields: [entryId], references: [id], onDelete: Restrict)
+  sales        Order[]      @relation("sales")
+  exitCheck    ExitCheck?
   events       OrderEvent[]
 
+  @@unique([entryId, attempt])
   @@index([finishedAt])
   @@index([startedAt])
 }
@@ -494,12 +502,26 @@ model OrderEvent {
   @@index([orderId, id])
 }
 
-// Every approval Dawn refused, and every approved order it couldn't send yet,
-// with the rule that stopped it. Appended, never edited.
+// The exit monitor's last look at each stock Dawn bought (src/lib/execution/exits.ts).
+// One row per buy, overwritten each time.
+model ExitCheck {
+  entryId   Int       @id
+  checkedAt DateTime? // the last time a current price was compared with the stop and target
+  lastCents Int? // that price
+  dueSince  DateTime? // when the shares should first have been sold; null while nothing is due
+  rule      String? // what the last look found, e.g. "crossed" (not reached yet) or "sameDay"; null once a sale was sent
+  detail    String? // the same in words, when something holds the sale up
+  updatedAt DateTime
+  entry     Order     @relation(fields: [entryId], references: [id], onDelete: Restrict)
+}
+
+// Every approval Dawn refused, and every approved order or sale it couldn't
+// send yet, with the rule that stopped it. Appended, never edited.
 model RiskEvent {
   id           Int      @id @default(autoincrement())
   ts           DateTime
   suggestionId Int?
+  orderId      Int? // for a sale: the buy whose shares it would sell
   rule         String
   detail       String
 

@@ -102,10 +102,13 @@ async function seedWaiting(db: PrismaClient, now: Date, key: string, benchmark: 
   }
 }
 
-/** How the pretend broker treats the demo's orders: filled in two steps, except for the pick that never fills. */
+/**
+ * How the pretend broker treats the demo's orders: filled in two steps, except for the pick that never fills. The
+ * first try at each sale doesn't fill either, so it's cancelled after a minute and sent again at the new price.
+ */
 export async function demoBehaviour(db: PrismaClient, env: { DATABASE_URL: string }): Promise<((order: OrderToSend) => Behaviour) | undefined> {
   if (!isDemoDatabase(env.DATABASE_URL)) return undefined;
   const picks = await db.suggestion.findMany({ where: { run: { scheduleKey: { endsWith: NEVER_FILLS } } }, select: { symbol: true } });
   const never = new Set(picks.map((p) => p.symbol));
-  return ({ symbol, quantity }) => ({ fills: never.has(symbol) ? [0] : [0, Math.ceil(quantity / 2), quantity] });
+  return ({ symbol, quantity, side, key }) => ({ fills: (side === "buy" ? never.has(symbol) : key.endsWith("-1")) ? [0] : [0, Math.ceil(quantity / 2), quantity] });
 }

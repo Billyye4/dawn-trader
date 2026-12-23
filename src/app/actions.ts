@@ -4,7 +4,7 @@ import { refresh } from "next/cache";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { acknowledgeOrders } from "@/lib/dashboard/orders";
-import { turnOn } from "@/lib/kill-switch";
+import { haltEverything, turnOn } from "@/lib/kill-switch";
 import { assertSession, SessionError } from "@/lib/security/action-guard";
 
 // Marks orders Dawn didn't place as seen, from the alert on Today. Like every
@@ -32,6 +32,23 @@ export async function stopNow(): Promise<StopState> {
   }
   refresh();
   return { ok: true, message: "The kill switch is on." };
+}
+
+/** "Halt everything": also stops selling at a stop or target. At once and with no PIN, whether or not the switch is already on. */
+export async function haltNow(): Promise<StopState> {
+  try {
+    await assertSession();
+  } catch (err) {
+    if (err instanceof SessionError) return { ok: false, message: err.message };
+    throw err;
+  }
+  try {
+    await haltEverything(db, "you", new Date());
+  } catch {
+    return { ok: false, message: "It couldn't be saved, so Dawn may still sell. Stop the worker instead: npm run worker:task -- -Stop" };
+  }
+  refresh();
+  return { ok: true, message: "Everything is halted. Your stocks aren't protected." };
 }
 
 const acknowledgeInput = z.array(z.coerce.number().int().positive()).min(1).max(50);

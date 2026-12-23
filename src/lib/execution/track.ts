@@ -4,6 +4,7 @@ import { ingestPortfolio, recordOrders } from "@/lib/ingest/ingest";
 import { readKillSwitch, stopOnUnknownOrders } from "@/lib/kill-switch";
 import { checkPin } from "@/lib/security/pin";
 import { freshSchema, lookSchema, type Look, type OrderBroker, type OrderReading } from "./broker";
+import { symbolsToSell } from "./entries";
 import { advance, note, stopForProblem } from "./record";
 import { step } from "./state";
 
@@ -22,17 +23,24 @@ const TEXT = {
   unread: "Dawn hasn't been able to read this order for 5 minutes.",
   uncancelled: "Dawn asked to cancel this order 5 minutes ago, and it's still open.",
   different: "The order in the account isn't the one Dawn sent.",
-  price: "The order filled above its price limit.",
+  boughtAbove: "The order filled above its price limit.",
+  soldBelow: "The sale filled below its price limit.",
 } as const;
 
 /** Why an open order should be cancelled now, or null. */
 async function reasonToCancel(db: PrismaClient, order: Order, quotes: Look["quotes"], now: Date): Promise<string | null> {
+  if (order.side === "sell") {
+    // The kill switch doesn't stop sales at a stop or target. "Halt everything" does.
+    if ((await readKillSwitch(db)).exitsHalted) return "You halted everything.";
+    return now >= order.cancelAfter ? "It didn't fill in time." : null;
+  }
   if ((await readKillSwitch(db)).on || (await latestSwitchId(db)) !== order.switchId) return "The kill switch was turned on.";
-  const approval = await db.approval.findUnique({ where: { suggestionId: order.suggestionId } });
+  const approval = order.suggestionId === null ? null : await db.approval.findUnique({ where: { suggestionId: order.suggestionId } });
   if (!approval || approval.withdrawnAt) return "You withdrew your approval.";
   const quote = quotes.find((q) => q.symbol === order.symbol);
   if (quote && Math.round(quote.last * 100) <= order.stopCents) return "The price reached the stop.";
   if (now >= order.cancelAfter) return "It didn't fill in time.";
+  if ((await symbolsToSell(db)).includes(order.symbol)) return "Dawn is selling this stock.";
   return null;
 }
 
@@ -41,7 +49,7 @@ const shares = (n: number) => `${n} ${n === 1 ? "share" : "shares"}`;
 function describe(order: Order, status: string, filled: number): string {
   if (status === "filled") return `Filled: ${shares(filled)}.`;
   if (status === "rejected") return "The broker rejected the order.";
-  if (status === "cancelled") return filled > 0 ? `Cancelled after ${filled} of ${shares(order.quantity)} filled.` : "Cancelled. Nothing was bought.";
+  if (status === "cancelled") return filled > 0 ? `Cancelled after ${filled} of ${shares(order.quantity)} filled.` : `Cancelled. Nothing was ${order.side === "sell" ? "sold" : "bought"}.`;
   return `${filled} of ${shares(order.quantity)} filled so far.`;
 }
 
@@ -58,7 +66,7 @@ export async function followOrders(db: PrismaClient, broker: OrderBroker, clock:
     await advance(db, order, { status: "unknown", detail: "Dawn stopped while sending this. It's looking for the order in the account, and won't send it again." }, clock());
   }
   const changed = new Map<number, string>();
-  let bought = false;
+  let traded = false;
   // A second look right after a cancel, so it usually shows at once.
   for (let pass = 0; pass < 2; pass++) {
     const waiting = await db.order.findMany({ where: { finishedAt: null }, orderBy: { id: "asc" } });
@@ -85,13 +93,13 @@ export async function followOrders(db: PrismaClient, broker: OrderBroker, clock:
       } else {
         const result = await apply(db, order, reading, now);
         if (result.changed) changed.set(id, result.order.status);
-        bought ||= result.order.filledQty > order.filledQty;
+        traded ||= result.order.filledQty > order.filledQty;
         if (result.order.finishedAt === null && pass === 0) cancelled = (await cancelIfNeeded(db, broker, result.order, look.quotes, now)) || cancelled;
       }
     }
     if (!cancelled) break;
   }
-  if (bought) await saveAccount(db, broker, clock);
+  if (traded) await saveAccount(db, broker, clock);
   return [...changed].map(([orderId, status]) => ({ orderId, status }));
 }
 
@@ -118,7 +126,12 @@ async function apply(db: PrismaClient, order: Order, reading: OrderReading, now:
   if (reading.symbol !== order.symbol || reading.side !== order.side || reading.quantity !== order.quantity || (reading.limitCents !== null && reading.limitCents !== order.limitCents)) {
     return problem(TEXT.different);
   }
-  if (reading.filledQuantity > 0 && reading.avgFillPrice !== null && reading.avgFillPrice * 100 > order.limitCents + 0.5) await stopForProblem(db, order.id, TEXT.price, now);
+  if (reading.filledQuantity > 0 && reading.avgFillPrice !== null) {
+    const got = reading.avgFillPrice * 100;
+    if (order.side === "sell" ? got < order.limitCents - 0.5 : got > order.limitCents + 0.5) {
+      await stopForProblem(db, order.id, order.side === "sell" ? TEXT.soldBelow : TEXT.boughtAbove, now);
+    }
+  }
   const next = step({ status: order.status as "open", quantity: order.quantity, filledQty: order.filledQty }, reading);
   if (next.kind === "problem") return problem(next.detail);
   if (next.kind === "same") return { order, changed: false };
@@ -172,7 +185,8 @@ export async function settleNotSent(db: PrismaClient, orderId: number, pin: unkn
   const check = await checkPin(db, pin, now);
   if (!check.ok) return { ok: false, message: check.reason === "none" ? "Set a PIN first, in Settings > Risk limits." : check.message };
   const done = await advance(db, order, { status: "not-sent", detail: "You checked: it isn't in the account." }, now);
-  return done ? { ok: true, message: "Saved. The kill switch stays on until you turn it off in Settings." } : gone;
+  if (!done) return gone;
+  return { ok: true, message: `Saved. ${order.side === "sell" ? "Dawn checks this stock's stop and target again. " : ""}The kill switch stays on until you turn it off in Settings.` };
 }
 
 /** Whether Dawn has given up looking for this order and needs you. */

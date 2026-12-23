@@ -13,9 +13,11 @@ import { loadLimitChanges } from "@/lib/checklist/limit-store";
 import { ceilingsFrom, DEFAULT_LIMITS, resolveLimits } from "@/lib/checklist/limits";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
-import { etWhen } from "@/lib/format";
+import { ownSales } from "@/lib/execution/activity";
+import { canSendOrders } from "@/lib/execution/make-broker";
+import { etWhen, money } from "@/lib/format";
 import { readPretendCents } from "@/lib/agent/pretend-cookie";
-import { readKillSwitch, SOURCE_TEXT } from "@/lib/kill-switch";
+import { exitsText, readKillSwitch, SOURCE_TEXT } from "@/lib/kill-switch";
 import { getReserve } from "@/lib/reserve";
 import { pinStatus } from "@/lib/security/pin";
 import { AlertsForm, type AlertRow } from "./AlertsForm";
@@ -135,7 +137,7 @@ async function KillSwitchState() {
   return (
     <div className="flex flex-col gap-4">
       <p className="text-sm" data-testid="kill-switch-state">
-        {s.on ? <><strong className="font-medium text-loss">On</strong> since {etWhen(s.since!, now)}. {SOURCE_TEXT[s.source!]}</> : <><strong className="font-medium">Off</strong>.</>}
+        {s.on ? <><strong className="font-medium text-loss">{s.exitsHalted ? "On, everything halted," : "On"}</strong> since {etWhen(s.since!, now)}. {SOURCE_TEXT[s.source!]} {exitsText(s, canSendOrders(env))}</> : <><strong className="font-medium">Off</strong>.</>}
       </p>
       {s.on && <KillSwitchForm pinSet={pin.set} />}
       {history.length > 0 && (
@@ -145,7 +147,7 @@ async function KillSwitchState() {
             {history.map((h) => (
               <li key={h.id} className="flex flex-wrap gap-x-2">
                 <span className="text-muted-foreground">{etWhen(h.at, now)}</span>
-                <span>Turned {h.on ? "on" : "off"} {by[h.source] ?? h.source}</span>
+                <span>{h.haltsExits ? "Everything halted" : `Turned ${h.on ? "on" : "off"}`} {by[h.source] ?? h.source}</span>
               </li>
             ))}
           </ul>
@@ -200,11 +202,12 @@ const AFFIX: Record<Unit, { prefix?: string; suffix?: string }> = {
 async function RiskLimits() {
   await connection();
   const now = new Date();
-  const [changes, pin, snapshot, orders] = await Promise.all([
+  const [changes, pin, snapshot, orders, sold] = await Promise.all([
     loadLimitChanges(db),
     pinStatus(db, now),
     db.portfolioSnapshot.findFirst({ orderBy: { ts: "desc" }, include: { positions: true } }),
     db.brokerOrder.findMany({ where: { createdAt: { gte: new Date(now.getTime() - 12 * 86_400_000) } }, select: { symbol: true, side: true, state: true, createdAt: true } }),
+    ownSales(db, now, now),
   ]);
   const current = currentValues(changes, now);
   const resolved = resolveLimits(effectiveOverrides(changes, now));
@@ -218,7 +221,7 @@ async function RiskLimits() {
     maxSymbolsHeld: held === null ? "No account snapshot yet." : `Now: ${held} held.`,
     maxDayTrades: `Now: ${dayTradeActivity(orders, now).count} in the last 5 trading days.`,
     maxOrdersPer24h: `Now: ${ordersDay} in the agentic account in the last 24 hours.`,
-    maxDailyLossBps: "Realized losses are tracked once Dawn places orders (phase 5).",
+    maxDailyLossBps: `Now: ${money(sold.lost24hCents / 100)} lost on Dawn's sales in the last 24 hours.`,
   };
   const capped = (key: LimitKey) =>
     ceilings && (key === "maxOrderCents" || key === "autoMaxOrderCents") && current[key] > ceilings.maxOrderCents

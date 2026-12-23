@@ -68,12 +68,19 @@ export class PretendBroker implements OrderBroker {
 
   private async portfolio(): Promise<Fresh["portfolio"]> {
     const base = await this.options.account();
-    const spent = this.book.reduce((sum, o) => sum + o.filledQuantity * (o.avgFillPrice ?? 0), 0);
+    // Below zero once sales bring in more than buys cost.
+    const spent = this.book.reduce((sum, o) => sum + (o.side === "sell" ? -1 : 1) * o.filledQuantity * (o.avgFillPrice ?? 0), 0);
     const positions = base.positions.map((p) => ({ ...p }));
     for (const o of this.book.filter((b) => b.filledQuantity > 0)) {
       const price = (await this.quote(o.symbol))?.last ?? o.avgFillPrice ?? 0;
       const held = positions.find((p) => p.symbol === o.symbol);
       const paid = o.filledQuantity * (o.avgFillPrice ?? 0);
+      if (o.side === "sell") {
+        if (!held || held.quantity < o.filledQuantity) throw new Error("The pretend broker sold shares it didn't have.");
+        held.quantity -= o.filledQuantity;
+        held.marketValue = cents(held.quantity * price);
+        continue;
+      }
       if (!held) {
         positions.push({ symbol: o.symbol, quantity: o.filledQuantity, avgCost: o.avgFillPrice, marketValue: cents(o.filledQuantity * price) });
         continue;
@@ -86,7 +93,7 @@ export class PretendBroker implements OrderBroker {
     const before = base.positions.reduce((sum, p) => sum + p.marketValue, 0);
     const after = positions.reduce((sum, p) => sum + p.marketValue, 0);
     return {
-      ...base, ts: this.clock(), positions, orders: this.readings(),
+      ...base, ts: this.clock(), positions: positions.filter((p) => p.quantity > 0), orders: this.readings(),
       cash: cents(base.cash - spent), buyingPower: Math.max(0, cents(base.buyingPower - spent)), accountValue: cents(base.accountValue - spent + after - before),
     };
   }
@@ -121,12 +128,15 @@ export class PretendBroker implements OrderBroker {
   async look(symbols: string[]): Promise<Look> {
     for (const o of this.book) {
       if (o.state !== "queued" && o.state !== "partially_filled") continue;
+      const q = await this.options.quote(o.symbol);
+      const bid = q?.bid ?? q?.last ?? 0;
+      // A limit sale waits until someone pays at least its price.
+      if (o.side === "sell" && Math.round(bid * 100) < (o.limitCents as number)) continue;
       const fills = o.behaviour.fills ?? [o.quantity as number];
       const filled = fills[Math.min(o.looks++, fills.length - 1)] ?? 0;
       if (filled > 0 && o.avgFillPrice === null) {
-        const q = await this.options.quote(o.symbol);
-        // A limit buy fills at the limit or better.
-        o.avgFillPrice = Math.min((o.limitCents as number) / 100, q?.ask ?? q?.last ?? Infinity);
+        // Both sides fill at the limit or better.
+        o.avgFillPrice = o.side === "sell" ? Math.max((o.limitCents as number) / 100, bid) : Math.min((o.limitCents as number) / 100, q?.ask ?? q?.last ?? Infinity);
       }
       o.filledQuantity = filled;
       o.state = filled >= (o.quantity as number) ? "filled" : filled > 0 ? "partially_filled" : "queued";

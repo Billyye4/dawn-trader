@@ -292,10 +292,11 @@ describe("demo seed", () => {
       const demo = { DATABASE_URL: "file:./data/demo.db" };
       const broker = makeOrderBroker(db, demo, await demoBehaviour(db, demo))!;
       const seen: string[][] = [];
+      const timer = { at: null };
       for (let s = 0; s <= 125; s += 5) {
         vi.setSystemTime(new Date(NOW.getTime() + s * 1000));
-        await orderPass(db, broker, { clock: () => new Date(), ceilings, anyTime: true }, new Map());
-        seen.push((await db.order.findMany({ orderBy: { symbol: "asc" } })).map((o) => `${o.symbol} ${o.status} ${o.filledQty}`));
+        await orderPass(db, broker, { clock: () => new Date(), ceilings, anyTime: true }, new Map(), timer);
+        seen.push((await db.order.findMany({ where: { suggestionId: { not: null } }, orderBy: { symbol: "asc" } })).map((o) => `${o.symbol} ${o.status} ${o.filledQty}`));
       }
       expect(seen[0]).toEqual(["GRANIT open 0", "YARROW open 0"]);
       expect(seen.some(([g]) => g === "GRANIT open 2")).toBe(true);

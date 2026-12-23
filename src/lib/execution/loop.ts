@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@/generated/prisma/client";
 import type { OrderBroker } from "./broker";
+import { sellAtLevels, type ExitTimer } from "./exits";
 import { sendApproved, type SendOptions, type Tries } from "./send";
 import { followOrders } from "./track";
 
@@ -11,12 +12,17 @@ import { followOrders } from "./track";
 
 export const ORDER_EVERY_MS = 30_000;
 
-/** One pass: follow what's out there first, then send what's approved. Returns log lines, never symbols or amounts. */
-export async function orderPass(db: PrismaClient, broker: OrderBroker, options: SendOptions, tries: Tries): Promise<string[]> {
+/**
+ * One pass: follow what's out there, then sell what has to be sold, then send
+ * what's approved. Returns log lines, never symbols or amounts.
+ */
+export async function orderPass(db: PrismaClient, broker: OrderBroker, options: SendOptions, tries: Tries, timer: ExitTimer): Promise<string[]> {
   const followed = await followOrders(db, broker, options.clock);
+  const exited = await sellAtLevels(db, broker, options, timer);
   const sent = await sendApproved(db, broker, options, tries);
   return [
     ...followed.map((f) => `order ${f.orderId}: ${f.status}`),
+    ...exited.filter((e) => e.outcome !== "gone" && e.rule !== "duplicate").map((e) => `sale for order ${e.entryId}: ${e.outcome}${e.rule ? ` (${e.rule})` : ""}`),
     ...sent.filter((s) => s.outcome !== "gone").map((s) => `approved order for suggestion ${s.suggestionId}: ${s.outcome}${s.rule ? ` (${s.rule})` : ""}`),
   ];
 }

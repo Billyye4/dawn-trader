@@ -4,18 +4,22 @@ import { Suspense } from "react";
 import { Empty, Panel, pnlClass, SymbolBadge } from "@/components/screen";
 import { db } from "@/lib/db";
 import { latestPositions, type PositionRow } from "@/lib/dashboard/today";
-import { env } from "@/lib/env";
-import { orderStatus } from "@/lib/execution/describe";
+import { env, isDemoDatabase } from "@/lib/env";
+import { boughtWhen, exitStatus, orderStatus, orderTitle, placeBetween } from "@/lib/execution/describe";
+import { openEntries, type OpenEntry } from "@/lib/execution/entries";
 import { canSendOrders } from "@/lib/execution/make-broker";
 import { isLost } from "@/lib/execution/track";
 import { ago, etWhen, money, shares, signedMoney, signedPercent } from "@/lib/format";
+import { readKillSwitch } from "@/lib/kill-switch";
+import { sessionLabel } from "@/lib/market-session";
 
 import { NotSentForm } from "./NotSentForm";
 
 export const metadata: Metadata = { title: "Positions · Dawn" };
 
 // Positions: the latest portfolio snapshot (docs/DESIGN.md, "Positions") and
-// the orders Dawn has sent. Exits join with the exit monitor.
+// the orders Dawn has sent. Stocks Dawn bought show their stop and target, and
+// what the exit monitor last found (src/lib/execution/exits.ts).
 
 export default function PositionsPage() {
   return (
@@ -28,7 +32,7 @@ export default function PositionsPage() {
 async function Positions() {
   await connection();
   const now = new Date();
-  const view = await latestPositions(db, now);
+  const [view, open, stopped] = await Promise.all([latestPositions(db, now), openEntries(db), readKillSwitch(db)]);
   if (!view) {
     return (
       <div className="flex flex-col gap-6">
@@ -43,6 +47,8 @@ async function Positions() {
   const invested = view.positions.reduce((n, p) => n + p.marketValue, 0);
   const known = view.positions.filter((p) => p.pnl !== null);
   const unrealized = known.reduce((n, p) => n + (p.pnl ?? 0), 0);
+  const state: MonitorState = { canSell: canSendOrders(env), halted: stopped.exitsHalted, marketOpen: isDemoDatabase(env.DATABASE_URL) || sessionLabel(now).open };
+  const missing = open.filter((e) => !view.positions.some((p) => p.symbol === e.entry.symbol));
 
   return (
     <div className="flex flex-col gap-7">
@@ -62,15 +68,21 @@ async function Positions() {
       </section>
 
       <Panel title="Open positions" labelledBy="open" action={<span className="text-sm text-muted-foreground">{view.positions.length}</span>}>
+        {open.length > 0 && <MonitorLine open={open} state={state} now={now} />}
         {view.positions.length === 0 ? (
           <Empty title="No open positions">Positions show here once the account holds shares.</Empty>
         ) : (
           <ul className="flex flex-col">
             {view.positions.map((p) => (
-              <PositionItem key={p.symbol} p={p} accountValue={view.accountValue} />
+              <PositionItem key={p.symbol} p={p} accountValue={view.accountValue} open={open.filter((e) => e.entry.symbol === p.symbol)} state={state} now={now} />
             ))}
           </ul>
         )}
+        {missing.map(({ entry, remaining }) => (
+          <p key={entry.id} className="text-sm text-loss">
+            Dawn bought {shares(remaining)} {entry.symbol} that the last account reading doesn&apos;t show, so it can&apos;t sell {remaining === 1 ? "it" : "them"}.
+          </p>
+        ))}
       </Panel>
 
       <Orders now={now} />
@@ -83,7 +95,7 @@ const SHOWN = 20;
 /** Every order Dawn sent, newest first, with what happened to it. */
 async function Orders({ now }: { now: Date }) {
   // An order that needs you is shown however old it is.
-  const include = { events: { orderBy: { id: "asc" } } } as const;
+  const include = { events: { orderBy: { id: "asc" } }, entry: true } as const;
   const [waiting, finished] = await Promise.all([
     db.order.findMany({ where: { finishedAt: null }, orderBy: { id: "desc" }, include }),
     db.order.findMany({ where: { finishedAt: { not: null } }, orderBy: { id: "desc" }, take: SHOWN, include }),
@@ -94,27 +106,27 @@ async function Orders({ now }: { now: Date }) {
     <Panel title="Orders" labelledBy="orders">
       <p className="text-sm leading-relaxed text-muted-foreground">
         {canSend
-          ? "These go to a pretend broker, because this is the demo. Selling at a stop or target comes later, with the exit monitor."
-          : "Dawn can't place orders yet. Once it can, every order shows here with its status, and the exit monitor sells at each position's stop or target."}
+          ? "These go to a pretend broker, because this is the demo. Dawn buys what you approve, and sells by itself at each stop or target."
+          : "Dawn can't place orders yet. Once it can, every buy and sale shows here with its status."}
       </p>
       {orders.length > 0 && (
         <ul className="flex flex-col gap-3">
           {orders.map((o) => (
             <li key={o.id} className="flex flex-col gap-2 rounded-2xl bg-background/60 px-4 py-3 text-sm" data-testid="order">
               <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                <span className="font-medium">
-                  Buy {o.quantity} {o.symbol} at {money(o.limitCents / 100)} or less
-                </span>
+                <span className="font-medium">{orderTitle(o)}</span>
                 <span className="text-muted-foreground">{etWhen(o.startedAt, now)}</span>
                 <span className={`ml-auto ${o.problem && !o.finishedAt ? "text-loss" : ""}`} data-testid="order-status">{orderStatus(o, now)}</span>
               </div>
               {o.filledQty > 0 && o.avgFillPrice !== null && (
                 <p className="text-muted-foreground">
-                  Bought {o.filledQty} at {money(o.avgFillPrice)} on average · stop {money(o.stopCents / 100)} · target {money(o.targetCents / 100)}
+                  {o.side === "sell" ? "Sold" : "Bought"} {o.filledQty} at {money(o.avgFillPrice)} on average
+                  {o.side === "sell" && typeof o.entry?.avgFillPrice === "number" && ` · bought at ${money(o.entry.avgFillPrice)}`}
+                  {" "}· stop {money(o.stopCents / 100)} · target {money(o.targetCents / 100)}
                 </p>
               )}
               {o.problem && <p className={o.finishedAt ? "text-muted-foreground" : "text-loss"}>{o.problem}</p>}
-              {isLost(o, now) && <NotSentForm id={o.id} />}
+              {isLost(o, now) && <NotSentForm id={o.id} sale={o.side === "sell"} />}
               <details>
                 <summary className="cursor-pointer text-muted-foreground">What happened</summary>
                 <ol className="mt-2 flex flex-col gap-1">
@@ -134,7 +146,49 @@ async function Orders({ now }: { now: Date }) {
   );
 }
 
-function PositionItem({ p, accountValue }: { p: PositionRow; accountValue: number }) {
+type MonitorState = Parameters<typeof exitStatus>[2];
+
+/** When the exit monitor last compared prices with the stops and targets. */
+function MonitorLine({ open, state, now }: { open: OpenEntry[]; state: MonitorState; now: Date }) {
+  const checks = open.map((e) => e.check?.checkedAt?.getTime() ?? 0);
+  // The oldest one: it says how long some stock has gone unchecked.
+  const oldest = Math.min(...checks);
+  return (
+    <p className="text-sm text-muted-foreground" data-testid="monitor">
+      {!state.canSell ? "Stops and targets aren't checked: Dawn can't place orders here."
+        : state.halted ? "Stops and targets aren't checked: you halted everything."
+        : `Stops and targets ${oldest === 0 ? "haven't been checked yet" : `last checked ${ago(new Date(oldest), now)}`}.${state.marketOpen ? "" : " Checking starts again when the market opens."}`}
+    </p>
+  );
+}
+
+/** The stop and target of the shares Dawn bought, where the price sits between them, and what happens next. */
+function ExitPlan({ open, state, price, now }: { open: OpenEntry; state: MonitorState; price: number; now: Date }) {
+  const { entry, remaining, check } = open;
+  const lastCents = check?.lastCents ?? Math.round(price * 100);
+  const at = placeBetween(lastCents, entry.stopCents, entry.targetCents);
+  const status = exitStatus(open, now, state);
+  return (
+    <div className="flex w-full flex-col gap-1.5 rounded-2xl bg-background/60 px-4 py-3 text-sm" data-testid="exit-plan">
+      <div className="flex flex-wrap justify-between gap-x-4 gap-y-1">
+        <span>Stop {money(entry.stopCents / 100)}</span>
+        <span className="order-last w-full text-muted-foreground sm:order-none sm:w-auto">Last check {money(lastCents / 100)}</span>
+        <span>Target {money(entry.targetCents / 100)}</span>
+      </div>
+      <div
+        role="img" aria-label={`The price is ${Math.round(at * 100)}% of the way from the stop to the target.`}
+        className="relative h-1.5 rounded-full bg-muted-foreground/20"
+      >
+        <span className="absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground" style={{ left: `${at * 100}%` }} />
+      </div>
+      <p className={status.warn ? "text-loss" : "text-muted-foreground"} data-testid="exit-status">
+        {status.text} {remaining === 1 ? "1 share" : `${shares(remaining)} shares`} bought {boughtWhen(entry.startedAt, now)}.
+      </p>
+    </div>
+  );
+}
+
+function PositionItem({ p, accountValue, open, state, now }: { p: PositionRow; accountValue: number; open: OpenEntry[]; state: MonitorState; now: Date }) {
   const weight = accountValue > 0 ? p.marketValue / accountValue : 0;
   return (
     <li className="flex flex-wrap items-center gap-x-3.5 gap-y-2 py-2.5">
@@ -164,6 +218,8 @@ function PositionItem({ p, accountValue }: { p: PositionRow; accountValue: numbe
           </span>
         )}
       </span>
+      {open.map((e) => <ExitPlan key={e.entry.id} open={e} state={state} price={p.price} now={now} />)}
+      {open.length === 0 && <p className="w-full text-sm text-muted-foreground">Dawn didn&apos;t buy this, so it won&apos;t sell it.</p>}
     </li>
   );
 }

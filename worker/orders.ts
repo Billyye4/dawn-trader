@@ -1,5 +1,5 @@
-// The order process: sends approved orders and follows them, every 30 seconds
-// (src/lib/execution/). The worker and the demo start it; don't run it by hand.
+// The order process: sends approved orders, sells at a stop or target, and
+// follows both, every 30 seconds (src/lib/execution/). The worker and the demo start it; don't run it by hand.
 //
 // Only a demo database has a broker, and it's a pretend one. On any other
 // database this stops at once, having done nothing.
@@ -8,7 +8,9 @@ import "dotenv/config";
 import { approvalCeilings } from "@/lib/approvals/check";
 import { db } from "@/lib/db";
 import { demoBehaviour } from "@/lib/demo/agent-seed";
+import { demoMarket } from "@/lib/demo/market";
 import { env } from "@/lib/env";
+import type { ExitTimer } from "@/lib/execution/exits";
 import { orderPass, startLoop } from "@/lib/execution/loop";
 import { makeOrderBroker } from "@/lib/execution/make-broker";
 import type { Tries } from "@/lib/execution/send";
@@ -27,9 +29,14 @@ async function main() {
   }
   log(`orders: started, broker ${broker.name}`);
   const tries: Tries = new Map();
+  const timer: ExitTimer = { at: null };
   // Every database that gets this far is a demo, which ignores market hours.
   const options = { clock: () => new Date(), ceilings: approvalCeilings(env), anyTime: true };
-  const loop = startLoop(() => orderPass(db, broker, options, tries), log, DEMO_EVERY_MS);
+  const move = demoMarket(db, env, new Date());
+  const loop = startLoop(async () => {
+    await move(new Date());
+    return orderPass(db, broker, options, tries, timer);
+  }, log, DEMO_EVERY_MS);
   const stop = async () => {
     await loop.stop();
     await db.$disconnect();
