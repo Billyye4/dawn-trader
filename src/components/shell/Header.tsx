@@ -4,7 +4,9 @@ import { Suspense } from "react";
 import { DawnLogo } from "@/components/DawnLogo";
 import { db } from "@/lib/db";
 import { etWhen } from "@/lib/format";
-import { readKillSwitch, SOURCE_TEXT } from "@/lib/kill-switch";
+import { env } from "@/lib/env";
+import { canSendOrders } from "@/lib/execution/make-broker";
+import { exitsText, readKillSwitch, SOURCE_TEXT } from "@/lib/kill-switch";
 import { KillSwitchButton } from "./KillSwitchButton";
 import { SessionPill } from "./SessionPill";
 
@@ -40,5 +42,7 @@ async function KillSwitch() {
   // Read on every request: it can change at any moment.
   await connection();
   const s = await readKillSwitch(db);
-  return <KillSwitchButton on={s.on} detail={s.on && s.source ? `${s.since ? `Since ${etWhen(s.since, new Date())}. ` : ""}${SOURCE_TEXT[s.source]}` : null} />;
+  const canSell = canSendOrders(env);
+  const detail = s.on && s.source ? `${s.since ? `Since ${etWhen(s.since, new Date())}. ` : ""}${SOURCE_TEXT[s.source]}` : null;
+  return <KillSwitchButton on={s.on} halted={s.exitsHalted} canSell={canSell} detail={detail} exits={exitsText(s, canSell)} />;
 }

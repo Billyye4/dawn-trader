@@ -203,6 +203,11 @@ describe("git plumbing", () => {
     expect(check.fileLines("package-lock.json", "{}")).toEqual([]);
   });
 
+  it("never inherits a repository from a git hook, so a test can't change this one", () => {
+    // Only means something when a hook runs the tests, or with GIT_DIR set by hand (vitest.config.mts).
+    expect(Object.keys(process.env).filter((name) => name.startsWith("GIT_"))).toEqual([]);
+  });
+
   // Starts git and node processes: slower than the rest, so its own limit.
   it("checks uncommitted changes with --worktree, new files included, without staging them", { timeout: 30_000 }, () => {
     const repo = mkdtempSync(path.join(tmpdir(), "dawn-worktree-"));

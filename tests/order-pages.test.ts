@@ -19,7 +19,8 @@ import { withdraw } from "@/lib/approvals/store";
 import { formatLimit, fromDisplay, isRiskier } from "@/lib/checklist/limit-edits";
 import { resolveLimits } from "@/lib/checklist/limits";
 import { ownOrders } from "@/lib/execution/activity";
-import { orderStatus } from "@/lib/execution/describe";
+import { boughtWhen, exitStatus, orderStatus, orderTitle, placeBetween } from "@/lib/execution/describe";
+import type { OpenEntry } from "@/lib/execution/entries";
 import { setFirstPin } from "@/lib/security/pin";
 import { approveFast, approveIt, market, MINUTE, SECOND } from "./helpers/broker";
 import { testDb } from "./helpers/db";
@@ -185,5 +186,50 @@ describe("the limit on how long a buy stays open", () => {
     expect([isRiskier("entryOrderMinutes", 10, 11), isRiskier("entryOrderMinutes", 10, 9)]).toEqual([true, false]);
     expect([formatLimit("entryOrderMinutes", 10), formatLimit("entryOrderMinutes", 1)]).toEqual(["10 minutes", "1 minute"]);
     expect(fromDisplay("entryOrderMinutes", "15")).toBe(15);
+  });
+});
+
+describe("the words for a sale", () => {
+  const sale = (over: Partial<Order> = {}) => ({ side: "sell", symbol: "TEST", quantity: 4, limitCents: 1892, reason: "stop", attempt: 1, status: "open", filledQty: 0, cancelReason: null, cancelAfter: later(MINUTE), looks: 0, startedAt: NOW, finishedAt: null, ...over }) as Order;
+  it("say which level, and which try", () => {
+    expect(orderTitle(sale())).toBe("Sell 4 TEST at $18.92 or more · stop reached");
+    expect(orderTitle(sale({ reason: "target", attempt: 3 }))).toBe("Sell 4 TEST at $18.92 or more · target reached · try 3");
+    expect(orderTitle(sale({ side: "buy", limitCents: 2001 }))).toBe("Buy 4 TEST at $20.01 or less");
+    expect(orderStatus(sale({ status: "cancelled" }), NOW)).toBe("Cancelled, nothing sold");
+    expect(orderStatus(sale({ status: "cancelled", side: "buy" }), NOW)).toBe("Cancelled, nothing bought");
+  });
+
+  it("count days in market time", () => {
+    expect(boughtWhen(new Date("2027-01-05T05:00:00Z"), NOW)).toBe("today");
+    expect(boughtWhen(new Date("2027-01-05T04:59:59Z"), NOW)).toBe("yesterday");
+    expect(boughtWhen(new Date("2026-12-27T15:00:00Z"), NOW)).toBe("9 days ago");
+    expect(boughtWhen(new Date("2026-10-25T15:00:00Z"), NOW)).toBe("72 days ago"); // across a clock change
+  });
+
+  it("place the price between the levels, and stop at the ends", () => {
+    expect([1800, 1900, 2025, 2150, 9000].map((c) => placeBetween(c, 1900, 2150))).toEqual([0, 0, 0.5, 1, 1]);
+    expect(placeBetween(1900, 1900, 1900)).toBe(0);
+  });
+
+  const state = { canSell: true, halted: false, marketOpen: true };
+  const open = (check: object | null = {}, sales: Order[] = []) => ({
+    entry: { stopCents: 1900, targetCents: 2150 }, sales, remaining: 4,
+    check: check && { checkedAt: NOW, lastCents: 2000, dueSince: null, rule: "crossed", detail: null, ...check },
+  }) as unknown as OpenEntry;
+  it.each([
+    ["watching", open(), state, "Sells at $19.00 or below, or at $21.50 or above.", false],
+    ["not checked yet", open(null), state, "Waiting for the first price check.", false],
+    ["the day it was bought", open({ rule: "sameDay", detail: "It waits." }), state, "It waits.", false],
+    ["held up", open({ rule: "quote", detail: "The price is old." }), state, "The price is old.", true],
+    ["due", open({ dueSince: NOW, detail: "The broker refused." }), state, "Should be sold. The broker refused.", true],
+    ["selling", open({ dueSince: NOW }, [sale()]), state, "Selling now.", false],
+    ["selling when halted", open({}, [sale()]), { ...state, halted: true }, "Not protected: you halted everything, so its sale is being cancelled.", true],
+    ["a lost sale", open({}, [sale({ status: "unknown", looks: 3, startedAt: later(-5 * MINUTE) })]), state, "Not protected: Dawn lost track of a sale and needs your answer below.", true],
+    ["halted", open({ dueSince: NOW }), { ...state, halted: true }, "Not protected: you halted everything.", true],
+    ["closed", open(), { ...state, marketOpen: false }, "Checked again when the market opens.", false],
+    ["overdue at the close", open({ dueSince: NOW }), { ...state, marketOpen: false }, "Should be sold. Dawn tries again when the market opens.", true],
+    ["no broker", open(), { ...state, canSell: false }, "Dawn can't place orders here, so it won't sell.", true],
+  ] as const)("%s", (_, entry, s, text, warn) => {
+    expect(exitStatus(entry, NOW, s)).toEqual({ text, warn });
   });
 });

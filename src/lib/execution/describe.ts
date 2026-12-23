@@ -1,5 +1,7 @@
 import type { Order } from "@/generated/prisma/client";
 import { timeLeft } from "@/lib/approvals/expiry";
+import { addDays, etDate } from "@/lib/et-date";
+import type { OpenEntry } from "./entries";
 import { isLost } from "./track";
 
 /** An order's status in a few words, for the inbox and Positions. */
@@ -11,9 +13,52 @@ export function orderStatus(o: Order, now: Date): string {
     case "unknown": return isLost(o, now) ? "Needs your answer" : "Checking whether it went through";
     case "open": return o.cancelReason ? (some ? `Cancelling the rest, ${progress}` : "Cancelling") : `${some ? progress : "Open"}, ${timeLeft(o.cancelAfter, now)}`;
     case "filled": return "Filled";
-    case "cancelled": return some ? `Cancelled, ${progress}` : "Cancelled, nothing bought";
+    case "cancelled": return some ? `Cancelled, ${progress}` : `Cancelled, nothing ${o.side === "sell" ? "sold" : "bought"}`;
     case "rejected": return "Refused by the broker";
     case "not-sent": return "Not sent";
     default: return "Unknown status";
   }
+}
+
+const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+
+/** "Buy 4 TEST at $20.01 or less", or for a sale which level it's for and which try it is. */
+export function orderTitle(o: Order): string {
+  if (o.side !== "sell") return `Buy ${o.quantity} ${o.symbol} at ${dollars(o.limitCents)} or less`;
+  return `Sell ${o.quantity} ${o.symbol} at ${dollars(o.limitCents)} or more · ${o.reason === "target" ? "target" : "stop"} reached${(o.attempt ?? 1) > 1 ? ` · try ${o.attempt}` : ""}`;
+}
+
+/** "today", "yesterday" or "9 days ago", in market time. */
+export function boughtWhen(at: Date, now: Date): string {
+  const [from, today] = [etDate(at), etDate(now)];
+  if (from >= today) return "today";
+  if (addDays(from, 1) === today) return "yesterday";
+  return `${Math.round((Date.parse(today) - Date.parse(from)) / 86_400_000)} days ago`;
+}
+
+/** Where a price sits between the stop (0) and the target (1), for the bar on Positions. */
+export function placeBetween(cents: number, stopCents: number, targetCents: number): number {
+  if (targetCents <= stopCents) return 0;
+  return Math.min(1, Math.max(0, (cents - stopCents) / (targetCents - stopCents)));
+}
+
+export interface ExitView {
+  text: string;
+  /** Nothing is protecting these shares, or a sale is held up. */
+  warn: boolean;
+}
+
+/** What the exit monitor is doing about one position, in a sentence. */
+export function exitStatus({ entry, sales, check }: OpenEntry, now: Date, state: { canSell: boolean; halted: boolean; marketOpen: boolean }): ExitView {
+  if (!state.canSell) return { text: "Dawn can't place orders here, so it won't sell.", warn: true };
+  const sale = sales.find((s) => s.finishedAt === null);
+  if (sale && isLost(sale, now)) return { text: "Not protected: Dawn lost track of a sale and needs your answer below.", warn: true };
+  if (sale && state.halted) return { text: "Not protected: you halted everything, so its sale is being cancelled.", warn: true };
+  if (sale) return { text: "Selling now.", warn: false };
+  if (state.halted) return { text: "Not protected: you halted everything.", warn: true };
+  if (check?.dueSince) return { text: `Should be sold. ${state.marketOpen ? check.detail ?? "Dawn is sending the sale." : "Dawn tries again when the market opens."}`, warn: true };
+  if (!state.marketOpen) return { text: "Checked again when the market opens.", warn: false };
+  if (!check) return { text: "Waiting for the first price check.", warn: false };
+  if (check.detail) return { text: check.detail, warn: check.rule !== "sameDay" };
+  return { text: `Sells at ${dollars(entry.stopCents)} or below, or at ${dollars(entry.targetCents)} or above.`, warn: false };
 }

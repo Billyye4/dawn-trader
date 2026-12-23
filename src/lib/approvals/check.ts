@@ -7,7 +7,7 @@ import { loadLimits } from "@/lib/checklist/limit-store";
 import { ceilingsFrom, type Ceilings, type ResolvedLimits } from "@/lib/checklist/limits";
 import { isDemoDatabase } from "@/lib/env";
 import { etDate } from "@/lib/et-date";
-import { ownOrders } from "@/lib/execution/activity";
+import { ownOrders, ownSales } from "@/lib/execution/activity";
 import { readKillSwitch } from "@/lib/kill-switch";
 import { getReserve } from "@/lib/reserve";
 import { etToUtc } from "@/lib/worker/schedule";
@@ -91,7 +91,8 @@ export async function entryFacts(
   db: Client, pick: Pick, others: readonly OpenApproval[], reading: Reading, now: Date,
   moment: Moment,
 ): Promise<{ state: EntryState; limits: ResolvedLimits; unfinished: string[] }> {
-  const [screen, watched, reserve, earnings, orders, limits, stopped, own] = await Promise.all([
+  const dayStart = etToUtc(etDate(now), 0);
+  const [screen, watched, reserve, earnings, orders, limits, stopped, own, sold] = await Promise.all([
     pick.run.screenRunId === null ? null
       : db.screenResult.findUnique({ where: { screenRunId_symbol: { screenRunId: pick.run.screenRunId, symbol: pick.symbol } }, select: { eligible: true } }),
     db.symbol.findMany({ where: { onWatchlist: true }, select: { symbol: true } }),
@@ -100,7 +101,8 @@ export async function entryFacts(
     loadOrders(db, [{ priceObservedAt: now }]),
     loadLimits(db, now),
     readKillSwitch(db),
-    ownOrders(db, now, reading.account.at, etToUtc(etDate(now), 0), pick.id),
+    ownOrders(db, now, reading.account.at, dayStart, pick.id),
+    ownSales(db, now, dayStart),
   ]);
   const { quote, account } = reading;
   const waiting = others.map((o) => ({ symbol: o.symbol, quantity: o.quantity, valueCents: o.quantity * o.limitCents }));
@@ -127,12 +129,12 @@ export async function entryFacts(
         ...account.positions.map((p) => ({ symbol: p.symbol, quantity: wholeShares(p.quantity), marketValueCents: cents(p.marketValue) })),
         ...uncounted.map((o) => ({ symbol: o.symbol, quantity: o.quantity, marketValueCents: o.valueCents })),
       ],
-      // Dawn sells nothing yet, so it has no losses to count.
-      last24h: { orders: others.length + own.last24h, orderValueCents: total(waiting) + own.value24hCents, realizedLossCents: 0 },
+      last24h: { orders: others.length + own.last24h, orderValueCents: total(waiting) + own.value24hCents, realizedLossCents: sold.lost24hCents },
       ordersLast10m: own.last10m,
       autoTrading: { on: false, entriesToday: 0 },
-      dayTrades: { ...activity, boughtToday: [...new Set([...activity.boughtToday, ...waiting.map((o) => o.symbol), ...own.boughtSince])] },
-      soldAtLossLast30d: [],
+      dayTrades: { ...activity, boughtToday: [...new Set([...activity.boughtToday, ...waiting.map((o) => o.symbol), ...own.boughtSince])],
+        soldToday: [...new Set([...activity.soldToday, ...sold.soldSince])] },
+      soldAtLossLast30d: sold.soldAtLoss30d,
     },
   };
 }

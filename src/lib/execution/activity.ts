@@ -1,7 +1,9 @@
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
+import { entryCents, symbolsToSell } from "./entries";
 
-// What Dawn's own orders use up, for the checklist's limits: how many orders,
-// how much they're worth, and which stocks they're in.
+// What Dawn's own orders use up, for the checklist's limits: how many buys,
+// how much they're worth, and which stocks they're in; and what its sales lost.
+// Sales never use up the limits on orders, which are there to limit buying.
 //
 // An order Dawn isn't sure about counts as if it went through. Where the
 // account reading may or may not include an order already, it's counted here
@@ -20,7 +22,7 @@ export interface OwnOrders {
   value24hCents: number;
   /** Bought or being bought, and maybe not in the account reading yet. */
   uncounted: { symbol: string; quantity: number; valueCents: number }[];
-  /** Stocks with an unfinished order. */
+  /** Stocks with an unfinished order, either way, or that Dawn is about to sell. */
   unfinished: string[];
   /** Stocks with an unfinished order, or shares bought by an order started since `dayStart`. */
   boughtSince: string[];
@@ -28,8 +30,10 @@ export interface OwnOrders {
 
 /** `readingAt` is when the account was read; `except` leaves out one suggestion's own order. */
 export async function ownOrders(db: Client, now: Date, readingAt: Date, dayStart: Date, except?: number): Promise<OwnOrders> {
+  const selling = await db.order.findMany({ where: { side: "sell", finishedAt: null }, select: { symbol: true } });
   const rows = await db.order.findMany({
     where: {
+      side: "buy",
       ...(except === undefined ? {} : { suggestionId: { not: except } }),
       OR: [{ finishedAt: null }, { startedAt: { gte: new Date(now.getTime() - 7 * DAY_MS) } }],
     },
@@ -47,7 +51,36 @@ export async function ownOrders(db: Client, now: Date, readingAt: Date, dayStart
     uncounted: rows
       .filter((o) => possible(o) > 0 && (o.finishedAt === null || o.finishedAt >= readingAt))
       .map((o) => ({ symbol: o.symbol, quantity: possible(o), valueCents: possible(o) * o.limitCents })),
-    unfinished: unique(rows.filter((o) => o.finishedAt === null).map((o) => o.symbol)),
+    unfinished: unique([...rows.filter((o) => o.finishedAt === null), ...selling].map((o) => o.symbol).concat(await symbolsToSell(db))),
     boughtSince: unique(rows.filter((o) => o.finishedAt === null || (o.filledQty > 0 && o.startedAt >= dayStart)).map((o) => o.symbol)),
+  };
+}
+
+export interface OwnSales {
+  /** Losses from sales in the last 24 hours, in cents. A gain elsewhere doesn't make them smaller. */
+  lost24hCents: number;
+  /** Stocks sold at a loss in the last 30 days. */
+  soldAtLoss30d: string[];
+  /** Stocks with shares sold since `dayStart`. */
+  soldSince: string[];
+}
+
+/** What Dawn's sales mean for the next buy. */
+export async function ownSales(db: Client, now: Date, dayStart: Date): Promise<OwnSales> {
+  const rows = await db.order.findMany({
+    where: { side: "sell", filledQty: { gt: 0 }, startedAt: { gte: new Date(now.getTime() - 31 * DAY_MS) } }, include: { entry: true }, orderBy: { id: "asc" },
+  });
+  const sales = rows.map((sale) => ({
+    symbol: sale.symbol,
+    at: sale.finishedAt ?? now,
+    // The broker's own price once it's known, else the least the sale can have got.
+    lossCents: sale.entry ? (entryCents(sale.entry) - entryCents(sale)) * sale.filledQty : 0, // below zero for a gain
+  }));
+  const within = (days: number) => sales.filter((s) => s.lossCents > 0 && now.getTime() - s.at.getTime() < days * DAY_MS);
+  const unique = (symbols: string[]) => [...new Set(symbols)].sort();
+  return {
+    lost24hCents: within(1).reduce((sum, s) => sum + s.lossCents, 0),
+    soldAtLoss30d: unique(within(30).map((s) => s.symbol)),
+    soldSince: unique(sales.filter((s) => s.at >= dayStart).map((s) => s.symbol)),
   };
 }

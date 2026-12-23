@@ -4,6 +4,11 @@ import type { Ceilings } from "@/lib/checklist/limits";
 import { BLOCKED_DETAIL, STOPPED_MID_RUN_DETAIL } from "@/lib/agent/run";
 import { UNSEEN_ORDER } from "@/lib/dashboard/orders";
 import { etDate } from "@/lib/et-date";
+import { openEntries } from "@/lib/execution/entries";
+import { readKillSwitch } from "@/lib/kill-switch";
+import { sessionLabel } from "@/lib/market-session";
+import { OPEN_MINUTES } from "@/lib/market-calendar";
+import { etToUtc } from "@/lib/worker/schedule";
 import type { AlertKind } from "./kinds";
 import { loadPreferences } from "./preferences";
 
@@ -16,6 +21,9 @@ export const MAX_AGE_MS = 12 * 60 * 60_000;
 /** An agent run takes 3 minutes at most, so one this old was cut off. It blocks every later run. */
 export const STUCK_RUN_MS = 30 * 60_000;
 export const FAILURES_IN_A_ROW = 3;
+
+/** A sale not done, or a stop not checked, for this long is worth an alert. */
+export const UNPROTECTED_AFTER_MS = 5 * 60_000;
 
 export interface AlertEvent {
   key: string;
@@ -46,9 +54,16 @@ export async function dueAlerts(db: PrismaClient, now: Date, ceilings: Ceilings 
 
   const updateFrom = from("order-update");
   if (updateFrom) {
-    const finished = await db.order.findMany({ where: { finishedAt: { gte: updateFrom }, status: { not: "not-sent" } }, select: { id: true }, orderBy: { id: "asc" } });
+    const finished = await db.order.findMany({ where: { side: "buy", finishedAt: { gte: updateFrom }, status: { not: "not-sent" } }, select: { id: true }, orderBy: { id: "asc" } });
     for (const o of finished) events.push({ key: `order-update:${o.id}`, kind: "order-update" });
   }
+
+  const exitFrom = from("exit");
+  if (exitFrom) {
+    const sold = await db.order.findMany({ where: { side: "sell", finishedAt: { gte: exitFrom }, filledQty: { gt: 0 } }, select: { id: true }, orderBy: { id: "asc" } });
+    for (const o of sold) events.push({ key: `exit:${o.id}`, kind: "exit" });
+  }
+  for (const key of await unprotected(db, now)) events.push({ key, kind: "exit-problem" });
 
   const approvalFrom = from("approval");
   const asked = new Set<number>();
@@ -110,4 +125,19 @@ export async function dueAlerts(db: PrismaClient, now: Date, ceilings: Ceilings 
     for (const key of new Set(failed.map((f) => `backup:${f.kind}:${etDate(f.startedAt)}`))) events.push({ key, kind: "backup" });
   }
   return events;
+}
+
+/** A key for each stock whose sale is overdue, and one for the day when the stops aren't being checked. */
+async function unprotected(db: PrismaClient, now: Date): Promise<string[]> {
+  const open = await openEntries(db);
+  // After "Halt everything", nothing being sold is what you asked for.
+  if (open.length === 0 || (await readKillSwitch(db)).exitsHalted) return [];
+  const late = (since: Date) => now.getTime() - since.getTime() >= UNPROTECTED_AFTER_MS;
+  const keys = open.flatMap(({ entry, check }) => (check?.dueSince && late(check.dueSince) ? [`exit-late:${entry.id}:${check.dueSince.toISOString()}`] : []));
+  if (sessionLabel(now).open) {
+    const opened = etToUtc(etDate(now), OPEN_MINUTES);
+    const latest = (...times: (Date | null | undefined)[]) => new Date(Math.max(...times.map((t) => t?.getTime() ?? 0)));
+    if (open.some(({ entry, check }) => late(latest(opened, entry.finishedAt ?? entry.startedAt, check?.checkedAt)))) keys.push(`exit-unchecked:${etDate(now)}`);
+  }
+  return keys;
 }

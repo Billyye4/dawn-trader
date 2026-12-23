@@ -311,7 +311,7 @@ export interface ExitState {
   exitOrderOpen: boolean;
   /** The symbol was bought today (ET), so selling it today would be a day trade. */
   boughtToday: boolean;
-  /** Today's purchase price, for the same-day rule. Ignored unless bought today. */
+  /** The approved purchase price, for the same-day rule. Ignored unless bought today. */
   entryCents: number;
 }
 
@@ -347,8 +347,8 @@ export function checkExit(p: ExitProposal, s: ExitState, resolved: ResolvedLimit
   if (!crossed) return no("crossed", `The fresh quote doesn't confirm the ${p.reason} was crossed.`);
   if (s.boughtToday) {
     if (p.reason === "target") return no("sameDay", `${p.symbol} was bought today, so the target sale waits for the next trading day to avoid a day trade.`);
-    // Severe: the loss from the purchase price reaches sameDayStopPct of the
-    // planned stop distance. A stop at or above the purchase price leaves no
+    // Severe: the loss from the approved price reaches sameDayStopPct of the
+    // planned stop distance. A stop at or above that price leaves no
     // distance, so any loss counts as severe and the sale goes ahead.
     const distance = Math.max(0, s.entryCents - p.stopCents);
     const severeCents = s.entryCents - Math.floor((distance * limits.sameDayStopPct) / 100);

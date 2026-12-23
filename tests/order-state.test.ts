@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { orderReadingSchema, placedSchema, previewDifference, type OrderToSend } from "@/lib/execution/broker";
 import { brokerMeaning, canFollow, isFinished, isOrderStatus, ORDER_STATUSES, step, type OrderStatus, type Progress } from "@/lib/execution/state";
 import { canSendOrders, makeOrderBroker } from "@/lib/execution/make-broker";
-import { retryWaitMs } from "@/lib/execution/send";
+import { retryWaitMs } from "@/lib/execution/submit";
 
 const open = (over: Partial<Progress> = {}): Progress => ({ status: "open", quantity: 4, filledQty: 0, ...over });
 
