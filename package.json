@@ -24,6 +24,7 @@
     "research:earnings-fetch": "tsx scripts/research-earnings-fetch.ts",
     "research:earnings": "tsx scripts/research-earnings.ts",
     "research:hold": "tsx scripts/research-hold.ts",
+    "research:exits": "tsx scripts/research-exits.ts",
     "probe:robinhood": "tsx scripts/probe-robinhood.ts",
     "lock:managed": "tsx scripts/make-managed-settings.ts",
     "watchlist": "tsx scripts/watchlist.ts",

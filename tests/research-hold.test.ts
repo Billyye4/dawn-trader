@@ -10,7 +10,7 @@ import { DEFAULT_LIMITS } from "@/lib/checklist/limits";
 import type { PriceBar } from "@/lib/indicators";
 import { formatHold } from "@/lib/research/format-hold";
 import {
-  chooseVersion, compare, dailyReturns, drawList, HOLD_V1, holdSignals, prepare, runAccount, runHoldDesign, VERSIONS, worstDrop,
+  chooseVersion, compare, dailyReturns, drawList, HOLD_V1, holdSignals, prepare, runAccount, runHoldDesign, runVersions, VERSIONS, worstDrop,
   type AccountRules, type DaySignal, type Stock,
 } from "@/lib/research/hold-v1";
 import { simulateExits } from "@/lib/research/simulate-exits";
@@ -436,6 +436,24 @@ describe("the run", () => {
     expect(report.chosen).toBe(chooseVersion(report.comparisons));
   });
 
+  it("reports the middle list's worst drop, and counts only swaps as swaps", () => {
+    const prepared = prepare([...series].sort((a, b) => (a.symbol < b.symbol ? -1 : 1)), spy);
+    runVersions(prepared, 12).forEach(({ accounts }, i) => {
+      const drops = accounts.map((a) => worstDrop(a.value)).sort((a, b) => a - b), v = report.versions[i];
+      expect(v.worstDrop).toBeCloseTo((drops[5] + drops[6]) / 2, 8);
+      expect(v.worstDrop!).toBeGreaterThan(drops[0]);
+      expect(v.swapsPerYear).toBeCloseTo(accounts.flatMap((a) => a.trades).filter((t) => t.outcome === "swap").length / 12 / (280 / 252), 8);
+    });
+    expect(report.versions[0].exits.time).toBeGreaterThan(0);
+    expect(report.versions[2].swapsPerYear!).toBeGreaterThan(0);
+  });
+
+  it("carries SPY's last close over a day it has no price", () => {
+    const r = runHoldDesign(series, spy.filter((_, i) => i !== 200 && i !== 329), 2);
+    expect(r.spy.yearly).toBeCloseTo(((spy[328].close / spy[49].close) ** (252 / 280) - 1) * 100, 8);
+    expect(r.spy.worstDrop).toBeGreaterThan(-60);
+  });
+
   it("measures SPY over the same days", () => {
     const base = spy[49].close, end = spy.at(-1)!.close;
     expect(report.spy.yearly).toBeCloseTo(((end / base) ** (252 / 280) - 1) * 100, 8);
@@ -480,6 +498,6 @@ describe("the test stays fixed, and stays research", () => {
       return statSync(p).isDirectory() ? (f === "generated" ? [] : files(p)) : /\.(ts|tsx|mjs)$/.test(f) ? [p] : [];
     });
     const readers = ["src", "worker", "mcp-server", "scripts"].flatMap(files).filter((f) => /hold-v1/.test(readFileSync(f, "utf8"))).map((f) => f.replaceAll("\\", "/"));
-    expect(readers.sort()).toEqual(["scripts/research-hold.ts", "src/lib/research/format-hold.ts", "src/lib/research/hold-v1.ts"]);
+    expect(readers.sort()).toEqual(["scripts/research-hold.ts", "src/lib/research/exit-v1.ts", "src/lib/research/format-hold.ts", "src/lib/research/hold-v1.ts"]);
   });
 });
