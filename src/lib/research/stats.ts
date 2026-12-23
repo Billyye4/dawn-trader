@@ -6,6 +6,13 @@ import type { Trade } from "@/lib/backtest/engine";
 /** Two-sided 95% normal quantile. */
 export const Z95 = 1.959963984540054;
 
+const T95 = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.16, 2.145, 2.131, 2.12, 2.11, 2.101, 2.093, 2.086, 2.08, 2.074, 2.069, 2.064, 2.06];
+/** Student's t for a 95% range with `df` degrees of freedom. Past 25 it stays at 25's value, which is slightly wide. */
+export function t95(df: number): number {
+  if (!Number.isInteger(df) || df < 1) throw new Error("Degrees of freedom must be a positive integer.");
+  return T95[Math.min(df, T95.length) - 1];
+}
+
 export interface Pooled {
   n: number;
   clusters: number;

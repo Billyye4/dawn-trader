@@ -447,6 +447,25 @@ model PracticeAnswer {
   suggestion   Suggestion @relation(fields: [suggestionId], references: [id], onDelete: Restrict)
 }
 
+// A stock you picked yourself, scored later against SPY (src/lib/picks/).
+// Nothing is bought, and the agent never sees these. Never edited or deleted:
+// a row is only withdrawn or marked sold, once. No share counts or dollars.
+model MyPick {
+  id          Int       @id @default(autoincrement())
+  symbol      String
+  reason      String // a key of REASONS in src/lib/picks/policy.ts
+  note        String
+  bought      Boolean // you really bought it, or it's only an idea
+  watched     Json // the watchlist that day, so a later change can't alter a score
+  createdAt   DateTime
+  withdrawnAt DateTime?
+  soldAt      DateTime?
+  saleReason  String? // a key of SALE_REASONS
+  openKey     String?   @unique // the symbol while the pick is open, so a stock has one open pick at most
+
+  @@index([createdAt])
+}
+
 // An order Dawn sent, or tried to send (src/lib/execution/): a buy for one
 // approved suggestion, or a sale of the shares a buy got. The row is written
 // before anything is sent, so a crash can't lose track of an order. suggestionId

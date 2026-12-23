@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { ingestDailyBars, ingestEarnings, ingestPortfolio, ingestQuotes, type IngestResult } from "@/lib/ingest/ingest";
+import { pickSymbols, splitSuspects } from "@/lib/picks/prices";
 import type { MarketDataProvider } from "@/lib/ingest/types";
 import { MANUAL_PREFIX, runBackup, runVerify } from "@/lib/backup/backup";
 import {
@@ -129,7 +130,9 @@ export async function tick(
   const symbols = await refreshSymbols(db);
   const results: IngestResult[] = [];
   const due = dueJobs(now, last, cfg);
-  const newest = await newestBars(db, symbols);
+  // Daily bars also cover the stocks your own picks are scored on. Quotes and the rest don't.
+  const barSymbols = [...new Set([...symbols, ...(await pickSymbols(db, now))])];
+  const newest = await newestBars(db, barSymbols);
   // A job that just ran successfully isn't due again until its interval
   // passes, so only failures hold a job back here.
   const retryOk = (kind: AttemptKey) => {
@@ -177,7 +180,14 @@ export async function tick(
       continue;
     }
     if (kind === "bars") {
-      finished(kind, await ingestDailyBars(db, { provider, now, symbols, range: { from: barsFrom(newest, symbols, now), to: now } }));
+      const result = await ingestDailyBars(db, { provider, now, symbols: barSymbols, range: { from: barsFrom(newest, barSymbols, now), to: now } });
+      finished(kind, result);
+      // A possible split among your picks: fetch that stock's whole history again, so all of it is on one scale.
+      const suspects = result.status === "failed" ? new Map<string, Date>() : await splitSuspects(db);
+      if (suspects.size > 0) {
+        const from = new Date(Math.min(...[...suspects.values()].map((d) => d.getTime())));
+        results.push(await ingestDailyBars(db, { provider, now, symbols: [...suspects.keys()], range: { from, to: now } }));
+      }
     } else if (kind === "earnings") {
       // Held symbols too, so a position's next report shows even off the watchlist.
       finished(kind, await ingestEarnings(db, { provider, now, symbols: [...new Set([...symbols, ...(await heldSymbols(db))])] }));

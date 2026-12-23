@@ -15,7 +15,7 @@ import { etParts } from "@/lib/worker/schedule";
 export async function seedAgentDemo(db: PrismaClient, now: Date) {
   const key = "demo:" + etParts(now).date;
   if (await db.agentRun.findUnique({ where: { scheduleKey: key } })) return;
-  const benchmark = "BMARKX";
+  const benchmark = DEMO_BENCHMARK;
   await ingestDailyBars(db, { provider: new FakeProvider({ seed: 7 }), now, symbols: [benchmark],
     range: { from: new Date(now.getTime() - 80 * 86_400_000), to: now } });
   for (const { back, suffix, research } of [
@@ -53,7 +53,32 @@ export async function seedAgentDemo(db: PrismaClient, now: Date) {
   const recent = await db.suggestion.findFirst({ where: { source: "agent", run: { scheduleKey: key + ":recent" } } });
   if (recent) await db.practiceAnswer.create({ data: { suggestionId: recent.id, yes: true, answeredAt: recent.createdAt } });
   await seedWaiting(db, now, key, benchmark);
+  await seedMyPicks(db, now);
   await scoreSuggestions(db, now);
+}
+
+/** Stands in for SPY in the demo. */
+export const DEMO_BENCHMARK = "BMARKX";
+
+/** Made-up picks for the Picks page: scored, sold, waiting, just logged and withdrawn. */
+async function seedMyPicks(db: PrismaClient, now: Date) {
+  const symbols = (await db.symbol.findMany({ where: { onWatchlist: true }, select: { symbol: true }, orderBy: { symbol: "asc" } })).map((s) => s.symbol);
+  const day = (back: number) => new Date(now.getTime() - back * 86_400_000);
+  const picks = [
+    { back: 48, reason: "news", bought: true, note: "Demo note: announced a large made-up supply deal. The risk is that it was already in the price.", soldBack: 12, saleReason: "trailing" },
+    { back: 41, reason: "fell", bought: false, note: "Demo note: fell a lot on made-up news that looks temporary. The risk is a second bad report." },
+    { back: 36, reason: "earnings", bought: true, note: "Demo note: a made-up report beat expectations and raised its forecast." },
+    { back: 9, reason: "news", bought: false, note: "Demo note: a made-up product launch. A competitor could undercut it." },
+    { back: 6, reason: "other", bought: false, note: "Demo note: logged by mistake.", withdrawn: true },
+  ];
+  for (const [i, p] of picks.entries()) {
+    const symbol = symbols[i % symbols.length];
+    const soldAt = p.soldBack === undefined ? null : day(p.soldBack), withdrawnAt = p.withdrawn ? day(p.back) : null;
+    await db.myPick.create({ data: {
+      symbol, reason: p.reason, note: p.note, bought: p.bought, createdAt: day(p.back), watched: symbols.filter((s) => s !== symbol),
+      soldAt, saleReason: p.saleReason ?? null, withdrawnAt, openKey: soldAt || withdrawnAt ? null : symbol,
+    } });
+  }
 }
 
 /** Marks the pick whose order the pretend broker never fills. */

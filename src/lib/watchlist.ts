@@ -23,6 +23,7 @@ export interface WatchlistAdd extends WatchlistChange {
 }
 
 const HELD_BACK: ReadonlySet<string> = new Set(TEST_V2);
+export const isHeldBack = (symbol: string): boolean => HELD_BACK.has(symbol);
 export const heldBackText = (symbols: readonly string[]) =>
   `${symbols.join(", ")} can't be added: Dawn keeps ${symbols.length === 1 ? "it" : "them"} unseen for a later research test.`;
 
