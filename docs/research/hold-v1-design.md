@@ -112,4 +112,36 @@ Nothing is adopted automatically: each needs its own approval. The rest of the r
 
 ## Result
 
-Not run yet.
+Run on 2026-12-22 with `npm run research:hold`, after this note was merged ([PR #55](https://github.com/Billyye4/dawn-trader/pull/55)), with everything above this section and the code unchanged since. It ran twice, with identical output. All 75 stocks were used, over 1,205 trading days from 2022-03-03 to 2026-12-18.
+
+A second program, written separately from this note's rules, gave the same yearly returns, exit counts and ranges. It read the same stored prices, so it can't show whether those are right.
+
+| Version | Return a year, average (9 in 10 lists) | Worst drop, middle list | Trades a year | Days held | Trading cost a year |
+|---|---|---|---|---|---|
+| `sell-at-20` | +5.29% (−3.72% to +14.36%) | −22.14% | 67.2 | 11.1 | 3.34% |
+| `hold` | +1.08% (−7.20% to +10.50%) | −25.52% | 53.6 | 14.0 | 2.66% |
+| `swap` | +4.72% (−4.07% to +14.10%) | −22.18% | 66.1, of which 11.6 ended in a swap | 11.5 | 3.29% |
+| SPY, for reading only | +11.20% | −22.75% | | | |
+
+| Against `sell-at-20` | Difference a year, in points (range) | 1. Above 0 | 2. Low end above 0 | Passes |
+|---|---|---|---|---|
+| `hold` | −4.15 (−8.53 to +0.22) | No | No | No |
+| `swap` | −0.53 (−1.68 to +0.62) | No | No | No |
+
+| Average return | 2022 (from March) | 2023 | 2024 | 2025 | 2026 (to 18 December) |
+|---|---|---|---|---|---|
+| `sell-at-20` | −6.89% | +14.63% | +8.20% | +8.61% | +4.21% |
+| `hold` | −8.40% | +9.94% | +6.50% | −2.48% | +2.95% |
+| `swap` | −7.39% | +14.60% | +7.95% | +7.14% | +3.81% |
+| SPY | −12.67% | +24.29% | +23.30% | +16.35% | +6.67% |
+
+**Verdict: neither passes.** The 20-day sale comes back to the exit monitor, in a separate change that needs its own approval. Until that's built, Dawn still holds until the stop or target.
+
+What it means:
+
+- **Holding did worse, though the range just reaches zero.** It trailed in all five calendar years, but 2025 alone made up more than half of the gap. Without 2025 the difference would have been about −2.4 points a year. That's strong evidence against holding, not proof.
+- **Waiting didn't pay.** Looked at after the run, with the second program: stocks kept past day 20 and sold later were held about 14 more trading days, and ended 0.6% below their day-20 close on average. 51% of them hit the stop and 49% the target. Meanwhile they took up places, so `hold` made fewer trades.
+- **Swapping is closer to "can't tell".** As stated in advance, this test would rarely pass a swap even if the idea were right. It frees a stalled stock's place much as the 20-day sale does, and choosing when to do it by strength added nothing here.
+- **The 20-day sale is only the best of these three.** All three trailed SPY, so this says nothing in favour of `trend-v1`'s buys. The accounts also usually kept a quarter or more of their money in cash, which earned nothing, so the gap to SPY isn't a like-for-like comparison.
+
+The learn group has now been seen for these three versions as well, and any new design must say so. Rerunning this one with changed settings, such as another day or another swap timing, would be tuning. A new question needs a new version and a new note.
