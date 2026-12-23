@@ -1,6 +1,12 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
+// Git tells its hooks which repository they run for through GIT_DIR and similar
+// variables. The pre-push hook runs these tests, so in a git worktree a test's
+// "throwaway" repository was really this one, and its settings were overwritten
+// (2026-12-22). Tests start without those variables.
+for (const name of Object.keys(process.env)) if (name.startsWith("GIT_")) delete process.env[name];
+
 export default defineConfig({
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
