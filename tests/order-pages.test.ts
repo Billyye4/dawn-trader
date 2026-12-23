@@ -194,6 +194,7 @@ describe("the words for a sale", () => {
   it("say which level, and which try", () => {
     expect(orderTitle(sale())).toBe("Sell 4 TEST at $18.92 or more · stop reached");
     expect(orderTitle(sale({ reason: "target", attempt: 3 }))).toBe("Sell 4 TEST at $18.92 or more · target reached · try 3");
+    expect(orderTitle(sale({ reason: "time", limitCents: 2077 }))).toBe("Sell 4 TEST at $20.77 or more · day 20");
     expect(orderTitle(sale({ side: "buy", limitCents: 2001 }))).toBe("Buy 4 TEST at $20.01 or less");
     expect(orderStatus(sale({ status: "cancelled" }), NOW)).toBe("Cancelled, nothing sold");
     expect(orderStatus(sale({ status: "cancelled", side: "buy" }), NOW)).toBe("Cancelled, nothing bought");
@@ -212,12 +213,13 @@ describe("the words for a sale", () => {
   });
 
   const state = { canSell: true, halted: false, marketOpen: true };
-  const open = (check: object | null = {}, sales: Order[] = []) => ({
-    entry: { stopCents: 1900, targetCents: 2150 }, sales, remaining: 4,
+  const open = (check: object | null = {}, sales: Order[] = [], startedAt = new Date("2026-12-30T17:30:00Z")) => ({
+    entry: { stopCents: 1900, targetCents: 2150, startedAt }, sales, remaining: 4,
     check: check && { checkedAt: NOW, lastCents: 2000, dueSince: null, rule: "crossed", detail: null, ...check },
   }) as unknown as OpenEntry;
   it.each([
-    ["watching", open(), state, "Sells at $19.00 or below, or at $21.50 or above.", false],
+    ["watching", open(), state, "Sells at $19.00 or below, at $21.50 or above, or near the close on Jan 28 (day 20).", false],
+    ["past day 20, before its next check", open({}, [], new Date("2026-12-01T17:30:00Z")), state, "It's trading day 20 or later, so it sells at the next check.", false],
     ["not checked yet", open(null), state, "Waiting for the first price check.", false],
     ["the day it was bought", open({ rule: "sameDay", detail: "It waits." }), state, "It waits.", false],
     ["held up", open({ rule: "quote", detail: "The price is old." }), state, "The price is old.", true],

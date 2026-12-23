@@ -1,5 +1,6 @@
 import type { Order } from "@/generated/prisma/client";
 import { timeLeft } from "@/lib/approvals/expiry";
+import { HOLD_DAYS, lastDay, timeIsUp } from "@/lib/checklist/hold-limit";
 import { addDays, etDate } from "@/lib/et-date";
 import type { OpenEntry } from "./entries";
 import { isLost } from "./track";
@@ -22,10 +23,13 @@ export function orderStatus(o: Order, now: Date): string {
 
 const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
-/** "Buy 4 TEST at $20.01 or less", or for a sale which level it's for and which try it is. */
+const why = (reason: string | null) => (reason === "time" ? `day ${HOLD_DAYS}` : reason === "target" ? "target reached" : "stop reached");
+const shortDate = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" });
+
+/** "Buy 4 TEST at $20.01 or less", or for a sale why it's sold and which try it is. */
 export function orderTitle(o: Order): string {
   if (o.side !== "sell") return `Buy ${o.quantity} ${o.symbol} at ${dollars(o.limitCents)} or less`;
-  return `Sell ${o.quantity} ${o.symbol} at ${dollars(o.limitCents)} or more · ${o.reason === "target" ? "target" : "stop"} reached${(o.attempt ?? 1) > 1 ? ` · try ${o.attempt}` : ""}`;
+  return `Sell ${o.quantity} ${o.symbol} at ${dollars(o.limitCents)} or more · ${why(o.reason)}${(o.attempt ?? 1) > 1 ? ` · try ${o.attempt}` : ""}`;
 }
 
 /** "today", "yesterday" or "9 days ago", in market time. */
@@ -60,5 +64,7 @@ export function exitStatus({ entry, sales, check }: OpenEntry, now: Date, state:
   if (!state.marketOpen) return { text: "Checked again when the market opens.", warn: false };
   if (!check) return { text: "Waiting for the first price check.", warn: false };
   if (check.detail) return { text: check.detail, warn: check.rule !== "sameDay" };
-  return { text: `Sells at ${dollars(entry.stopCents)} or below, or at ${dollars(entry.targetCents)} or above.`, warn: false };
+  if (timeIsUp(entry.startedAt, now)) return { text: `It's trading day ${HOLD_DAYS} or later, so it sells at the next check.`, warn: false };
+  const last = shortDate.format(new Date(`${lastDay(entry.startedAt)}T12:00:00Z`));
+  return { text: `Sells at ${dollars(entry.stopCents)} or below, at ${dollars(entry.targetCents)} or above, or near the close on ${last} (day ${HOLD_DAYS}).`, warn: false };
 }

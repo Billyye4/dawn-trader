@@ -1,8 +1,9 @@
 import type { Order, Prisma, PrismaClient } from "@/generated/prisma/client";
 import { latestSwitchId } from "@/lib/approvals/store";
-import { checkExit, type ExitProposal } from "@/lib/checklist/checklist";
+import { checkExit, type ExitProposal, type ExitReason } from "@/lib/checklist/checklist";
 import { dayTradeActivity } from "@/lib/checklist/day-trades";
 import { cents, loadOrders } from "@/lib/checklist/dry-run";
+import { timeIsUp } from "@/lib/checklist/hold-limit";
 import { loadLimits } from "@/lib/checklist/limit-store";
 import type { ResolvedLimits } from "@/lib/checklist/limits";
 import { etDate } from "@/lib/et-date";
@@ -16,7 +17,8 @@ import { checkPreview, Gone, MAX_READING_AGE_MS, MAX_SEND_MS, placeOnce, retryWa
 
 // The exit monitor (ARCHITECTURE.md, "8. Exit monitor"). For every stock Dawn
 // bought, it compares the price with the stop and target you approved and sells
-// when one is reached. It needs no approval, and the kill switch doesn't stop
+// when one is reached, or near the close of trading day 20 when neither was
+// (hold-limit.ts). It needs no approval, and the kill switch doesn't stop
 // it, because selling lowers risk. Only "Halt everything" does.
 //
 // A sale goes out once, like a buy. One that hasn't filled after a minute is
@@ -32,6 +34,9 @@ export const UNDER_BID_BPS = 10;
 
 /** How long Dawn waits before asking again about shares the account didn't show. */
 export const NOT_HELD_WAIT_MS = 5 * 60_000;
+
+/** Which sales go out first when several are due. */
+const URGENCY: readonly ExitReason[] = ["stop", "time", "target"];
 
 export interface ExitOptions {
   clock: () => Date;
@@ -53,7 +58,7 @@ type Quote = { last: number; bid: number | null; ask: number | null; ts: Date };
  * the last trade than the price collar allows, and never under the target when
  * it sells at the target. Without a bid it's the collar's low end.
  */
-export function exitLimitCents(reason: "stop" | "target", quote: { lastCents: number; bidCents: number }, targetCents: number, collarBps: number): number {
+export function exitLimitCents(reason: ExitReason, quote: { lastCents: number; bidCents: number }, targetCents: number, collarBps: number): number {
   const low = Math.ceil((quote.lastCents * (10_000 - collarBps)) / 10_000);
   const high = Math.floor((quote.lastCents * (10_000 + collarBps)) / 10_000);
   const under = quote.bidCents > 0 ? quote.bidCents - Math.max(1, Math.round((quote.bidCents * UNDER_BID_BPS) / 10_000)) : low;
@@ -62,10 +67,10 @@ export function exitLimitCents(reason: "stop" | "target", quote: { lastCents: nu
 }
 
 type Verdict =
-  | { kind: "sell"; quantity: number; limitCents: number; reason: "stop" | "target" }
-  /** Neither level is reached. */
+  | { kind: "sell"; quantity: number; limitCents: number; reason: ExitReason }
+  /** Neither level is reached, and there's time left. */
   | { kind: "watching" }
-  /** A level is reached, but it waits on purpose: the day-of-purchase rule. */
+  /** It should be sold, but it waits on purpose: the day-of-purchase rule. */
   | { kind: "held"; rule: string; detail: string }
   /** The price or the position can't be used, so nobody knows. */
   | { kind: "stuck"; rule: string; detail: string };
@@ -74,15 +79,15 @@ type Verdict =
 function judge(open: OpenEntry, quote: Quote, held: number, tradable: boolean, boughtToday: boolean, limits: ResolvedLimits, now: Date): Verdict {
   const { entry, remaining } = open;
   const q = { lastCents: cents(quote.last), bidCents: cents(quote.bid ?? 0), askCents: cents(quote.ask ?? 0), at: quote.ts };
-  // Only one of the two can be reached, and checkExit confirms which.
-  const reason = q.lastCents <= entry.stopCents ? "stop" : "target";
+  // A level comes before the time limit, and checkExit confirms whichever it is.
+  const reason = q.lastCents <= entry.stopCents ? "stop" : q.lastCents < entry.targetCents && timeIsUp(entry.startedAt, now) ? "time" : "target";
   const proposal: ExitProposal = {
     symbol: entry.symbol, quantity: Math.min(remaining, held), reason, stopCents: entry.stopCents, targetCents: entry.targetCents,
     limitCents: limits.ok ? exitLimitCents(reason, q, entry.targetCents, limits.limits.collarBps) : 0,
   };
   // A severe loss is measured from the price you approved, not from the fill: a buy that filled cheaply on a falling
   // price can sit right at its stop, where any move would look severe and become a day trade.
-  const state = { now, symbolTradable: tradable, heldQuantity: held, quote: q, exitOrderOpen: false, boughtToday, entryCents: entry.limitCents };
+  const state = { now, symbolTradable: tradable, heldQuantity: held, quote: q, exitOrderOpen: false, boughtAt: entry.startedAt, boughtToday, entryCents: entry.limitCents };
   const result = checkExit(proposal, state, limits);
   if (result.ok) return { kind: "sell", quantity: result.order.quantity, limitCents: result.order.limitCents, reason };
   if (result.rule === "crossed") return { kind: "watching" };
@@ -121,7 +126,7 @@ export async function sellAtLevels(db: PrismaClient, broker: OrderBroker, option
   await stopOnUnknownOrders(db, readAt);
   const limits = await loadLimits(db, readAt);
   const out: Exited[] = [];
-  const due: { open: OpenEntry; reason: "stop" | "target" }[] = [];
+  const due: { open: OpenEntry; reason: ExitReason }[] = [];
   for (const e of open) {
     const quote = look.quotes.find((q) => q.symbol === e.entry.symbol);
     // The account is read right before a sale. Until then the shares count as held.
@@ -131,8 +136,8 @@ export async function sellAtLevels(db: PrismaClient, broker: OrderBroker, option
     await saveVerdict(db, e, verdict, quote, readAt);
     if (verdict.kind === "sell") due.push({ open: e, reason: verdict.reason });
   }
-  // Stops first: a falling price can't wait for a target sale.
-  due.sort((a, b) => Number(a.reason === "target") - Number(b.reason === "target"));
+  // Stops first: a falling price can't wait. Then the ones that have to go before the close.
+  due.sort((a, b) => URGENCY.indexOf(a.reason) - URGENCY.indexOf(b.reason));
   for (const { open: e } of due) out.push({ entryId: e.entry.id, ...(await sellOne(db, broker, options, e, limits)) });
   return out;
 }

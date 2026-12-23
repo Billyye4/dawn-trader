@@ -30,7 +30,7 @@ const TEXT = {
 /** Why an open order should be cancelled now, or null. */
 async function reasonToCancel(db: PrismaClient, order: Order, quotes: Look["quotes"], now: Date): Promise<string | null> {
   if (order.side === "sell") {
-    // The kill switch doesn't stop sales at a stop or target. "Halt everything" does.
+    // The kill switch doesn't stop sales. "Halt everything" does.
     if ((await readKillSwitch(db)).exitsHalted) return "You halted everything.";
     return now >= order.cancelAfter ? "It didn't fill in time." : null;
   }

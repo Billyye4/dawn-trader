@@ -34,7 +34,7 @@ export async function stopNow(): Promise<StopState> {
   return { ok: true, message: "The kill switch is on." };
 }
 
-/** "Halt everything": also stops selling at a stop or target. At once and with no PIN, whether or not the switch is already on. */
+/** "Halt everything": also stops selling. At once and with no PIN, whether or not the switch is already on. */
 export async function haltNow(): Promise<StopState> {
   try {
     await assertSession();

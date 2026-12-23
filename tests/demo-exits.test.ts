@@ -1,5 +1,5 @@
 // The demo's exit monitor from start to finish: made-up prices reach a stop and
-// a target, and a stock bought today only dips.
+// a target, a stock held past day 20 is sold for that, and one bought today only dips.
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { latestPositions } from "@/lib/dashboard/today";
@@ -19,7 +19,7 @@ const NOW = new Date("2026-12-04T19:00:00Z"); // Friday 2 PM ET
 beforeAll(async () => { await seedDemo(db, NOW); }, 30_000);
 
 describe("the demo's prices", () => {
-  it("moves two stocks to their stop and target, and dips the one bought today without selling it", { timeout: 30_000 }, async () => {
+  it("sells at a stop, at a target and after day 20, and dips the one bought today without selling it", { timeout: 30_000 }, async () => {
     const demo = { DATABASE_URL: "file:./data/demo.db" };
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
@@ -41,7 +41,7 @@ describe("the demo's prices", () => {
       }
       const sales = await db.order.findMany({ where: { side: "sell" }, orderBy: [{ symbol: "asc" }, { id: "asc" }] });
       expect(sales.map((o) => `${o.symbol} ${o.reason} ${o.attempt} ${o.status} ${o.filledQty}`)).toEqual([
-        "AURORA stop 1 cancelled 0", "AURORA stop 2 filled 12", "LANTRN target 1 cancelled 0", "LANTRN target 2 filled 6",
+        "AURORA stop 1 cancelled 0", "AURORA stop 2 filled 12", "LANTRN target 1 cancelled 0", "LANTRN target 2 filled 6", "MERIDN time 1 cancelled 0", "MERIDN time 2 filled 2",
       ]);
       const [left] = await openEntries(db);
       expect(left).toMatchObject({ entry: { symbol: "GRANIT" }, check: { rule: "sameDay", dueSince: null } });

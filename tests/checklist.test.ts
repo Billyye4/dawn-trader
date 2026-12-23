@@ -10,6 +10,7 @@ import {
   type EarningsKnowledge, type EntryProposal, type EntryState, type ExitProposal, type ExitState,
 } from "@/lib/checklist/checklist";
 import { addDays, etDate } from "@/lib/et-date";
+import { isTradingDay } from "@/lib/market-calendar";
 import { ceilingsFrom, DEFAULT_LIMITS, effectiveOrderMax, resolveLimits, type Ceilings, type RiskLimits } from "@/lib/checklist/limits";
 import { parseEnv } from "@/lib/env";
 
@@ -398,7 +399,7 @@ const exitP = (o: Partial<ExitProposal> = {}): ExitProposal => ({ symbol: "TEST"
 const exitS = (o: Partial<ExitState> = {}): ExitState => ({
   now: NOW, symbolTradable: true, heldQuantity: 4, exitOrderOpen: false,
   quote: { lastCents: 1895, bidCents: 1894, askCents: 1896, at: ago(1) },
-  boughtToday: false, entryCents: 0, ...o,
+  boughtToday: false, boughtAt: ago(6 * 86_400), entryCents: 0, ...o,
 });
 const exitRule = (r: ReturnType<typeof checkExit>) => (r.ok ? "ok" : r.rule);
 
@@ -428,6 +429,56 @@ describe("checkExit", () => {
 
   it("allows selling part of a position", () => {
     expect(exitRule(checkExit(exitP({ quantity: 1 }), exitS(), LIMITS))).toBe("ok");
+  });
+});
+
+describe("checkExit: the time limit", () => {
+  // Bought Tue 2027-01-05, so day 20 is Tue 2027-02-02 (Martin Luther King Jr. Day is a holiday).
+  const boughtAt = new Date("2027-01-05T17:30:00Z");
+  const due = new Date("2027-02-02T20:45:00Z"); // 3:45 PM ET
+  const between = (now: Date, o: Partial<ExitState> = {}): ExitState =>
+    exitS({ now, boughtAt, quote: { lastCents: 2080, bidCents: 2079, askCents: 2081, at: now }, ...o });
+  const time = (o: Partial<ExitProposal> = {}) => exitP({ reason: "time", limitCents: 2077, ...o });
+
+  it("sells between the levels once it's up, and not a minute before", () => {
+    expect(checkExit(time(), between(due), LIMITS)).toEqual({ ok: true, order: { symbol: "TEST", side: "sell", quantity: 4, limitCents: 2077 } });
+    expect(checkExit(time(), between(new Date(due.getTime() - 60_000)), LIMITS)).toEqual({ ok: false, rule: "crossed", detail: "It isn't near the close of trading day 20 yet." });
+  });
+
+  it("doesn't count for a stop or target the price hasn't reached", () => {
+    expect(exitRule(checkExit(time({ reason: "stop" }), between(due), LIMITS))).toBe("crossed");
+    expect(exitRule(checkExit(time({ reason: "target" }), between(due), LIMITS))).toBe("crossed");
+  });
+
+  it("waits for the next trading day when more was bought today", () => {
+    expect(checkExit(time(), between(due, { boughtToday: true, entryCents: 2000 }), LIMITS)).toEqual({ ok: false, rule: "sameDay",
+      detail: "TEST was bought today, so the day 20 sale waits for the next trading day to avoid a day trade." });
+  });
+
+  it("follows every other rule, and needs a real purchase date", () => {
+    expect(exitRule(checkExit(time(), between(due, { boughtAt: new Date(NaN) }), LIMITS))).toBe("input");
+    expect(exitRule(checkExit(exitP(), exitS({ boughtAt: new Date(NaN) }), LIMITS))).toBe("ok"); // a stop doesn't use it
+    expect(exitRule(checkExit(time({ quantity: 5 }), between(due), LIMITS))).toBe("quantity");
+    expect(exitRule(checkExit(time(), between(due, { heldQuantity: 0 }), LIMITS))).toBe("held");
+    expect(exitRule(checkExit(time(), between(due, { symbolTradable: false }), LIMITS))).toBe("session");
+    expect(exitRule(checkExit(time(), between(due, { quote: { lastCents: 2080, bidCents: 2079, askCents: 2081, at: boughtAt } }), LIMITS))).toBe("quote");
+    expect(exitRule(checkExit(time({ limitCents: 2000 }), between(due), LIMITS))).toBe("collar");
+    expect(exitRule(checkExit(time(), between(due, { exitOrderOpen: true }), LIMITS))).toBe("duplicate");
+    expect(exitRule(checkExit(time(), between(due), resolveLimits({ collarBps: 0 })))).toBe("limits");
+  });
+
+  it("never sells before the end of day 20, whenever it was bought and whenever it's asked", () => {
+    let sold = 0;
+    fc.assert(fc.property(fc.integer({ min: 0, max: 500 * 1440 }), fc.integer({ min: -1440, max: 40 * 1440 }), (start, wait) => {
+      const from = new Date(Date.UTC(2026, 11, 1) + start * 60_000);
+      const now = new Date(from.getTime() + wait * 60_000);
+      if (!checkExit(time(), between(now, { boughtAt: from }), LIMITS).ok) return;
+      sold++;
+      let days = 0; // trading days from the purchase through now, counted one by one
+      for (let d = etDate(from); d <= etDate(now); d = addDays(d, 1)) days += Number(isTradingDay(d));
+      expect(days).toBeGreaterThanOrEqual(20);
+    }), { numRuns: 3000 });
+    expect(sold).toBeGreaterThan(300);
   });
 });
 
@@ -690,24 +741,27 @@ describe("checkExit (properties)", () => {
   it("never sells more than held, only when the quote confirms the exit inside the collar, and on the day of purchase only when severe", () => {
     let approved = 0;
     let sameDaySales = 0;
+    let timeSales = 0;
     fc.assert(
       fc.property(
         fc.integer({ min: 0, max: 20 }), fc.integer({ min: 0, max: 25 }), fc.integer({ min: 100, max: 50_000 }),
-        fc.integer({ min: -300, max: 300 }), fc.integer({ min: -300, max: 300 }), fc.constantFrom("stop" as const, "target" as const),
-        fc.integer({ min: 0, max: 30 }), rarely(8), limitsArb, rarely(3), fc.integer({ min: -500, max: 3_000 }),
-        (held, qty, last, levelBps, limitBps, reason, age, open, limits, boughtToday, entryBps) => {
+        fc.integer({ min: -300, max: 300 }), fc.integer({ min: -300, max: 300 }), fc.constantFrom("stop" as const, "target" as const, "time" as const),
+        fc.integer({ min: 0, max: 30 }), rarely(8), limitsArb, rarely(3), fc.integer({ min: -500, max: 3_000 }), fc.integer({ min: 0, max: 60 }),
+        (held, qty, last, levelBps, limitBps, reason, age, open, limits, boughtToday, entryBps, daysAgo) => {
           const level = last + Math.round((last * levelBps) / 10_000);
           const p = { symbol: "TEST", quantity: qty, limitCents: Math.max(1, last + Math.round((last * limitBps) / 10_000)), reason, stopCents: level, targetCents: level };
           const entryCents = Math.max(1, level + Math.round((level * entryBps) / 10_000));
           const s = { now: NOW, symbolTradable: true, heldQuantity: held, exitOrderOpen: open, quote: { lastCents: last, bidCents: last, askCents: last, at: ago(age) },
-            boughtToday, entryCents };
+            boughtAt: ago(daysAgo * 86_400), boughtToday, entryCents };
           const r = checkExit(p, s, { ok: true, limits });
           if (!r.ok) return;
           approved++;
           expect(r.order.quantity).toBeGreaterThanOrEqual(1);
           expect(r.order.quantity).toBeLessThanOrEqual(held);
           expect(open).toBe(false);
-          expect(reason === "stop" ? last <= p.stopCents : last >= p.targetCents).toBe(true);
+          // Bought 29 days before Jan 5, day 20 was the day before.
+          if (reason === "time") { timeSales++; expect(daysAgo).toBeGreaterThanOrEqual(29); }
+          else expect(reason === "stop" ? last <= p.stopCents : last >= p.targetCents).toBe(true);
           expect(Math.abs(r.order.limitCents - last) * 10_000).toBeLessThanOrEqual(limits.collarBps * last);
           // On the day of purchase only a severe stop-out sells.
           if (boughtToday) {
@@ -722,5 +776,6 @@ describe("checkExit (properties)", () => {
     );
     expect(approved).toBeGreaterThan(50);
     expect(sameDaySales).toBeGreaterThan(0);
+    expect(timeSales).toBeGreaterThan(20);
   });
 });

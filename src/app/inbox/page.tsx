@@ -12,6 +12,7 @@ import { timeLeft } from "@/lib/approvals/expiry";
 import { isTab, loadInbox, TABS, tabOf, type InboxItem, type PickState, type Tab } from "@/lib/approvals/inbox";
 import { dollars } from "@/lib/checklist/checklist";
 import { approvedLine, loadDryRuns, summarize, type DryRun, type Mark, type RuleMark } from "@/lib/checklist/dry-run";
+import { HOLD_DAYS } from "@/lib/checklist/hold-limit";
 import { ceilingsFrom } from "@/lib/checklist/limits";
 import { orderStatus } from "@/lib/execution/describe";
 import { canSendOrders } from "@/lib/execution/make-broker";
@@ -144,6 +145,7 @@ const headline = (o: Order) => `Buy ${o.quantity} ${o.quantity === 1 ? "share" :
 const orderLines = (o: Order) => [
   `Total: at most ${dollars(o.valueCents)}, ${(o.equityShareBps / 100).toFixed(1)}% of the account`,
   `Stop ${dollars(o.stopCents)} · target ${dollars(o.targetCents)}`,
+  `Sold near the close of trading day ${HOLD_DAYS} if neither is reached`,
   `At risk if the stop is hit: ${dollars(o.riskCents)}`,
 ];
 

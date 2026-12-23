@@ -3,7 +3,8 @@ import { isDemoDatabase } from "@/lib/env";
 import { etDate } from "@/lib/et-date";
 
 // Prices that move, for the demo's exit monitor. Two stocks "bought" days ago
-// head for their stop and their target, and the sample buy dips under its stop
+// head for their stop and their target, a third has been held for over 20
+// trading days and is sold for that alone, and the sample buy dips under its stop
 // right after it fills, to show that it isn't sold on the day it was bought.
 // Only a demo database ever gets these made-up prices.
 
@@ -12,22 +13,24 @@ const SECOND = 1000;
 
 /** Where each stock starts and ends up, as a share of its price when the demo was built. */
 const MOVES = {
-  AURORA: { stop: 0.97, target: 1.08, end: 0.965, startAfter: 45 * SECOND, takes: 45 * SECOND },
-  LANTRN: { stop: 0.94, target: 1.03, end: 1.035, startAfter: 75 * SECOND, takes: 60 * SECOND },
+  AURORA: { boughtDaysAgo: 9, stop: 0.97, target: 1.08, end: 0.965, startAfter: 45 * SECOND, takes: 45 * SECOND },
+  LANTRN: { boughtDaysAgo: 6, stop: 0.94, target: 1.03, end: 1.035, startAfter: 75 * SECOND, takes: 60 * SECOND },
+  // 35 days hold at least 21 trading days, whatever the holidays. Its price stays between its levels.
+  MERIDN: { boughtDaysAgo: 35, stop: 0.9, target: 1.1, end: 1, startAfter: 0, takes: SECOND },
 } as const;
 /** The approvable pick that fills (agent-seed.ts). Its stop is 4% down, and twice that would count as severe. */
 const DIPS = { symbol: "GRANIT", end: 0.95, startAfter: 20 * SECOND, takes: 30 * SECOND };
 
 const cents = (n: number) => Math.round(n * 100);
 
-/** Buys Dawn "made" 9 and 6 days ago, for two of the demo account's holdings. */
+/** Buys Dawn "made" earlier, for three of the demo account's holdings. */
 export async function seedDemoEntries(db: PrismaClient, now: Date): Promise<void> {
   const snapshot = await db.portfolioSnapshot.findFirst({ orderBy: { ts: "desc" }, include: { positions: true } });
-  for (const [i, [symbol, move]] of Object.entries(MOVES).entries()) {
+  for (const [symbol, move] of Object.entries(MOVES)) {
     const position = snapshot?.positions.find((p) => p.symbol === symbol);
     const quote = await db.quote.findFirst({ where: { symbol }, orderBy: { ts: "desc" } });
     if (!position || !quote) continue;
-    const at = new Date(now.getTime() - (9 - 3 * i) * DAY_MS);
+    const at = new Date(now.getTime() - move.boughtDaysAgo * DAY_MS);
     const price = position.avgCost ?? quote.last;
     const order = await db.order.create({ data: {
       key: `demo-buy-${symbol}`, symbol, side: "buy", quantity: position.quantity, limitCents: cents(price), stopCents: cents(quote.last * move.stop), targetCents: cents(quote.last * move.target),

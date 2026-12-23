@@ -121,12 +121,13 @@ describe("anything, in any order", () => {
   }, 60_000);
 });
 
-/** A stock Dawn bought last week, now under its stop. */
-async function toSell(behave?: () => Behaviour) {
+/** A stock Dawn bought last week, now under its stop; or one it has held past day 20, between its levels. */
+async function toSell(why: "stop" | "time" = "stop") {
   await reset(db);
-  await addStock(db, "TEST"); await addAccount(db); await bought(db);
-  const m = market(behave);
-  m.m.quote = priced(18.95);
+  await addStock(db, "TEST"); await addAccount(db);
+  await bought(db, why === "time" ? { startedAt: new Date("2026-12-01T17:30:00Z") } : {});
+  const m = market();
+  m.m.quote = priced(why === "time" ? 20.8 : 18.95);
   m.m.account.positions = [holding(4)];
   return m;
 }
@@ -135,11 +136,11 @@ const soldShares = (m: Market) => m.broker.book.reduce((n, o) => n + o.filledQua
 const stillOpen = (m: Market) => m.broker.book.filter((o) => o.state === "queued" || o.state === "partially_filled").length;
 
 describe("a crash while selling", () => {
-  it.each(["before", "after"] as const)("%s any call, then a restart, never sells the shares twice", async (when) => {
+  it.each([["before", "stop"], ["after", "stop"], ["before", "time"], ["after", "time"]] as const)("%s any call, then a restart, never sells the shares twice (%s)", async (when, why) => {
     let at = 1;
     let lost = 0;
     for (; ; at++) {
-      const m = await toSell();
+      const m = await toSell(why);
       const doomed = dying(db, m.broker, at, when);
       await m.run(doomed.db, doomed.broker).catch(orThrow);
       m.m.timer.at = null; // what was only in memory is lost
@@ -148,7 +149,7 @@ describe("a crash while selling", () => {
       expect(m.broker.placeCalls, label).toBeLessThanOrEqual(1);
       const [sale, ...more] = await db.order.findMany({ where: { side: "sell" } });
       expect(more, label).toEqual([]);
-      if (m.broker.book.length === 1) expect(sale, label).toMatchObject({ status: "filled", filledQty: 4 });
+      if (m.broker.book.length === 1) expect(sale, label).toMatchObject({ status: "filled", filledQty: 4, reason: why });
       else {
         // Written down but never sent. Dawn can't know that, so it waits for you.
         expect(sale, label).toMatchObject({ status: "unknown" });
@@ -195,10 +196,10 @@ describe("selling, whatever happens", () => {
     { weight: 1, arbitrary: fc.record({ do: fc.constantFrom("kill" as const, "halt" as const, "off" as const, "race" as const, "answer" as const), n: fc.constant(0) }) },
   );
 
-  it("never more than Dawn bought, never two at once, never away from a level, never while halted", async () => {
+  it.each(["stop", "time"] as const)("never more than Dawn bought, never two at once, never without a reason, never while halted (%s)", async (why) => {
     let everything = 0;
     await fc.assert(fc.asyncProperty(fc.array(behaviour, { minLength: 1, maxLength: 4 }), fc.array(action, { minLength: 4, maxLength: 14 }), async (behaviours, actions) => {
-      const m = await toSell();
+      const m = await toSell(why);
       await setFirstPin(db, PIN, NOW);
       m.m.account.positions = [holding(10)]; // 6 of them aren't Dawn's
       // More shares than a sale is for can't fill.
@@ -228,7 +229,7 @@ describe("selling, whatever happens", () => {
         }
 
         expect(m.broker.placeCalls - before).toBeLessThanOrEqual(1);
-        if (halted || (cents > 1900 && cents < 2150)) expect(m.broker.placeCalls).toBe(before);
+        if (halted || (why === "stop" && cents > 1900 && cents < 2150)) expect(m.broker.placeCalls).toBe(before);
         expect(soldShares(m)).toBeLessThanOrEqual(4);
         expect(stillOpen(m)).toBeLessThanOrEqual(1);
         const rows = await db.order.findMany({ where: { side: "sell" } });
