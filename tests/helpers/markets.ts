@@ -18,6 +18,13 @@ export interface MarketKind {
    * before (capped at 4 units). Above 0, strong stocks keep rising. Below 0, they fall back.
    */
   strengthPays?: number;
+  /**
+   * Highs and lows as if the price moved without a break from the open to the
+   * close. Without it a price jumps in 6 steps a day and can skip past a stop
+   * that a test still fills exactly, which made stops look several points a
+   * year better than they are. The first step stays a jump: it's the overnight gap.
+   */
+  smooth?: boolean;
 }
 
 const GROUPS = 8, STEPS = 6;
@@ -79,12 +86,20 @@ export function madeUpMarket(seed: number, stocks: number, days: number, kind: M
     dates.forEach((ts, d) => {
       const { size, market, groups } = shared[d], own = vol * size;
       const pull = Math.max(-4, Math.min(4, signals[d - 1]?.strength ?? 0)) * (kind.strengthPays ?? 0);
+      const spread = ((beta * 0.01 * size) ** 2 + own * own) / STEPS; // one step's variance
       let open = 0, high = 0, low = 0;
       for (let k = 0; k < STEPS; k++) {
         const common = beta * market[k] + (group === null ? 0 : groups[group] / STEPS);
+        const before = price;
         price *= Math.exp(common + (growth + pull - (own * own) / 2) / STEPS + (own / Math.sqrt(STEPS)) * normal());
         if (k === 0) open = high = low = price;
         high = Math.max(high, price); low = Math.min(low, price);
+        if (kind.smooth && k > 0) {
+          // The highest and lowest points of a random path between two known prices (a Brownian bridge).
+          const middle = Math.log(before * price), gap = Math.log(price / before) ** 2;
+          high = Math.max(high, Math.exp((middle + Math.sqrt(gap - 2 * spread * Math.log(1 - draw()))) / 2));
+          low = Math.min(low, Math.exp((middle - Math.sqrt(gap - 2 * spread * Math.log(1 - draw()))) / 2));
+        }
       }
       const bar = { ts, open, high, low, close: price, volume: 1_000_000 * Math.exp(0.35 * normal()) };
       bars.push(bar);
