@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { connection } from "next/server";
 import { Suspense } from "react";
+import { Dropdown } from "@/components/Dropdown";
 import { Empty, Panel } from "@/components/screen";
 import { db } from "@/lib/db";
 import { describeReport, lastReports } from "@/lib/earnings";
@@ -46,11 +47,11 @@ async function Screener({ searchParams }: { searchParams: PageProps<"/screener">
     <Panel title="Screen runs" labelledBy="runs">
       <form method="get" className="flex flex-wrap items-center gap-3">
         <label htmlFor="run">Stored run</label>
-        <select key={run?.id ?? "none"} name="run" id="run" defaultValue={run?.id ?? ""} className="max-w-full rounded-xl border border-input bg-background px-3 py-2">
+        <Dropdown key={run?.id ?? "none"} name="run" id="run" defaultValue={run?.id ?? ""}>
           {!run && <option value="">Select a run</option>}
           {run && !runs.some(r => r.id === run.id) && <option value={run.id}>#{run.id} · {run.kind}</option>}
           {runs.map(r => <option key={r.id} value={r.id}>#{r.id} · {etParts(r.asOf).date} ET · {r.kind} · {r._count.results} symbols</option>)}
-        </select>
+        </Dropdown>
         <button className="rounded-full bg-accent px-4 py-2 text-sm">View</button>
       </form>
     </Panel>

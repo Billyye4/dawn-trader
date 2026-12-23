@@ -1,6 +1,7 @@
 import {
   ChartColumn,
   ChartLine,
+  ClipboardPen,
   Funnel,
   House,
   Inbox,
@@ -22,6 +23,7 @@ export interface NavItem {
 export const NAV: readonly NavItem[] = [
   { href: "/", label: "Today", icon: House },
   { href: "/inbox", label: "Inbox", icon: Inbox },
+  { href: "/picks", label: "Picks", icon: ClipboardPen },
   { href: "/markets", label: "Markets", icon: ChartLine },
   { href: "/screener", label: "Screener", icon: Funnel },
   { href: "/positions", label: "Positions", icon: Layers },
