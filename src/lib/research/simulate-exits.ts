@@ -28,6 +28,25 @@ function checkExits(x: Exits, costBps: number) {
 }
 
 /**
+ * Where a position sells on one bar, or null if it doesn't. A stop comes before
+ * a target on the same bar, a gap past the stop fills at the open, and one past
+ * the target fills at the target. `sameDayStopPct` applies on the day of purchase.
+ */
+export function exitOnBar(
+  b: PriceBar, p: { entry: number; stop: number; target: number }, dayOfPurchase: boolean, sameDayStopPct: number | null,
+): { price: number; outcome: "stop" | "target" } | null {
+  if (dayOfPurchase && sameDayStopPct !== null) {
+    const severe = p.entry - (p.entry - p.stop) * (sameDayStopPct / 100);
+    return b.low <= severe ? { price: severe, outcome: "stop" } : null;
+  }
+  if (b.open <= p.stop) return { price: b.open, outcome: "stop" };
+  if (b.open >= p.target) return { price: p.target, outcome: "target" };
+  if (b.low <= p.stop) return { price: p.stop, outcome: "stop" };
+  if (b.high >= p.target) return { price: p.target, outcome: "target" };
+  return null;
+}
+
+/**
  * One position at a time. `enterAt(i)` returns ATR(14) when bar i signals an
  * entry, else null; it must use bars 0..i only. Entry is at the next open.
  */
@@ -48,15 +67,9 @@ export function simulateExits(bars: readonly PriceBar[], enterAt: (i: number) =>
     for (let j = i + 1; j < bars.length && j <= i + x.maxBars; j++) {
       end = j;
       const b = bars[j];
+      const first = j === i + 1, sold = exitOnBar(b, { entry, stop, target }, first, x.sameDayStopPct);
       let exit: number | null = null;
-      if (j === i + 1 && x.sameDayStopPct !== null) {
-        const severe = entry - (entry - stop) * (x.sameDayStopPct / 100);
-        if (b.low <= severe) { exit = severe; t.outcome = "stop"; }
-      }
-      else if (b.open <= stop) { exit = b.open; t.outcome = "stop"; }
-      else if (b.open >= target) { exit = target; t.outcome = "target"; }
-      else if (b.low <= stop) { exit = stop; t.outcome = "stop"; }
-      else if (b.high >= target) { exit = target; t.outcome = "target"; }
+      if (sold) { exit = sold.price; t.outcome = sold.outcome; }
       else if (j === i + x.maxBars) { exit = b.close; t.outcome = "time"; }
       if (exit !== null) {
         t.exit = exit; t.exitAt = b.ts.toISOString();
