@@ -139,4 +139,55 @@ Nothing is adopted automatically.
 
 ## Result
 
-Not run yet.
+Run on 2026-12-23 with `npm run research:exits`, after this note was merged ([PR #58](https://github.com/Billyye4/dawn-trader/pull/58)), with everything above this section and the code unchanged since. It ran twice, with identical output. All 75 stocks were used, over 1,205 trading days from 2022-03-03 to 2026-12-18.
+
+A second program, written separately from this note's rules, gave the same returns, exit counts, worst drops and ranges (168 numbers). It read the same stored prices, so it can't show whether those are right.
+
+| Exit | Return a year, average (9 in 10 lists) | Before cost | Worst drop, middle list | Trades a year | Days held | In stocks |
+|---|---|---|---|---|---|---|
+| `dawn` | +7.51% (−2.37% to +17.91%) | +11.17% | −21.59% | 67.2 | 11.1 | 67.5% |
+| `yours` | +8.28% (−0.11% to +18.06%) | +9.13% | −20.14% | 15.8 | 48.4 | 72.3% |
+| `yours+limit` | +3.68% (−4.14% to +11.61%) | +4.77% | −23.55% | 21.2 | 35.8 | 73.1% |
+| `trail-10` | +1.91% (−6.06% to +11.21%) | +3.05% | −25.78% | 22.6 | 33.7 | 73.9% |
+| `hold-63`, shown only | +8.08% (−1.28% to +20.65%) | +8.75% | −22.67% | 12.5 | 63.0 | 73.9% |
+| SPY, for reading only | +11.20% | | −22.75% | | | 100% |
+
+| Against `dawn`, in points a year | Main (range) | Low end above +3 | Passes | Strict (range) |
+|---|---|---|---|---|
+| `yours` | +0.61 (−5.25 to +6.48) | No | No | +0.58 (−5.34 to +6.50) |
+| `yours+limit` | −3.83 (−9.35 to +1.70) | No | No | −4.93 (−10.90 to +1.05) |
+| `trail-10` | −5.51 (−11.23 to +0.21) | No | No | −5.57 (−11.19 to +0.05) |
+
+| Average return | 2022 (from March) | 2023 | 2024 | 2025 | 2026 (to 18 December) |
+|---|---|---|---|---|---|
+| `dawn` | −6.72% | +17.62% | +12.30% | +9.62% | +7.38% |
+| `yours` | −1.51% | +12.43% | +17.83% | +10.34% | +3.59% |
+| `yours+limit` | −8.70% | +7.74% | +17.41% | +3.41% | +1.56% |
+| `trail-10` | −12.30% | +6.84% | +12.91% | +4.34% | +1.13% |
+| `hold-63` | −0.18% | +26.19% | +13.04% | +4.87% | +0.39% |
+| SPY | −12.67% | +24.29% | +23.30% | +16.35% | +6.67% |
+
+**Verdict: none passes.** Dawn keeps its stop and target, and the 20-day sale comes back to the exit monitor in a separate change that needs its own approval.
+
+What it means:
+
+- **`yours` against `dawn` is "can't tell".** The difference is under a point, and before cost `yours` was behind: it catches up by trading a quarter as often. As stated in advance, a gain smaller than 7 to 10 points would usually be missed.
+- **The two exits with a loss limit did worse,** though neither range is wholly below zero.
+
+Shown for reading only, so none of this is a verdict:
+
+| Trades, each counted once | Lost more than 12% | Worst trade | Above the earlier high within 21 days of a trailing-stop sale (calmer, jumpier) |
+|---|---|---|---|
+| `dawn` | 1.2% of 8,558 | −30.36% | |
+| `yours` | 10.2% of 4,152 | −51.40% | 53.3% (43.5%, 58.6%) |
+| `yours+limit` | 1.0% of 4,787 | −20.00% | 52.4% (42.7%, 57.8%) |
+| `trail-10` | 0.2% of 4,134 | −19.24% | 26.3% (14.9%, 34.4%) |
+
+- **The 10% limit cost about 4.4 points a year** (−8.06 to −0.83). Looked at after the run, with the second program: 60% of the stocks it sold were above that price when `yours` sold them, by 3.5% on average over all of them. But without the limit, 11% of those same trades lost more than 20%.
+- **That isn't evidence against loss limits.** This list is today's large companies, so it leaves out most stocks that fell and never came back, which are what a limit is for.
+- **A 5% trailing stop is tight for these stocks.** More than half were soon above their earlier high.
+- **Buying dips instead** (2022-12-21 to 2026-12-18): `yours` was 5.93 points ahead of `dawn`, with a range of −2.81 to +14.68. That's "can't tell" too.
+- **Every exit trailed SPY,** with about a quarter or more of the money in cash that earned nothing.
+- **`dawn` earned more here than `sell-at-20` did in `hold-v1`** (+5.29%). The trades are the same. The difference is the better price when a stock opens past its target.
+
+The learn group has now been seen for these four exits as well, 17 rules or versions in all, and any new design must say so. Rerunning this with other percentages would be tuning. A new question needs a new version and a new note.
