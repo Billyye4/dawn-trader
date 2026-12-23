@@ -106,7 +106,7 @@ async function Orders({ now }: { now: Date }) {
     <Panel title="Orders" labelledBy="orders">
       <p className="text-sm leading-relaxed text-muted-foreground">
         {canSend
-          ? "These go to a pretend broker, because this is the demo. Dawn buys what you approve, and sells by itself at each stop or target."
+          ? "These go to a pretend broker, because this is the demo. Dawn buys what you approve, and sells by itself at each stop or target, or on trading day 20."
           : "Dawn can't place orders yet. Once it can, every buy and sale shows here with its status."}
       </p>
       {orders.length > 0 && (

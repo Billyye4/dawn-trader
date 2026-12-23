@@ -255,7 +255,7 @@ describe("demo seed", () => {
     expect(snapshots).toBeGreaterThan(40);
     for (const { symbol } of DEMO_SYMBOLS) expect(symbol).toMatch(/^[A-Z]{6}$/); // longer than any US ticker
     const view = await latestPositions(db, NOW);
-    expect(view?.positions.length).toBe(3);
+    expect(view?.positions.length).toBe(4);
     const invested = view!.positions.reduce((n, p) => n + p.marketValue, 0);
     expect(view!.accountValue).toBeCloseTo(view!.cash + invested, 2);
     const h = await health(db, NOW);

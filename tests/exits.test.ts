@@ -42,6 +42,8 @@ describe("the price it asks for", () => {
     ["never over the collar when the bid is far above", "stop", 1895, 2500, 1913],
     ["never under the target", "target", 2150, 2149, 2150],
     ["just under the bid when it's well past the target", "target", 2300, 2299, 2297],
+    ["just under the bid on day 20, even just short of the target", "time", 2149, 2148, 2146],
+    ["the collar's low end on day 20 without a bid", "time", 2080, 0, 2060],
   ] as const)("is %s", (_, reason, lastCents, bidCents, want) => {
     expect(exitLimitCents(reason, { lastCents, bidCents }, 2150, collar)).toBe(want);
   });
@@ -155,6 +157,133 @@ describe("a stop or target", () => {
     await m.run(db, broker);
     expect(await sales()).toEqual([]);
     expect(await check()).toMatchObject({ rule: "crossed", dueSince: null, lastCents: 1940 });
+  });
+});
+
+describe("day 20", () => {
+  // Bought Tue 2027-01-05. Day 20 is Tue 2027-02-02, and the sale starts at 3:45 PM ET.
+  const BOUGHT = new Date("2027-01-05T17:30:00Z");
+  const DUE = new Date("2027-02-02T20:45:00Z");
+  const NEXT_OPEN = new Date("2027-02-03T14:30:00Z");
+  const after = (ms: number, from = DUE) => new Date(from.getTime() + ms);
+  /** Between its levels, at this moment. */
+  async function held(now: Date, last = 20.8, behave?: () => Behaviour) {
+    await bought(db, { startedAt: BOUGHT });
+    const m = at(last, behave);
+    m.m.now = now;
+    return m;
+  }
+
+  it("sells what reached neither level, once, 15 minutes before the close", async () => {
+    const m = await held(after(-SECOND));
+    await m.run(db);
+    expect(m.broker.placeCalls).toBe(0);
+    expect(await check()).toMatchObject({ rule: "crossed", dueSince: null });
+    await m.next(MINUTE);
+    expect(await sales()).toMatchObject([{ reason: "time", quantity: 4, limitCents: 2077, stopCents: 1900, targetCents: 2150, status: "open" }]);
+    for (let i = 0; i < 10; i++) await m.next();
+    expect(await sales()).toMatchObject([{ status: "filled", filledQty: 4 }]);
+    expect(m.broker.placeCalls).toBe(1);
+    expect(await openEntries(db)).toEqual([]);
+  });
+
+  it.each([["the stop", 18.95, "stop"], ["the target", 21.5, "target"]] as const)("%s still comes first", async (_, last, reason) => {
+    const m = await held(DUE, last);
+    await m.run(db);
+    expect((await sales()).map((s) => s.reason)).toEqual([reason]);
+  });
+
+  it("missed, because the PC was asleep: sells at the next open, not before", async () => {
+    const m = await held(after(16 * MINUTE)); // 4:01 PM
+    await m.run(db);
+    m.m.now = after(-SECOND, NEXT_OPEN); await m.run(db);
+    expect(m.broker.placeCalls).toBe(0);
+    m.m.now = NEXT_OPEN; await m.run(db);
+    expect((await sales()).map((s) => s.reason)).toEqual(["time"]);
+  });
+
+  it("one that doesn't fill is priced again, and carries on the next day", async () => {
+    const m = await held(after(13 * MINUTE), 20.8, () => ({ fills: [0] })); // 3:58 PM
+    await m.run(db);
+    m.m.quote = priced(20.5); await m.next(MINUTE); await m.next();
+    expect((await sales()).map((s) => [s.attempt, s.limitCents])).toEqual([[1, 2077], [2, 2047]]);
+    await m.next(3 * MINUTE); // closed: cancelled, and nothing new is sent
+    await m.next(MINUTE);
+    expect((await sales()).map((s) => s.status)).toEqual(["cancelled", "cancelled"]);
+    expect(await check()).toMatchObject({ dueSince: after(13 * MINUTE) });
+    m.m.behave = () => ({}); m.m.now = NEXT_OPEN; await m.run(db); await m.next();
+    expect((await sales()).at(-1)).toMatchObject({ attempt: 3, reason: "time", status: "filled", filledQty: 4 });
+    expect(sold(m)).toBe(4);
+  });
+
+  it("a stop reached between two tries takes over", async () => {
+    const m = await held(DUE, 20.8, () => ({ accept: "no" }));
+    await m.run(db);
+    m.m.quote = priced(18.9); m.m.behave = () => ({}); await m.next(10 * MINUTE);
+    expect((await sales()).map((s) => s.reason)).toEqual(["time", "stop"]);
+  });
+
+  it("counts from the day of the buy, even if Dawn only learned the next day that it filled", async () => {
+    await bought(db, { startedAt: BOUGHT, finishedAt: new Date("2027-01-06T14:31:00Z") });
+    const m = at(20.8); m.m.now = DUE;
+    await m.run(db);
+    expect((await sales()).map((s) => s.reason)).toEqual(["time"]);
+  });
+
+  it("each buy has its own 20 days", async () => {
+    const m = await held(DUE);
+    const later = await bought(db, { startedAt: new Date("2027-01-06T17:30:00Z") });
+    m.m.account.positions = [holding(8)];
+    for (let i = 0; i < 20; i++) await m.next();
+    expect((await openEntries(db)).map((e) => e.entry.id)).toEqual([later.id]);
+    m.m.now = new Date("2027-02-03T20:45:00Z"); await m.run(db); await m.next();
+    expect(await openEntries(db)).toEqual([]);
+    expect(sold(m)).toBe(8);
+  });
+
+  it("waits for the next trading day when more of the stock was bought that day, by anyone", async () => {
+    const m = await held(DUE);
+    const today = after(-60 * MINUTE);
+    await db.brokerOrder.create({ data: { brokerId: "yours", symbol: "TEST", side: "buy", quantity: 1, state: "filled", createdAt: today, firstSeenAt: today, lastSeenAt: today, acknowledgedAt: today } });
+    await m.run(db);
+    expect(await sales()).toEqual([]);
+    expect(await check()).toMatchObject({ rule: "sameDay", dueSince: null, detail: expect.stringContaining("day 20 sale waits") });
+    m.m.now = NEXT_OPEN; await m.run(db);
+    expect((await sales()).map((s) => s.reason)).toEqual(["time"]);
+  });
+
+  it("sells only the shares Dawn bought", async () => {
+    const m = await held(DUE);
+    m.m.account.positions = [holding(10), holding(5, "YOURS")];
+    for (let i = 0; i < 6; i++) await m.next();
+    expect((await sales()).map((s) => [s.symbol, s.quantity])).toEqual([["TEST", 4]]);
+  });
+
+  it("the kill switch doesn't stop it, \"Halt everything\" does", async () => {
+    const m = await held(DUE);
+    await haltEverything(db, "you", DUE); await m.run(db);
+    expect(m.broker.placeCalls).toBe(0);
+    await db.killSwitchChange.create({ data: { at: DUE, on: false, source: "you" } });
+    await turnOn(db, "you", DUE); await m.next();
+    expect(m.broker.placeCalls).toBe(1);
+  });
+
+  it("goes after stops and before targets", async () => {
+    for (const symbol of ["UP", "OLD", "DOWN"]) await bought(db, { symbol, startedAt: BOUGHT });
+    const m = at(20); m.m.now = DUE;
+    m.m.quotes = { UP: priced(22), OLD: priced(20.8), DOWN: priced(18) };
+    m.m.account.positions = ["UP", "OLD", "DOWN"].map((s) => holding(4, s));
+    await m.run(db);
+    expect((await sales()).map((s) => [s.symbol, s.reason])).toEqual([["DOWN", "stop"], ["OLD", "time"], ["UP", "target"]]);
+  });
+
+  it("starts at 12:45 PM when the market closes at 1 PM", async () => {
+    await bought(db, { startedAt: new Date("2027-10-29T17:30:00Z") }); // day 20 is Fri 2027-11-26
+    const m = at(20.8);
+    m.m.now = new Date("2027-11-26T17:44:59Z"); await m.run(db);
+    expect(m.broker.placeCalls).toBe(0);
+    await m.next(MINUTE);
+    expect((await sales()).map((s) => s.reason)).toEqual(["time"]);
   });
 });
 

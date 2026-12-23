@@ -10,7 +10,7 @@ export function NotSentForm({ id, sale }: { id: number; sale: boolean }) {
     <form action={action} className="flex flex-col gap-3 rounded-2xl border border-loss/40 bg-loss/10 p-4">
       <p>
         Look for this order in the Robinhood app. If it&apos;s there, cancel it there and leave this open: Dawn keeps
-        looking for it. If it isn&apos;t, say so here.{sale && " Until this is settled, Dawn can't sell this stock at its stop or target."}
+        looking for it. If it isn&apos;t, say so here.{sale && " Until this is settled, Dawn can't sell this stock, even at its stop."}
       </p>
       <input type="hidden" name="id" value={id} />
       <div className="flex flex-wrap items-end gap-3">

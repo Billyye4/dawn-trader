@@ -1,5 +1,6 @@
 import { addDays, etDate, isEtDate } from "@/lib/et-date";
 import type { DayTradeActivity } from "./day-trades";
+import { HOLD_DAYS, timeIsUp } from "./hold-limit";
 import { effectiveOrderMax, type Ceilings, type ResolvedLimits, type RiskLimits } from "./limits";
 
 // The phase 5 checklist (ARCHITECTURE.md, "6. Checklist"): the only code that
@@ -293,11 +294,14 @@ function withinCollar(limitCents: number, lastCents: number, limits: RiskLimits)
 
 // ---- Exits ----
 
+/** Why Dawn sells: the stop or target you approved, or trading day 20 with neither reached. */
+export type ExitReason = "stop" | "target" | "time";
+
 export interface ExitProposal {
   symbol: string;
   quantity: number;
   limitCents: number;
-  reason: "stop" | "target";
+  reason: ExitReason;
   stopCents: number;
   targetCents: number;
 }
@@ -309,6 +313,8 @@ export interface ExitState {
   heldQuantity: number;
   quote: Quote;
   exitOrderOpen: boolean;
+  /** When Dawn bought these shares, for the time limit. */
+  boughtAt: Date;
   /** The symbol was bought today (ET), so selling it today would be a day trade. */
   boughtToday: boolean;
   /** The approved purchase price, for the same-day rule. Ignored unless bought today. */
@@ -324,16 +330,16 @@ export type ExitResult =
 
 /**
  * Exits stay automatic and aren't stopped by the kill switch: they reduce
- * risk. They still need a held position, a fresh quote that confirms the
- * stop or target, and a limit price inside the collar. On the day of purchase
- * they wait for the next trading day unless the loss is severe, so an
- * ordinary stop-out isn't a day trade.
+ * risk. They still need a held position, a fresh quote, and a limit price
+ * inside the collar. The quote has to confirm the stop or target, and the date
+ * the time limit. On the day of purchase they wait for the next trading day
+ * unless the loss is severe, so an ordinary stop-out isn't a day trade.
  */
 export function checkExit(p: ExitProposal, s: ExitState, resolved: ResolvedLimits): ExitResult {
   const no = (rule: ExitRule, detail: string): ExitResult => ({ ok: false, rule, detail });
   const q = s.quote;
   const nums = [p.quantity, p.limitCents, p.stopCents, p.targetCents, s.heldQuantity, q.lastCents, q.bidCents, q.askCents, s.entryCents];
-  if (!whole(...nums) || nums.some((v) => v < 0) || Number.isNaN(s.now.getTime()) || Number.isNaN(q.at.getTime()) || (s.boughtToday && s.entryCents <= 0)) {
+  if (!whole(...nums) || nums.some((v) => v < 0) || Number.isNaN(s.now.getTime()) || Number.isNaN(q.at.getTime()) || (s.boughtToday && s.entryCents <= 0) || (p.reason === "time" && Number.isNaN(s.boughtAt.getTime()))) {
     return no("input", "Some of the position or quote data isn't a valid amount.");
   }
   if (!resolved.ok) return no("limits", `The stored risk limits aren't valid: ${resolved.problems.join("; ")}.`);
@@ -343,10 +349,11 @@ export function checkExit(p: ExitProposal, s: ExitState, resolved: ResolvedLimit
   if (!s.symbolTradable) return no("session", `${p.symbol} can't be traded in this session.`);
   const ageMs = s.now.getTime() - q.at.getTime();
   if (ageMs > limits.maxQuoteAgeSeconds * 1000 || ageMs < -5_000 || q.lastCents <= 0) return no("quote", "The quote is stale or unusable.");
-  const crossed = p.reason === "stop" ? q.lastCents <= p.stopCents : q.lastCents >= p.targetCents;
+  if (p.reason === "time" && !timeIsUp(s.boughtAt, s.now)) return no("crossed", `It isn't near the close of trading day ${HOLD_DAYS} yet.`);
+  const crossed = p.reason === "time" || (p.reason === "stop" ? q.lastCents <= p.stopCents : q.lastCents >= p.targetCents);
   if (!crossed) return no("crossed", `The fresh quote doesn't confirm the ${p.reason} was crossed.`);
   if (s.boughtToday) {
-    if (p.reason === "target") return no("sameDay", `${p.symbol} was bought today, so the target sale waits for the next trading day to avoid a day trade.`);
+    if (p.reason !== "stop") return no("sameDay", `${p.symbol} was bought today, so the ${p.reason === "target" ? "target" : `day ${HOLD_DAYS}`} sale waits for the next trading day to avoid a day trade.`);
     // Severe: the loss from the approved price reaches sameDayStopPct of the
     // planned stop distance. A stop at or above that price leaves no
     // distance, so any loss counts as severe and the sale goes ahead.

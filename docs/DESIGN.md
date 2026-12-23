@@ -88,7 +88,7 @@ Released in 0.4.0: a native run picker, three-stage screen/gate funnel, semantic
 
 - Open positions: shares, average cost, last price, unrealized P/L, stop, target, and a bar showing where the price sits between stop and target.
 - Orders: entries and exits with status (sending, open with the time left, filled, cancelled, refused), what happened to each, and a PIN form for one Dawn lost track of. (Built 2026-12-22, with the demo's pretend broker.)
-- Exit monitor status: last check time, and for each stock what it's waiting for or why a sale is held up. (Built 2026-12-22.)
+- Exit monitor status: last check time, and for each stock what it's waiting for, including the date of its 20-day sale, or why a sale is held up. (Built 2026-12-22, the date 2026-12-23.)
 
 ### Stats
 
@@ -142,7 +142,7 @@ Two tabs.
 
 ### An exit fires
 
-1. The exit monitor sees the stop crossed and sends the exit. No approval is needed.
+1. The exit monitor sees the stop or target crossed, or that it's near the close of trading day 20, and sends the exit. No approval is needed.
 2. Notification: "Exit filled".
 3. Today's timeline and Positions show it; Stats updates.
 

@@ -6,8 +6,8 @@ import { checkPin } from "@/lib/security/pin";
 // agent run starts, and a run already going saves no picks. No approved order
 // is sent, and Dawn's own unfilled buys are cancelled (src/lib/execution/).
 // Refreshes, the unknown-order check and backups carry on, and so does selling
-// at a stop or target, because that lowers risk. "Halt everything" stops the
-// selling too.
+// at a stop, at a target or on trading day 20, because that lowers risk. "Halt
+// everything" stops the selling too.
 //
 // Turning it on is immediate and needs no PIN. Turning it off needs the PIN,
 // every order Dawn didn't place marked as seen, and your answer about any order
@@ -20,7 +20,7 @@ export interface KillSwitch {
   since: Date | null;
   /** Who turned it on; "unreadable" when Dawn couldn't read it, which counts as on. */
   source: SwitchSource | "unreadable" | null;
-  /** Whether selling at a stop or target is stopped too. Only ever true while the switch is on. */
+  /** Whether selling is stopped too. Only ever true while the switch is on. */
   exitsHalted: boolean;
 }
 
@@ -32,9 +32,9 @@ export const SOURCE_TEXT: Record<SwitchSource | "unreadable", string> = {
   unreadable: "Dawn couldn't read the switch, so it counts as on. Check that the database is up to date (README, \"If something looks wrong\").",
 };
 
-/** Whether Dawn still sells at a stop or target while the switch is on. Empty when it can't place orders at all. */
+/** Whether Dawn still sells while the switch is on. Empty when it can't place orders at all. */
 export const exitsText = (s: Pick<KillSwitch, "exitsHalted">, canSell: boolean): string =>
-  !canSell ? "" : s.exitsHalted ? "Dawn doesn't sell at a stop or target either, so your stocks aren't protected." : "Dawn still sells at a stop or target.";
+  !canSell ? "" : s.exitsHalted ? "Dawn doesn't sell at a stop, at a target or on day 20 either, so your stocks aren't protected." : "Dawn still sells at a stop, at a target or on day 20.";
 
 type Client = PrismaClient | Prisma.TransactionClient;
 
@@ -60,7 +60,7 @@ export async function turnOn(db: PrismaClient, source: SwitchSource, now: Date):
 }
 
 /**
- * "Halt everything": the kill switch, plus no selling at a stop or target. Works
+ * "Halt everything": the kill switch, plus no selling at all. Works
  * whether the switch is already on or not. Returns false when nothing changed.
  */
 export async function haltEverything(db: PrismaClient, source: "you" | "terminal", now: Date): Promise<boolean> {

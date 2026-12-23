@@ -475,7 +475,7 @@ model Order {
   suggestionId Int?      @unique // the suggestion a buy came from; null for a sale
   entryId      Int? // the buy whose shares a sale sells; null for a buy
   attempt      Int? // 1 for the first try at selling them, 2 for the next; null for a buy
-  reason       String? // why Dawn sells: "stop" or "target"; null for a buy
+  reason       String? // why Dawn sells: "stop", "target" or "time" (day 20); null for a buy
   key          String    @unique // the same for every try at this order, for brokers that refuse a repeated key
   symbol       String
   side         String // "buy" or "sell"
