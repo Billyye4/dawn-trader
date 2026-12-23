@@ -300,7 +300,7 @@ On the day of purchase the exit checklist holds ordinary stop-outs and targets u
 - **No clear answer:** handled as for a buy, so the shares may go unprotected until you answer on Positions. Selling again could sell twice.
 - **An open buy of the same stock** is cancelled first, and no new one is sent while a sale is due.
 - **A severe loss on the day of purchase** is measured from the approved price, not the fill. A buy that fills cheaply on a falling price can sit right at its stop, where any move would look severe (found by the random-sequence test).
-- **No time limit.** The backtest sells after 20 trading days, which ended about 1 in 5 trades in the `trend-v1` cross-check. You chose to hold instead (2026-12-22), so the gate no longer describes exactly what Dawn does. A test compares the two, and swapping into a stronger stock, before real money.
+- **No time limit.** The backtest sells after 20 trading days, which ended about 1 in 5 trades in the `trend-v1` cross-check. You chose to hold instead (2026-12-22), so the gate no longer describes exactly what Dawn does. A pre-registered test compares the two, and swapping into a stronger stock from day 20 ([hold-v1](docs/research/hold-v1-design.md), `npm run research:hold`). If neither beats the 20-day sale, that sale comes back. This has to be settled before real money.
 - **Known gap: stock splits.** Nothing in Dawn adjusts a stored stop for a split, so a 2-for-1 split would look like a crash. This has to be handled before a real order.
 
 ### 9. Dashboard
