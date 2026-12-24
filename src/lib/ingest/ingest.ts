@@ -3,6 +3,7 @@ import { savePlanReadings, tokenColumns } from "@/lib/claude-usage/store";
 import { addDays, etDate } from "@/lib/et-date";
 import { brokerOrderRow, linkOwnOrders } from "@/lib/execution/link";
 import { stopOnUnknownOrders } from "@/lib/kill-switch";
+import { readPast, saveSplit } from "@/lib/splits/store";
 import {
   barSchema,
   earningsEventSchema,
@@ -178,10 +179,16 @@ export async function ingestDailyBars(
       if (!got.has(symbol) && !rejected.some((r) => r.symbol === symbol)) rejected.push({ symbol, reason: "no daily bars returned" });
     }
 
+    // A stock split changes past prices too, so they're compared before anything is overwritten.
+    const heldBack = await followSplits(db, valid, now);
+    rejected.push(...heldBack);
+    const back = new Set(heldBack.map((r) => r.symbol));
+    const usable = valid.filter((b) => !back.has(b.symbol));
+
     const fetchedAt = now;
-    for (let i = 0; i < valid.length; i += BATCH) {
+    for (let i = 0; i < usable.length; i += BATCH) {
       await db.$transaction(
-        valid.slice(i, i + BATCH).map((b) => {
+        usable.slice(i, i + BATCH).map((b) => {
           const values = {
             open: b.open,
             high: b.high,
@@ -198,8 +205,30 @@ export async function ingestDailyBars(
         }),
       );
     }
-    return { written: valid.length, rejected };
+    return { written: usable.length, rejected };
   });
+}
+
+/**
+ * Saves any split these bars show, which moves the stock's stored bars to the
+ * new scale. Returns the stocks whose new bars can't be written now: mixing two
+ * scales would look like a crash, so they keep their old bars.
+ */
+async function followSplits(db: PrismaClient, bars: readonly { symbol: string; ts: Date; close: number }[], now: Date): Promise<Rejection[]> {
+  const held: Rejection[] = [];
+  for (const [symbol, fetched] of Map.groupBy(bars, (b) => b.symbol)) {
+    const times = fetched.map((b) => b.ts.getTime());
+    const stored = await db.bar.findMany({
+      where: { symbol, interval: "day", ts: { gte: new Date(Math.min(...times)), lte: new Date(Math.max(...times)) } }, select: { ts: true, close: true }, orderBy: { ts: "asc" },
+    });
+    const past = await readPast(db, symbol, stored, fetched, now);
+    if (past.kind === "behind") held.push({ symbol, reason: "past prices don't show its stock split yet" });
+    if (past.kind === "odd") held.push({ symbol, reason: "past prices changed in a way no stock split explains" });
+    if (past.kind === "split" && !(await saveSplit(db, symbol, past.ratio, "prices", stored, now))) {
+      held.push({ symbol, reason: "a stock split couldn't be saved yet" });
+    }
+  }
+  return held;
 }
 
 export async function ingestQuotes(

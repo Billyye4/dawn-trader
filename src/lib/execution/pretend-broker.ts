@@ -1,4 +1,6 @@
 import type { PortfolioInput, QuoteInput } from "@/lib/ingest/types";
+import { NO_SPLIT, type Ratio } from "@/lib/splits/ratio";
+import type { DayClose } from "@/lib/splits/store";
 import type { Fresh, Look, OrderBroker, OrderReading, OrderToSend, Placed, Preview } from "./broker";
 
 // A made-up broker, for tests and the demo. It keeps its orders in memory,
@@ -28,6 +30,8 @@ export interface PretendOptions {
   quote: (symbol: string) => Promise<Omit<QuoteInput, "symbol" | "ts"> | null>;
   /** The account before any pretend order. */
   account: () => Promise<Omit<PortfolioInput, "ts" | "orders">>;
+  /** Its price history before any split it was told about. Default: none. */
+  closes?: (symbol: string) => Promise<DayClose[]>;
   clock?: () => Date;
   behave?: (order: OrderToSend) => Behaviour;
 }
@@ -40,6 +44,8 @@ export class PretendBroker implements OrderBroker {
   readonly book: PretendOrder[] = [];
   /** Orders in the account that Dawn didn't place. */
   readonly foreign: OrderReading[] = [];
+  /** Splits it was told about, and how many orders were placed before each. */
+  private readonly splits: { symbol: string; ratio: Ratio; orders: number; prices: boolean; shares: boolean }[] = [];
   placeCalls = 0;
   cancelCalls = 0;
   private readonly clock: () => Date;
@@ -50,6 +56,26 @@ export class PretendBroker implements OrderBroker {
 
   private behaviour(order: OrderToSend): Behaviour {
     return this.options.behave?.(order) ?? {};
+  }
+
+  /** Splits a stock, or shows it only in past prices or only in the share count, as a slow broker might. The test or demo moves the price. */
+  split(symbol: string, ratio: Ratio, shows: { prices?: boolean; shares?: boolean } = {}): void {
+    this.splits.push({ symbol, ratio, orders: this.book.length, prices: shows.prices ?? true, shares: shows.shares ?? true });
+  }
+
+  /** The part of the last split that was late shows now. */
+  catchUp(): void {
+    for (const s of this.splits) s.prices = s.shares = true;
+  }
+
+  /** New shares for each one bought before the `orders`-th order. */
+  private grown(symbol: string, orders: number): number {
+    return this.splits.filter((s) => s.symbol === symbol && s.shares && s.orders > orders).reduce((n, s) => (n * s.ratio.num) / s.ratio.den, 1);
+  }
+
+  private async closes(symbol: string): Promise<DayClose[]> {
+    const { num, den } = this.splits.filter((s) => s.symbol === symbol && s.prices).reduce<Ratio>((r, s) => ({ num: r.num * s.ratio.num, den: r.den * s.ratio.den }), NO_SPLIT);
+    return ((await this.options.closes?.(symbol)) ?? []).map((b) => ({ ts: b.ts, close: num === den ? b.close : cents((b.close * den) / num) }));
   }
 
   private async quote(symbol: string): Promise<QuoteInput | null> {
@@ -70,22 +96,29 @@ export class PretendBroker implements OrderBroker {
     const base = await this.options.account();
     // Below zero once sales bring in more than buys cost.
     const spent = this.book.reduce((sum, o) => sum + (o.side === "sell" ? -1 : 1) * o.filledQuantity * (o.avgFillPrice ?? 0), 0);
-    const positions = base.positions.map((p) => ({ ...p }));
-    for (const o of this.book.filter((b) => b.filledQuantity > 0)) {
+    const positions: Fresh["portfolio"]["positions"] = [];
+    for (const p of base.positions) {
+      const by = this.grown(p.symbol, -1);
+      const quantity = p.quantity * by;
+      positions.push(by === 1 ? { ...p } : { ...p, quantity, avgCost: p.avgCost === null ? null : p.avgCost / by, marketValue: cents(quantity * ((await this.quote(p.symbol))?.last ?? 0)) });
+    }
+    for (const [i, o] of this.book.entries()) {
+      if (o.filledQuantity === 0) continue;
       const price = (await this.quote(o.symbol))?.last ?? o.avgFillPrice ?? 0;
       const held = positions.find((p) => p.symbol === o.symbol);
+      const filled = o.filledQuantity * this.grown(o.symbol, i);
       const paid = o.filledQuantity * (o.avgFillPrice ?? 0);
       if (o.side === "sell") {
-        if (!held || held.quantity < o.filledQuantity) throw new Error("The pretend broker sold shares it didn't have.");
-        held.quantity -= o.filledQuantity;
+        if (!held || held.quantity < filled - 1e-9) throw new Error("The pretend broker sold shares it didn't have.");
+        held.quantity -= filled;
         held.marketValue = cents(held.quantity * price);
         continue;
       }
       if (!held) {
-        positions.push({ symbol: o.symbol, quantity: o.filledQuantity, avgCost: o.avgFillPrice, marketValue: cents(o.filledQuantity * price) });
+        positions.push({ symbol: o.symbol, quantity: filled, avgCost: paid / filled, marketValue: cents(filled * price) });
         continue;
       }
-      const quantity = held.quantity + o.filledQuantity;
+      const quantity = held.quantity + filled;
       held.avgCost = held.avgCost === null ? null : (held.avgCost * held.quantity + paid) / quantity;
       held.quantity = quantity;
       held.marketValue = cents(quantity * price);
@@ -93,7 +126,7 @@ export class PretendBroker implements OrderBroker {
     const before = base.positions.reduce((sum, p) => sum + p.marketValue, 0);
     const after = positions.reduce((sum, p) => sum + p.marketValue, 0);
     return {
-      ...base, ts: this.clock(), positions: positions.filter((p) => p.quantity > 0), orders: this.readings(),
+      ...base, ts: this.clock(), positions: positions.filter((p) => p.quantity > 1e-9), orders: this.readings(),
       cash: cents(base.cash - spent), buyingPower: Math.max(0, cents(base.buyingPower - spent)), accountValue: cents(base.accountValue - spent + after - before),
     };
   }
@@ -101,7 +134,7 @@ export class PretendBroker implements OrderBroker {
   async fresh(symbol: string): Promise<Fresh> {
     const quote = await this.quote(symbol);
     if (!quote) throw new Error("The pretend broker has no price for this stock.");
-    return { quote, portfolio: await this.portfolio(), tradable: true };
+    return { quote, portfolio: await this.portfolio(), tradable: true, closes: await this.closes(symbol) };
   }
 
   async preview(order: OrderToSend): Promise<Preview> {

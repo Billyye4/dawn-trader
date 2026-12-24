@@ -32,7 +32,7 @@ async function main() {
   const timer: ExitTimer = { at: null };
   // Every database that gets this far is a demo, which ignores market hours.
   const options = { clock: () => new Date(), ceilings: approvalCeilings(env), anyTime: true };
-  const move = demoMarket(db, env, new Date());
+  const move = demoMarket(db, env, new Date(), (symbol, ratio) => broker.split(symbol, ratio));
   const loop = startLoop(async () => {
     await move(new Date());
     return orderPass(db, broker, options, tries, timer);

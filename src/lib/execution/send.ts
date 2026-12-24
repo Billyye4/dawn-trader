@@ -6,6 +6,7 @@ import type { Ceilings } from "@/lib/checklist/limits";
 import { recordOrders } from "@/lib/ingest/ingest";
 import { stopOnUnknownOrders, turnOn } from "@/lib/kill-switch";
 import { sessionLabel } from "@/lib/market-session";
+import { OLD_SCALE, readPast, splitAfter, storedCloses } from "@/lib/splits/store";
 import { freshSchema, type Fresh, type OrderBroker, type OrderToSend } from "./broker";
 import { checkPreview, Gone, MAX_READING_AGE_MS, MAX_SEND_MS, placeOnce, retryWaitMs, writeDown } from "./submit";
 
@@ -84,6 +85,11 @@ async function sendOne(db: PrismaClient, broker: OrderBroker, { clock, ceilings 
   const approval = current.find((a) => a.suggestionId === id);
   if (!approval) return { outcome: "gone" };
   const pick = await db.suggestion.findUniqueOrThrow({ where: { id }, include: { run: { select: { screenRunId: true, candidatePolicy: true } } } });
+  if (await splitAfter(db, pick.symbol, pick.createdAt)) return wait("split", OLD_SCALE);
+  // The stop and target come from the stored prices, so those have to be on the same scale as the broker's.
+  const past = await readPast(db, pick.symbol, await storedCloses(db, pick.symbol), fresh.closes, readAt);
+  if (past.kind !== "same") return wait("split", past.kind === "unknown" ? "Dawn couldn't compare this stock's past prices, so it can't rule out a stock split."
+    : "This stock's past prices just changed, which usually means a stock split. Dawn won't buy it until its own prices match.");
   const { state, limits, unfinished } = await entryFacts(
     db, pick, current.filter((a) => a.suggestionId !== id), { quote: { ...quote, at: quote.ts }, account: { ...portfolio, at: portfolio.ts } }, readAt,
     { session: "regular", symbolTradable: fresh.tradable, approval: { expiresAt: approval.expiresAt } }, // the hours are checked by sendApproved
@@ -116,6 +122,7 @@ async function sendOne(db: PrismaClient, broker: OrderBroker, { clock, ceilings 
     const live = await liveApproval(tx, id, started, true);
     if (!live || live.switchId !== approval.switchId || live.quantity !== quantity || live.limitCents !== limitCents) throw new Gone();
     if ((await tx.order.count({ where: { symbol, finishedAt: null, id: { not: created.id } } })) > 0) throw new Gone();
+    if (await splitAfter(tx, symbol, pick.createdAt)) throw new Gone();
   });
   // Ended or already sent in the meantime: either way there's nothing to do.
   if (!row) return { outcome: "gone" };

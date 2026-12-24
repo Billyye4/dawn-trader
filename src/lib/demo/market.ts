@@ -1,10 +1,12 @@
 import type { PrismaClient } from "@/generated/prisma/client";
 import { isDemoDatabase } from "@/lib/env";
 import { etDate } from "@/lib/et-date";
+import type { Ratio } from "@/lib/splits/ratio";
 
 // Prices that move, for the demo's exit monitor. Two stocks "bought" days ago
 // head for their stop and their target, a third has been held for over 20
-// trading days and is sold for that alone, and the sample buy dips under its stop
+// trading days and is sold for that alone, a fourth splits 2-for-1 and isn't
+// sold, and the sample buy dips under its stop
 // right after it fills, to show that it isn't sold on the day it was bought.
 // Only a demo database ever gets these made-up prices.
 
@@ -17,13 +19,18 @@ const MOVES = {
   LANTRN: { boughtDaysAgo: 6, stop: 0.94, target: 1.03, end: 1.035, startAfter: 75 * SECOND, takes: 60 * SECOND },
   // 35 days hold at least 21 trading days, whatever the holidays. Its price stays between its levels.
   MERIDN: { boughtDaysAgo: 35, stop: 0.9, target: 1.1, end: 1, startAfter: 0, takes: SECOND },
+  // Its price halves in one step, far below its stop, because the stock splits (SPLITS).
+  HALCYN: { boughtDaysAgo: 4, stop: 0.95, target: 1.075, end: 1, startAfter: 0, takes: SECOND },
 } as const;
 /** The approvable pick that fills (agent-seed.ts). Its stop is 4% down, and twice that would count as severe. */
 const DIPS = { symbol: "GRANIT", end: 0.95, startAfter: 20 * SECOND, takes: 30 * SECOND };
 
+/** The holding that splits, and when. */
+const SPLITS = { symbol: "HALCYN", ratio: { num: 2, den: 1 }, after: 100 * SECOND };
+
 const cents = (n: number) => Math.round(n * 100);
 
-/** Buys Dawn "made" earlier, for three of the demo account's holdings. */
+/** Buys Dawn "made" earlier, for four of the demo account's holdings. */
 export async function seedDemoEntries(db: PrismaClient, now: Date): Promise<void> {
   const snapshot = await db.portfolioSnapshot.findFirst({ orderBy: { ts: "desc" }, include: { positions: true } });
   for (const [symbol, move] of Object.entries(MOVES)) {
@@ -43,9 +50,10 @@ export async function seedDemoEntries(db: PrismaClient, now: Date): Promise<void
 /** How far along a move is, 0 to 1. */
 const along = (since: number, { startAfter, takes }: { startAfter: number; takes: number }) => Math.min(1, Math.max(0, (since - startAfter) / takes));
 
-/** Moves the demo's prices one step, as of `now`. Returns a function to call before each pass. */
-export function demoMarket(db: PrismaClient, env: { DATABASE_URL: string }, started: Date): (now: Date) => Promise<void> {
+/** Moves the demo's prices one step, as of `now`. Returns a function to call before each pass. `tell` lets the pretend broker know of a split. */
+export function demoMarket(db: PrismaClient, env: { DATABASE_URL: string }, started: Date, tell: (symbol: string, ratio: Ratio) => void): (now: Date) => Promise<void> {
   const from = new Map<string, number>();
+  let split = false;
   const set = async (symbol: string, factor: number, now: Date) => {
     const quote = await db.quote.findFirst({ where: { symbol }, orderBy: { ts: "desc" } });
     if (!quote) return;
@@ -56,7 +64,15 @@ export function demoMarket(db: PrismaClient, env: { DATABASE_URL: string }, star
   };
   return async (now) => {
     if (!isDemoDatabase(env.DATABASE_URL)) return;
-    for (const [symbol, move] of Object.entries(MOVES)) await set(symbol, 1 + (move.end - 1) * along(now.getTime() - started.getTime(), move), now);
+    const { symbol: splitting, ratio, after } = SPLITS;
+    // After a restart the split is already in the database, and in the price.
+    if (!split && now.getTime() - started.getTime() >= after && (await db.stockSplit.count({ where: { symbol: splitting } })) === 0) {
+      tell(splitting, ratio);
+      split = true;
+    }
+    for (const [symbol, move] of Object.entries(MOVES)) {
+      await set(symbol, (1 + (move.end - 1) * along(now.getTime() - started.getTime(), move)) * (split && symbol === splitting ? ratio.den / ratio.num : 1), now);
+    }
     const bought = await db.order.findFirst({ where: { symbol: DIPS.symbol, side: "buy", status: "filled" }, orderBy: { id: "desc" } });
     if (bought?.finishedAt && etDate(bought.startedAt) === etDate(now)) await set(DIPS.symbol, 1 + (DIPS.end - 1) * along(now.getTime() - bought.finishedAt.getTime(), DIPS), now);
   };

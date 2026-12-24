@@ -5,7 +5,7 @@ import type { ExitTimer } from "@/lib/execution/exits";
 import { orderPass } from "@/lib/execution/loop";
 import { PretendBroker, type Behaviour } from "@/lib/execution/pretend-broker";
 import type { Tries } from "@/lib/execution/send";
-import { CEILINGS, NOW, ORDER, PIN } from "./picks";
+import { addHistory, CEILINGS, HISTORY, NOW, ORDER, PIN } from "./picks";
 
 export const SECOND = 1000;
 export const MINUTE = 60 * SECOND;
@@ -16,6 +16,8 @@ export function market(behave: (order: { symbol: string }) => Behaviour = () => 
     now: NOW,
     quote: { last: 20, bid: 19.99 as number | null, ask: 20.01 as number | null, previousClose: 20 as number | null },
     account: { accountValue: 1000, cash: 500, buyingPower: 500, positions: [] as { symbol: string; quantity: number; avgCost: number | null; marketValue: number }[], tradeApprovals: true as boolean | undefined },
+    /** Daily closes as the broker gives them, before any split it's told about. */
+    closes: HISTORY,
     /** Prices for single stocks; the rest get `quote`. */
     quotes: {} as Record<string, { last: number; bid: number | null; ask: number | null; previousClose: number | null }>,
     behave,
@@ -23,7 +25,7 @@ export function market(behave: (order: { symbol: string }) => Behaviour = () => 
     timer: { at: null } as ExitTimer,
     pass: (_ms?: number) => { m.now = new Date(m.now.getTime() + (_ms ?? 0)); },
   };
-  const broker = new PretendBroker({ clock: () => m.now, quote: async (symbol) => m.quotes[symbol] ?? m.quote, account: async () => m.account, behave: (o) => m.behave(o) });
+  const broker = new PretendBroker({ clock: () => m.now, quote: async (symbol) => m.quotes[symbol] ?? m.quote, account: async () => m.account, closes: async () => m.closes, behave: (o) => m.behave(o) });
   const options = { clock: () => m.now, ceilings: CEILINGS as typeof CEILINGS | null, anyTime: false };
   return { ...m, m, broker, options, run: (db: PrismaClient, using: OrderBroker = broker) => orderPass(db, using, options, m.tries, m.timer) };
 }
@@ -32,6 +34,7 @@ export function market(behave: (order: { symbol: string }) => Behaviour = () => 
 export async function bought(db: PrismaClient, over: Partial<{ symbol: string; quantity: number; filledQty: number; avgFillPrice: number | null; stopCents: number; targetCents: number; startedAt: Date; status: string; finishedAt: Date | null }> = {}) {
   const at = over.startedAt ?? new Date(NOW.getTime() - 6 * 24 * 60 * MINUTE);
   const quantity = over.quantity ?? 4;
+  await addHistory(db, over.symbol ?? "TEST");
   return db.order.create({ data: {
     key: `bought-${await db.order.count()}`, symbol: "TEST", side: "buy", quantity, limitCents: 2000, stopCents: 1900, targetCents: 2150, switchId: 0, status: "filled",
     startedAt: at, cancelAfter: at, finishedAt: at, filledQty: quantity, avgFillPrice: 20, ...over,

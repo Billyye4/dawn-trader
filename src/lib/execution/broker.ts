@@ -44,6 +44,8 @@ export const freshSchema = z.object({
   portfolio: portfolioSchema.extend({ orders: z.array(orderReadingSchema) }),
   /** The broker says this stock can be traded now. */
   tradable: z.boolean(),
+  /** This stock's daily closes over the last few weeks, as the broker gives them now: a stock split changes them. */
+  closes: z.array(z.object({ ts: z.date(), close: z.number().finite().positive() })),
 });
 export type Fresh = z.infer<typeof freshSchema>;
 
@@ -63,7 +65,7 @@ export type Placed = z.infer<typeof placedSchema>;
 
 export interface OrderBroker {
   readonly name: string;
-  /** The price, account, orders and trade approvals setting, all read now. */
+  /** The price, recent closes, account, orders and trade approvals setting, all read now. */
   fresh(symbol: string): Promise<Fresh>;
   preview(order: OrderToSend): Promise<Preview>;
   /** Sends the order. Called once per order, ever. */

@@ -235,7 +235,18 @@ describe("turning alerts off", () => {
     await watched(ago(6 * MIN));
     await order(); await run({ status: "ok", picks: ["agent"] }); await run({ status: "failed" }); await backup("backup", "failed");
     for (let i = 0; i < 3; i++) await refresh("quotes", "failed");
+    await db.symbol.create({ data: { symbol: "ONLIST" } }); await split("ONLIST");
   };
+  const split = async (symbol: string, foundAt = ago(MIN)) => db.stockSplit.create({ data: { symbol, num: 2, den: 1, foundAt, proof: "prices" } });
+
+  it("a stock split alerts once, for a stock on the watchlist or one Dawn holds, and not for a research download", async () => {
+    await db.symbol.createMany({ data: [{ symbol: "ONLIST" }, { symbol: "OFFLIST", onWatchlist: false }, { symbol: "HELD", onWatchlist: false }] });
+    const found = [await split("ONLIST"), await split("OFFLIST"), await split("ONLIST", ago(13 * 60 * MIN))];
+    expect(await dueAlerts(db, NOW, CEILINGS)).toEqual([{ key: `split:${found[0].id}`, kind: "split" }]);
+    await own({ symbol: "HELD", finishedAt: ago(13 * 60 * MIN) });
+    const held = await split("HELD");
+    expect((await dueAlerts(db, NOW, CEILINGS)).filter((e) => e.kind === "split").map((e) => e.key)).toEqual([`split:${found[0].id}`, `split:${held.id}`]);
+  });
 
   it("silences only the ones turned off; an unknown order or an order problem always alerts", async () => {
     await everything();
@@ -246,7 +257,7 @@ describe("turning alerts off", () => {
       // The run you'd have been asked to approve then counts as an ordinary new suggestion.
       expect(new Set(await kinds()).size).toBe(ALERT_KINDS.length - 1);
     }
-    await savePreferences(db, { approval: false, "order-update": false, exit: false, suggestions: false, agent: false, refresh: false, backup: false }, NOW);
+    await savePreferences(db, { approval: false, "order-update": false, exit: false, split: false, suggestions: false, agent: false, refresh: false, backup: false }, NOW);
     expect(await kinds()).toEqual(["unknown-order", "order-problem", "exit-problem"]);
   });
 

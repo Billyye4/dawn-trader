@@ -100,7 +100,9 @@ export async function screenTick(db: PrismaClient, now: Date) {
   if (!source) return null;
   const latest = await currentScreenRun(db);
   const symbols = await db.symbol.findMany({ where: { onWatchlist: true }, select: { symbol: true } });
-  if (latest && latest.sourceIngestId === source.id && latest.watchlistKey === watchlistKey(symbols.map(s => s.symbol)) &&
+  // A split found by the order process rescales a stock's bars without a new ingest run.
+  const split = latest && await db.stockSplit.findFirst({ where: { symbol: { in: symbols.map(s => s.symbol) }, foundAt: { gt: latest.ts } }, select: { id: true } });
+  if (latest && !split && latest.sourceIngestId === source.id && latest.watchlistKey === watchlistKey(symbols.map(s => s.symbol)) &&
       latest.ruleSetVersion === RULE_SET_VERSION && latest.validationVersion === VALIDATION.version &&
       etParts(latest.asOf).date === etParts(now).date) return null;
   const run = await runScreen(db, { asOf: now });

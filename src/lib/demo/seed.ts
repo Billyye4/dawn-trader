@@ -36,6 +36,7 @@ const CHEAPER: Readonly<Record<string, number>> = { GRANIT: 0.3 };
 
 const HOLDINGS = [
   { symbol: "AURORA", quantity: 12 },
+  { symbol: "HALCYN", quantity: 3 },
   { symbol: "LANTRN", quantity: 6 },
   { symbol: "MERIDN", quantity: 2 },
   { symbol: "ZENITH", quantity: 3 },
@@ -160,10 +161,10 @@ export async function seedDemo(db: PrismaClient, now: Date): Promise<{ bars: num
   // The same order turns the kill switch on, so the demo opens stopped.
   await stopOnUnknownOrders(db, new Date(now.getTime() - 30 * 60_000));
 
-  // The demo account already holds 4 stocks, over the default maximum of 3. This edit to 6,
+  // The demo account already holds 5 stocks, over the default maximum of 3. This edit to 7,
   // in effect since last week, leaves room for the two sample orders.
   await db.riskLimitChange.create({ data: {
-    key: "maxSymbolsHeld", oldValue: 3, newValue: 6, riskier: true, requestedAt: new Date(now.getTime() - 8 * DAY_MS), effectiveAt: new Date(now.getTime() - 7 * DAY_MS),
+    key: "maxSymbolsHeld", oldValue: 3, newValue: 7, riskier: true, requestedAt: new Date(now.getTime() - 8 * DAY_MS), effectiveAt: new Date(now.getTime() - 7 * DAY_MS),
   } });
   // The unknown order above counts as a stock bought today, so two more need a day-trade budget of 3.
   await db.riskLimitChange.create({ data: {
@@ -181,7 +182,7 @@ export async function seedDemo(db: PrismaClient, now: Date): Promise<{ bars: num
 
   await runScreen(db, { asOf: now });
   await seedAgentDemo(db, now);
-  // Three of the holdings count as Dawn's own, so the exit monitor has something to sell. ZENITH doesn't.
+  // Four of the holdings count as Dawn's own, so the exit monitor has something to sell. ZENITH doesn't.
   await seedDemoEntries(db, now);
 
   return { bars: await db.bar.count(), snapshots: await db.portfolioSnapshot.count() };

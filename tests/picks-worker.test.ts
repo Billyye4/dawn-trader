@@ -18,7 +18,7 @@ const ago = (days: number, from = NOW) => new Date(from.getTime() - days * DAY);
 
 beforeEach(async () => {
   await db.suggestion.deleteMany(); await db.agentRun.deleteMany(); await db.ingestRun.deleteMany(); await db.myPick.deleteMany();
-  await db.quote.deleteMany(); await db.bar.deleteMany(); await db.portfolioSnapshot.deleteMany(); await db.symbol.deleteMany();
+  await db.stockSplit.deleteMany(); await db.quote.deleteMany(); await db.bar.deleteMany(); await db.portfolioSnapshot.deleteMany(); await db.symbol.deleteMany();
   await db.symbol.createMany({ data: [{ symbol: "AAA" }, { symbol: "BBB" }] });
 });
 const add = (symbol: string, over: object = {}) => db.myPick.create({ data: { symbol, reason: "news", note: "n", bought: false, watched: ["AAA", "GONE"], createdAt: ago(1), openKey: symbol, ...over } });
@@ -64,6 +64,16 @@ describe("daily prices for picks", () => {
     await tick(db, p, new Date(NOW.getTime() + 60_000), new Map());
     expect(p.bars.at(-1)!.symbols).toEqual(["GONE", "NEWCO"]);
   });
+  it("cover a stock Dawn bought, on the watchlist or not, until it's sold", async () => {
+    const order = await db.order.create({ data: { key: "b", symbol: "HELD", side: "buy", quantity: 1, limitCents: 2000, stopCents: 1900, targetCents: 2150, switchId: 0, status: "filled", startedAt: ago(3), cancelAfter: ago(3), finishedAt: ago(3), filledQty: 1, avgFillPrice: 20 } });
+    const p = new Watcher();
+    await run(p);
+    expect(p.bars[0].symbols).toContain("HELD");
+    expect(p.quotes.flat()).not.toContain("HELD");
+    await db.order.delete({ where: { id: order.id } });
+    await run(p, new Date(NOW.getTime() + DAY));
+    expect(p.bars.at(-1)!.symbols).not.toContain("HELD");
+  });
   it("change nothing when there are no picks", async () => {
     const p = new Watcher();
     await run(p);
@@ -88,13 +98,27 @@ describe("a possible split", () => {
     expect(maybeSplit(bar(a, 1), bar(b, 1))).toBe(false); // fetched together, so it really moved
   });
 
-  it("makes the worker fetch the stock's whole history again, and then it's settled", async () => {
+  it("is settled by the daily fetch itself, which moves the whole history to the new scale", async () => {
+    await add("NEWCO", { createdAt: ago(40) });
+    const p = new Watcher();
+    await run(p, ago(1));
+    p.scale = (s) => (s === "NEWCO" ? 0.5 : 1);
+    p.bars = [];
+    await run(p);
+    expect(p.bars).toHaveLength(1); // no second fetch
+    expect(await db.stockSplit.findMany()).toMatchObject([{ symbol: "NEWCO", num: 2, den: 1, proof: "prices" }]);
+    expect(await splitSuspects(db)).toEqual(new Map());
+    const closes = await db.bar.findMany({ where: { symbol: "NEWCO", ts: { gte: ago(139) } }, orderBy: { ts: "asc" } });
+    expect(closes.some((b, i) => i > 0 && b.close / closes[i - 1].close < 0.7)).toBe(false);
+  });
+
+  it("left in the stored prices makes the worker fetch the stock's whole history again", async () => {
     await add("NEWCO", { createdAt: ago(40) });
     const p = new Watcher();
     await run(p, ago(1));
     expect(await splitSuspects(db)).toEqual(new Map());
-    // A 2-for-1 split: Robinhood now reports every old price at half.
-    p.scale = (s) => (s === "NEWCO" ? 0.5 : 1);
+    // Older prices from before a 2-for-1 split, saved before Dawn looked for splits.
+    await db.bar.updateMany({ where: { symbol: "NEWCO", ts: { lt: ago(15) } }, data: { open: { multiply: 2 }, high: { multiply: 2 }, low: { multiply: 2 }, close: { multiply: 2 } } });
     p.bars = [];
     await run(p);
     expect(p.bars).toHaveLength(2);

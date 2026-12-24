@@ -10,6 +10,7 @@ import { etDate } from "@/lib/et-date";
 import { ownOrders, ownSales } from "@/lib/execution/activity";
 import { readKillSwitch } from "@/lib/kill-switch";
 import { getReserve } from "@/lib/reserve";
+import { OLD_SCALE, splitAfter } from "@/lib/splits/store";
 import { etToUtc } from "@/lib/worker/schedule";
 
 // Whether a suggestion could be approved right now, and the exact order if so.
@@ -144,6 +145,8 @@ export async function checkApproval(db: Client, pick: Pick, open: readonly OpenA
   if (!isApprovable(pick)) return no("research", "Only the agent's picks that passed the backtest gate can be approved.");
   const others = open.filter((o) => o.suggestionId !== pick.id);
   if (others.some((o) => o.symbol === pick.symbol)) return no("openApproval", `You already approved an order for ${pick.symbol}. Withdraw it first.`);
+
+  if (await splitAfter(db, pick.symbol, pick.createdAt)) return no("split", OLD_SCALE);
 
   const [quote, snapshot, stopped] = await Promise.all([
     db.quote.findFirst({ where: { symbol: pick.symbol, ts: { lte: now } }, orderBy: { ts: "desc" } }),
