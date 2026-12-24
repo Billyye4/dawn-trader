@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import { CliOutputReader, type CliUsage } from "@/lib/claude-usage/read";
 import { HIDDEN_TOOLS, isReadTool, mcpToolName, SERVER, SERVER_URL } from "./tools";
 
 // The bridge reaches the Robinhood MCP through the local Claude CLI, which holds
@@ -50,6 +51,8 @@ export interface BridgeOptions {
    * results (an account number) to make later calls.
    */
   inlineTokens?: number;
+  /** Called once per CLI run, failed ones included, with the tokens and plan limits it reported. */
+  onUsage?: (usage: CliUsage) => void;
 }
 
 export class BridgeError extends Error {
@@ -189,6 +192,8 @@ function runCli(
   prompt: string,
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
+  /** Reads the output as it arrives, in which case none of it is kept in `stdout`. */
+  reader?: CliOutputReader,
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const [bin, ...pre] = command;
@@ -199,7 +204,11 @@ function runCli(
       child.kill();
       reject(new BridgeError(`Claude CLI timed out after ${timeoutMs} ms`));
     }, timeoutMs);
-    child.stdout.on("data", (d) => (stdout += d));
+    child.stdout.setEncoding("utf8"); // so a character split across two chunks isn't garbled
+    child.stdout.on("data", (d: string) => {
+      if (reader) reader.push(d);
+      else stdout += d;
+    });
     child.stderr.on("data", (d) => (stderr += d));
     child.on("error", (err) => {
       clearTimeout(timer);
@@ -219,11 +228,11 @@ function runCli(
   });
 }
 
-function parseCost(stdout: string): { costUsd: number | null; isError: boolean } {
-  // With --output-format json the CLI prints one result object. Only the cost and
-  // the error flag are read; the model's text is ignored.
+function parseCost(resultLine: string | null): { costUsd: number | null; isError: boolean } {
+  // The CLI's last line is its result. Only the cost and the error flag are read
+  // here; the model's text is ignored.
   try {
-    const parsed = cliResultSchema.safeParse(JSON.parse(stdout.trim()));
+    const parsed = cliResultSchema.safeParse(JSON.parse(resultLine ?? ""));
     if (parsed.success) {
       return { costUsd: parsed.data.total_cost_usd ?? null, isError: parsed.data.is_error ?? false };
     }
@@ -260,6 +269,8 @@ async function run(plan: Plan, prompt: string, tools: string[], maxTurns: number
     if (!existsSync(path.join(hooksDir, f))) throw new BridgeError(`Hook script missing: ${f}`);
   }
   const dir = mkdtempSync(path.join(tmpdir(), "dawn-bridge-"));
+  const reader = new CliOutputReader();
+  let started = false;
   try {
     writeFileSync(path.join(dir, "plan.json"), JSON.stringify(plan));
     const settingsPath = path.join(dir, "settings.json");
@@ -267,8 +278,10 @@ async function run(plan: Plan, prompt: string, tools: string[], maxTurns: number
 
     const args = [
       "-p",
+      // Line by line, because that's where the CLI reports the plan's limits.
       "--output-format",
-      "json",
+      "stream-json",
+      "--verbose",
       "--model",
       options.model ?? (process.env.DAWN_BRIDGE_MODEL || "haiku"),
       "--settings",
@@ -298,8 +311,9 @@ async function run(plan: Plan, prompt: string, tools: string[], maxTurns: number
       // runs cheap; Dawn reads the file (see readSpilled).
       MAX_MCP_OUTPUT_TOKENS: String(options.inlineTokens ?? 100),
     };
-    const out = await runCli(options.command ?? defaultCommand(), args, prompt, env, options.timeoutMs ?? 120_000);
-    const { costUsd, isError } = parseCost(out.stdout);
+    started = true;
+    const out = await runCli(options.command ?? defaultCommand(), args, prompt, env, options.timeoutMs ?? 120_000, reader);
+    const { costUsd, isError } = parseCost(reader.result());
     const collected = collect(dir);
 
     // Every recorded result must belong to a call the gate claimed.
@@ -316,6 +330,7 @@ async function run(plan: Plan, prompt: string, tools: string[], maxTurns: number
     }
     return { collected, costUsd, isError, stderr: out.stderr };
   } finally {
+    if (started) options.onUsage?.(reader.usage());
     if (!options.keepRunDir) rmSync(dir, { recursive: true, force: true });
   }
 }

@@ -84,6 +84,14 @@ describe("ingestDailyBars", () => {
     expect(second).toEqual(first);
   });
 
+  it("flags a stock the answer left out, once, and still saves the others", async () => {
+    const result = await ingestDailyBars(db, { provider: stub({ bars: [bar(), bar({ ts: new Date("2026-12-02T00:00:00Z") })] }), range: RANGE, now: NOW });
+    expect(result).toMatchObject({ status: "partial", written: 2, rejected: [{ symbol: "BBB", reason: "no daily bars returned" }] });
+    // One whose only bar was refused already has its reason.
+    const bad = await ingestDailyBars(db, { provider: stub({ bars: [bar(), bar({ symbol: "BBB", close: -1 })] }), range: RANGE, now: NOW });
+    expect(bad.rejected).toHaveLength(1);
+  });
+
   it("overwrites a bar when the provider revises it", async () => {
     await ingestDailyBars(db, { provider: stub({ bars: [bar()] }), range: RANGE, now: NOW });
     await ingestDailyBars(db, {
@@ -115,10 +123,12 @@ describe("ingestDailyBars", () => {
       expect.stringContaining("expected number to be >0"),
       "bar starts in the future",
       "symbol was not requested",
+      "no daily bars returned", // BBB, which the answer left out
     ]);
+    expect(result.rejected.at(-1)?.symbol).toBe("BBB");
     expect(await db.bar.count()).toBe(1);
     const run = await db.ingestRun.findUniqueOrThrow({ where: { id: result.runId } });
-    expect(run).toMatchObject({ status: "partial", written: 1, rejected: 4 });
+    expect(run).toMatchObject({ status: "partial", written: 1, rejected: 5 });
   });
 
   it("records a failed run instead of throwing", async () => {
@@ -280,12 +290,12 @@ describe("worker tick", () => {
     await tick(db, fake, NOW, new Map());
     await db.symbol.create({ data: { symbol: "ZZZ", onWatchlist: true } });
 
-    // A provider that knows no ZZZ returns nothing: the run is ok, with no bars.
+    // A provider that knows no ZZZ returns nothing: the run says so, and still counts as asked.
     const unknown = stub({});
     const attempts = new Map();
     const backfilled = new Set<string>();
     const t1 = new Date(NOW.getTime() + 60_000);
-    expect((await tick(db, unknown, t1, attempts, backfilled)).map((r) => [r.kind, r.status])).toEqual([["bars", "ok"]]);
+    expect((await tick(db, unknown, t1, attempts, backfilled)).map((r) => [r.kind, r.status])).toEqual([["bars", "partial"]]);
     expect(await tick(db, unknown, new Date(t1.getTime() + RETRY_AFTER_MS), attempts, backfilled)).toEqual([]);
 
     // A failed run doesn't count as asked: it retries after the usual wait.

@@ -1,6 +1,7 @@
 // Probe the Robinhood MCP through the local Claude CLI.
 //
 //   npm run probe:robinhood
+//   npm run probe:robinhood -- --candles   checks the price requests ingest sends instead (candles-check.ts)
 //
 // 1. Checks the CLI is installed and the robinhood-trading server is signed in.
 // 2. Lists the server's tools and compares them with Dawn's allowlists.
@@ -18,6 +19,7 @@
 //
 // Cost: two short Claude runs on Haiku (three with the lock), usually a few cents.
 
+import "dotenv/config";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { bridgeExplore, BridgeError, serverStatus } from "../src/lib/broker/cli-bridge";
@@ -48,6 +50,11 @@ const PROMPT = `You are helping a program learn the Robinhood MCP tools. Using o
 Do not place, review, or cancel any order. When done, reply with the single word DONE.`;
 
 async function main() {
+  if (process.argv.includes("--candles")) {
+    const { checkCandles } = await import("./candles-check");
+    if (!(await checkCandles())) process.exitCode = 1;
+    return;
+  }
   console.log("Checking the Claude CLI and the robinhood-trading server…");
   const status = await serverStatus();
   console.log(`  Claude CLI: ${status.claudeVersion}`);

@@ -11,9 +11,10 @@ import { DOLLAR_SOURCE_LABEL, loadDollarScores, sampleNote, type DollarScores } 
 import { POLICIES } from "@/lib/agent/policy";
 import { pretendLabel } from "@/lib/agent/pretend-amount";
 import { readPretendCents } from "@/lib/agent/pretend-cookie";
+import { loadDawnUse, type DawnUse, type SpanUse } from "@/lib/dashboard/claude-use";
 import { placedBy, unexpectedOrders } from "@/lib/dashboard/orders";
 import { accountSummary, health, latestPositions, recentActivity, type ActivityItem } from "@/lib/dashboard/today";
-import { ago, cost, etLongDate, etWhen, money, signedMoney, signedPercent } from "@/lib/format";
+import { ago, compactTokens, cost, etLongDate, etWhen, money, signedMoney, signedPercent } from "@/lib/format";
 import { approvalCeilings } from "@/lib/approvals/check";
 import { timeLeft } from "@/lib/approvals/expiry";
 import { loadWaiting, type InboxItem } from "@/lib/approvals/inbox";
@@ -101,6 +102,41 @@ function NeedsYou({ waiting, now }: { waiting: InboxItem[]; now: Date }) {
   );
 }
 
+/** What Dawn's own Claude use comes to. The plan's limits are in the header (PlanUsage). */
+function ClaudePanel({ use, monthUsd }: { use: DawnUse; monthUsd: number }) {
+  // The month's value is the one the agent's budget uses, including what's reserved for a run.
+  const rows: [string, SpanUse, number][] = [
+    ["Last 5 hours", use.fiveHours, use.fiveHours.valueUsd],
+    ["Last 7 days", use.sevenDays, use.sevenDays.valueUsd],
+    ["This month", use.month, monthUsd],
+  ];
+  return (
+    <Panel title="Dawn's Claude use" labelledBy="spend">
+      <table className="w-full text-sm" data-testid="claude-use">
+        <thead className="text-left text-xs text-muted-foreground">
+          <tr><th className="font-normal"><span className="sr-only">Period</span></th><th className="pb-1 text-right font-normal">Tokens</th><th className="pb-1 text-right font-normal">Value</th></tr>
+        </thead>
+        <tbody>
+          {rows.map(([label, span, usd]) => (
+            <tr key={label}>
+              <th scope="row" className="py-0.5 text-left font-normal">{label}</th>
+              <td className="text-right">{span.tokens === null ? "—" : compactTokens(span.tokens)}</td>
+              <td className="text-right">{cost(usd)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {use.jobs.length > 0 && (
+        <p className="text-sm">Last 7 days: {use.jobs.map((j) => `${j.label.toLowerCase()} ${j.percent}%`).join(" · ")}</p>
+      )}
+      <p className="text-xs text-muted-foreground">
+        Value is what the same use costs at API prices, not a bill. {use.month.uncounted > 0 && "Some runs this month have no token count, such as those from before Dawn counted them. "}
+        See Agent for its budget.
+      </p>
+    </Panel>
+  );
+}
+
 function greeting(now: Date): string {
   const hour = Math.floor(etParts(now).minutes / 60);
   if (hour < 12) return "Good morning";
@@ -113,7 +149,7 @@ async function Today() {
   await connection();
   const now = new Date();
   const worker = workerState(readHeartbeat(heartbeatFileFor(env.DATABASE_URL)), now);
-  const [summary, activity, status, positions, reserve, orders, stopped, waiting] = await Promise.all([
+  const [summary, activity, status, positions, reserve, orders, stopped, waiting, claude] = await Promise.all([
     accountSummary(db, now),
     recentActivity(db, now),
     health(db, now, worker),
@@ -122,6 +158,7 @@ async function Today() {
     unexpectedOrders(db),
     readKillSwitch(db),
     loadWaiting(db, approvalCeilings(env), now),
+    loadDawnUse(db, now),
   ]);
   const held = summary ? reserveStatus(summary.cash, now, reserve) : null;
   const goal = summary ? cycleGoal(now, reserve, summary.value) : null;
@@ -246,12 +283,7 @@ async function Today() {
               </p>
             )}
           </Panel>
-          <Panel title="Claude this month" labelledBy="spend">
-            <p className="text-[28px] leading-none font-light">{cost(status.spend.monthUsd)}</p>
-            <p className="text-sm text-muted-foreground">
-              Includes agent charges/reservations and {status.spend.runs} market data {status.spend.runs === 1 ? "run" : "runs"}. See Agent for budget details.
-            </p>
-          </Panel>
+          <ClaudePanel use={claude} monthUsd={status.spend.monthUsd} />
           {goal && goal.goalCents > 0 && <GoalPanel goal={goal} value={summary?.value ?? 0} dollars={dollars} amountCents={amountCents} />}
         </div>
       </div>

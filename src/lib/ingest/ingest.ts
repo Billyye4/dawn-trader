@@ -1,4 +1,5 @@
 import type { PrismaClient } from "@/generated/prisma/client";
+import { savePlanReadings, tokenColumns } from "@/lib/claude-usage/store";
 import { addDays, etDate } from "@/lib/et-date";
 import { brokerOrderRow, linkOwnOrders } from "@/lib/execution/link";
 import { stopOnUnknownOrders } from "@/lib/kill-switch";
@@ -91,7 +92,13 @@ export async function recorded(
     data: { kind, provider: provider.name, startedAt: now, status: "running" },
   });
   provider.drainCost?.(); // start this run's cost from zero
+  provider.drainUsage?.();
   const cost = () => (provider.drainCost ? provider.drainCost() : null);
+  const tokens = async () => {
+    const usage = provider.drainUsage?.();
+    await savePlanReadings(db, usage?.plan ?? []);
+    return tokenColumns(usage?.tokens);
+  };
   try {
     const { written, rejected, alert } = await work();
     const costUsd = cost();
@@ -104,6 +111,7 @@ export async function recorded(
         written,
         rejected: rejected.length,
         costUsd,
+        ...(await tokens()),
         detail: [alert, summarize(rejected)].filter(Boolean).join(" | ") || null,
       },
     });
@@ -113,7 +121,7 @@ export async function recorded(
     const costUsd = cost();
     await db.ingestRun.update({
       where: { id: run.id },
-      data: { finishedAt: new Date(), status: "failed", costUsd, detail: error.slice(0, 500) },
+      data: { finishedAt: new Date(), status: "failed", costUsd, ...(await tokens()), detail: error.slice(0, 500) },
     });
     return { runId: run.id, kind, status: "failed", written: 0, rejected: [], error, costUsd };
   }
@@ -162,6 +170,12 @@ export async function ingestDailyBars(
       } else {
         valid.push(parsed.data);
       }
+    }
+
+    // One answer covers many symbols, so one left out of it would otherwise go unnoticed.
+    const got = new Set(valid.map((b) => b.symbol));
+    for (const symbol of symbols) {
+      if (!got.has(symbol) && !rejected.some((r) => r.symbol === symbol)) rejected.push({ symbol, reason: "no daily bars returned" });
     }
 
     const fetchedAt = now;

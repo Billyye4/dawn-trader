@@ -4,7 +4,7 @@
 // tool call in a scenario. No model, no network, no cost.
 //
 // Scenario (JSON file named by FAKE_CLAUDE_SCENARIO):
-//   { calls: [{ tool_name, tool_input, tool_response }], skipGate?: boolean, exitCode?: number }
+//   { calls: [{ tool_name, tool_input, tool_response }], skipGate?: boolean, exitCode?: number, limits?, tokens?, output? }
 //   or { runs: [scenario, …] } for one scenario per invocation.
 // Each decision is appended to FAKE_CLAUDE_LOG, if set.
 
@@ -65,5 +65,13 @@ for (const call of scenario.calls) {
   }
 }
 
-process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, total_cost_usd: 0.0012, result: "DONE" }));
+// The CLI's line-by-line output: the conversation, tool results included, then
+// the plan's limits and the result. `output` in the scenario replaces it all.
+const lines = scenario.output ?? [
+  { type: "system", subtype: "init" },
+  ...scenario.calls.map((/** @type {{ tool_response: unknown }} */ c) => ({ type: "user", message: { content: [{ type: "tool_result", content: JSON.stringify(c.tool_response) }] } })),
+  ...(scenario.limits ? [{ type: "rate_limit_event", rate_limit_info: { unifiedWindows: scenario.limits } }] : []),
+  { type: "result", subtype: "success", is_error: false, total_cost_usd: 0.0012, result: "DONE", ...(scenario.tokens ? { modelUsage: { haiku: scenario.tokens } } : {}) },
+];
+process.stdout.write(lines.map((/** @type {unknown} */ l) => (typeof l === "string" ? l : JSON.stringify(l)) + "\n").join(""));
 process.exit(scenario.exitCode ?? 0);

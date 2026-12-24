@@ -281,7 +281,7 @@ describe("lean bridge runs", () => {
 
   // Today's arguments, which DAWN_BRIDGE_LEAN=false keeps exactly.
   const fullArgs = (args: string[]) => [
-    "-p", "--output-format", "json", "--model", "haiku", "--settings", valueOf(args, "--settings"),
+    "-p", "--output-format", "stream-json", "--verbose", "--model", "haiku", "--settings", valueOf(args, "--settings"),
     "--allowedTools", Q, "--permission-mode", "dontAsk", "--max-turns", "4", "--tools", "",
     "--no-session-persistence",
   ];

@@ -3,13 +3,16 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from "no
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import { CliOutputReader, type CliUsage } from "@/lib/claude-usage/read";
 import { DAWN_TOOLS, PROMPT_VERSION, outputSchema, promptVersionFor, type AgentContext } from "./schema";
 
-export interface AgentReply { raw: string; value: unknown; costUsd: number; sessionId: string | null }
+export interface AgentReply { raw: string; value: unknown; costUsd: number; sessionId: string | null; usage?: CliUsage }
 export interface AgentTransport {
   (context: AgentContext, maxUsd: number): Promise<AgentReply>;
 }
 export class AgentCliError extends Error {
+  /** What the run reported about its usage before it failed. */
+  usage?: CliUsage;
   constructor(message: string, readonly raw: string | null = null, readonly costUsd: number | null = null) { super(message); }
 }
 const envelope = z.object({
@@ -36,7 +39,7 @@ export const MAX_TURNS = 30;
 /** Past this the run is stopped and its cost is unknown, which blocks later runs until it's settled. */
 export const RUN_TIMEOUT_MS = 300_000;
 export function cliArguments(settings: string, config: string, maxUsd: number, model: string, systemPrompt: string) {
-  return ["-p", "--system-prompt", systemPrompt, "--output-format", "json", "--json-schema", outputJsonSchema(),
+  return ["-p", "--system-prompt", systemPrompt, "--output-format", "stream-json", "--verbose", "--json-schema", outputJsonSchema(),
     "--model", model, "--settings", settings, "--mcp-config", config, "--strict-mcp-config",
     "--setting-sources", "", "--tools", "", "--disable-slash-commands",
     "--allowedTools", DAWN_TOOLS.map(t => "mcp__dawn__" + t).join(","),
@@ -62,30 +65,27 @@ function prepareRun(dir: string, databaseUrl: string, context: AgentContext, max
   return cliArguments(file("settings.json"), file("mcp.json"), maxUsd, model, promptText(promptVersionFor(context.candidatePolicy)));
 }
 
-interface CliExit { stdout: string; stderr: string; exitCode: number | null }
-/** Runs the CLI once. stderr is kept only when asked: a real run never records it. */
-function spawnCli(command: string | string[], args: string[], dir: string, keepStderr: boolean, timeoutMs: number): Promise<CliExit> {
+interface CliExit { stderr: string; exitCode: number | null }
+/** Runs the CLI once, into `reader`. stderr is kept only when asked: a real run never records it. */
+function spawnCli(command: string | string[], args: string[], dir: string, reader: CliOutputReader, keepStderr: boolean, timeoutMs: number): Promise<CliExit> {
   return new Promise<CliExit>((resolve, reject) => {
     const [bin, ...prefix] = Array.isArray(command) ? command : [command];
     const child = spawn(bin, [...prefix, ...args], {
       env: { ...process.env, DAWN_AGENT_DIR: dir }, stdio: ["pipe", "pipe", "pipe"],
     });
-    let stdout = "", stderr = "", bytes = 0, settled = false;
+    let stderr = "", settled = false;
     const fail = (message: string) => {
       if (settled) return; settled = true; clearTimeout(timer); child.kill();
       reject(new AgentCliError(message));
     };
     const timer = setTimeout(() => fail("Agent CLI timed out; budget reservation retained."), timeoutMs);
     child.on("error", () => fail("Agent CLI could not start; inspect local Claude installation."));
-    child.stdout.on("data", d => {
-      bytes += d.length;
-      if (bytes > 2_000_000) { fail("Agent output exceeded its limit."); return; }
-      stdout += d.toString();
-    });
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (d: string) => reader.push(d)); // keeps the result line and the usage, nothing else
     child.stderr.on("data", d => { if (keepStderr && stderr.length < 4000) stderr += d.toString(); }); // never log broker/session output
     child.stdin.on("error", () => {});
     child.on("close", code => {
-      if (settled) return; settled = true; clearTimeout(timer); resolve({ stdout, stderr, exitCode: code });
+      if (settled) return; settled = true; clearTimeout(timer); resolve({ stderr, exitCode: code });
     });
     child.stdin.end(START_MESSAGE);
   });
@@ -95,11 +95,13 @@ export function claudeTransport(databaseUrl: string, command: string | string[] 
   return async (context, maxUsd) => {
     const dir = mkdtempSync(path.join(tmpdir(), "dawn-agent-"));
     const file = (name: string) => path.join(dir, name);
+    const reader = new CliOutputReader();
     try {
       const args = prepareRun(dir, databaseUrl, context, maxUsd, model);
-      const { stdout: raw, exitCode } = await spawnCli(command, args, dir, false, RUN_TIMEOUT_MS);
+      const { exitCode } = await spawnCli(command, args, dir, reader, false, RUN_TIMEOUT_MS);
+      const raw = reader.result();
       let parsed: z.infer<typeof envelope>;
-      try { parsed = envelope.parse(JSON.parse(raw)); }
+      try { parsed = envelope.parse(JSON.parse(raw ?? "")); }
       catch { throw new AgentCliError(`Agent returned no valid cost/result envelope (CLI exit code ${exitCode ?? "none"}).`, raw); }
       if (exitCode !== 0) throw new AgentCliError("Agent CLI exited unsuccessfully.", raw, parsed.total_cost_usd);
       if (parsed.is_error) throw new AgentCliError("Agent CLI reported an error.", raw, parsed.total_cost_usd);
@@ -109,7 +111,10 @@ export function claudeTransport(databaseUrl: string, command: string | string[] 
         try { value = JSON.parse(parsed.result ?? ""); }
         catch { throw new AgentCliError("Agent returned malformed JSON.", raw, parsed.total_cost_usd); }
       }
-      return { raw, value, costUsd: parsed.total_cost_usd, sessionId: parsed.session_id ?? null };
+      return { raw: raw ?? "", value, costUsd: parsed.total_cost_usd, sessionId: parsed.session_id ?? null, usage: reader.usage() };
+    } catch (error) {
+      if (error instanceof AgentCliError) error.usage = reader.usage();
+      throw error;
     } finally { rmSync(dir, { recursive: true, force: true }); }
   };
 }
@@ -132,9 +137,10 @@ export async function checkAgentCli(databaseUrl: string, command: string | strin
   const dir = mkdtempSync(path.join(tmpdir(), "dawn-agent-check-"));
   try {
     const args = prepareRun(dir, databaseUrl, PREFLIGHT_CONTEXT, 0.01, PREFLIGHT_MODEL);
-    const { stdout, stderr, exitCode } = await spawnCli(command, args, dir, true, 60_000);
+    const reader = new CliOutputReader();
+    const { stderr, exitCode } = await spawnCli(command, args, dir, reader, true, 60_000);
     let parsed: z.infer<typeof envelope>;
-    try { parsed = envelope.parse(JSON.parse(stdout)); }
+    try { parsed = envelope.parse(JSON.parse(reader.result() ?? "")); }
     catch {
       return { ok: false, detail: `The CLI refused the agent's arguments (exit code ${exitCode ?? "none"}): ${firstLine(stderr) || "no message"}` };
     }

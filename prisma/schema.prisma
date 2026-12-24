@@ -97,7 +97,21 @@ model IngestRun {
   costUsd    Float? // Claude usage for this run, when the provider goes through the CLI
   detail     String? // first few rejection reasons or the error message, never raw broker output
 
+  // Claude tokens for this run, null when it didn't report them (every run before 2026-12-24).
+  inputTokens      Int?
+  cacheWriteTokens Int?
+  cacheReadTokens  Int?
+  outputTokens     Int?
+
   @@index([kind, startedAt])
+}
+
+// The newest reading of each limit on your Claude plan, for the usage bar only.
+model PlanLimit {
+  window   String   @id // "five_hour" or "seven_day"
+  usedPct  Float // percent of the limit used by everything you use Claude for, not only Dawn
+  resetsAt DateTime
+  readAt   DateTime
 }
 
 // Backups and restore checks, for the health panel.
@@ -185,6 +199,11 @@ model AgentRun {
   sessionId        String?
   costUsd          Float?
   reservedCents    Int       @default(0)
+  // Claude tokens for this run, as on IngestRun.
+  inputTokens      Int?
+  cacheWriteTokens Int?
+  cacheReadTokens  Int?
+  outputTokens     Int?
   runningSlot      String?   @unique
   scheduleKey      String?   @unique
   ownerPid         Int

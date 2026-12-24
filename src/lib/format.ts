@@ -67,3 +67,18 @@ export function etLongDate(d: Date): string {
 export function etShortDate(d: Date): string {
   return etDay.format(d);
 }
+
+const etWeekday = new Intl.DateTimeFormat("en-US", { timeZone: ET, weekday: "short" });
+
+/** A time within the next week: "3:20 AM ET" today, or "Thu 10:00 AM ET". */
+export function etSoon(then: Date, now: Date): string {
+  const time = `${etTime.format(then)} ET`;
+  return etKey.format(then) === etKey.format(now) ? time : `${etWeekday.format(then)} ${time}`;
+}
+
+/** A token count to read at a glance: 950, 61k, 1.4M. */
+export function compactTokens(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 999_500) return `${Math.round(n / 1000)}k`;
+  return `${(n / 1_000_000).toFixed(1)}M`;
+}

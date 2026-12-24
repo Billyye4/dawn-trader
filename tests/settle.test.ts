@@ -84,7 +84,7 @@ describe("settling a price run's unknown cost", () => {
       getDailyBars: async () => {
         const run = await db.ingestRun.findFirstOrThrow({ where: { status: "running" } });
         await settleIngest(db, run.id, 0.01, later(CUT_OFF_AFTER_MS));
-        return [];
+        return [{ symbol: "FICTA", interval: "day", ts: new Date("2026-12-04T00:00:00Z"), open: 10, high: 11, low: 9, close: 10, volume: 1 }];
       },
     } as unknown as MarketDataProvider;
     const r = await ingestDailyBars(db, { provider, now: started, symbols: ["FICTA"], range: { from: started, to: started }, kind: "research-bars" });
