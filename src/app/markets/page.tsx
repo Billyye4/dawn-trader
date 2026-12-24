@@ -5,10 +5,11 @@ import { Suspense } from "react";
 import { AreaLine } from "@/components/charts/AreaLine";
 import { Empty, Panel, pnlClass, SymbolBadge } from "@/components/screen";
 import { db } from "@/lib/db";
-import { dailyCandles, watchlistRows, type WatchRow } from "@/lib/dashboard/markets";
+import { dailyCandles, watchlistRows, weeklyCandles, weekUnfinished, type WatchRow } from "@/lib/dashboard/markets";
+import { dayLine } from "@/lib/dashboard/day-line";
 import { ago, money, signedMoney, signedPercent } from "@/lib/format";
 import { symbolSchema } from "@/lib/ingest/types";
-import { CandleChart } from "./CandleChart";
+import { SymbolChart } from "./SymbolChart";
 import { AddSymbolForm, RemoveSymbolButton } from "./WatchlistForms";
 
 export const metadata: Metadata = { title: "Markets · Dawn" };
@@ -66,7 +67,7 @@ async function Markets({ searchParams }: { searchParams: PageProps<"/markets">["
 }
 
 async function SelectedSymbol({ row, now }: { row: WatchRow; now: Date }) {
-  const candles = await dailyCandles(db, row.symbol, now);
+  const [candles, day] = await Promise.all([dailyCandles(db, row.symbol, now), dayLine(db, row.symbol, now)]);
   return (
     <section aria-label={`${row.symbol} chart`} className="flex flex-col gap-4">
       <div className="flex flex-col gap-2.5">
@@ -92,7 +93,7 @@ async function SelectedSymbol({ row, now }: { row: WatchRow; now: Date }) {
         </div>
       </div>
       {candles.length >= 2 ? (
-        <CandleChart symbol={row.symbol} candles={candles} />
+        <SymbolChart symbol={row.symbol} day={day} daily={candles} weekly={weeklyCandles(candles)} weekUnfinished={weekUnfinished(candles)} />
       ) : (
         <Empty title="No daily bars yet">
           While the worker is running, it fetches three years of bars for {row.symbol} within a minute.
@@ -122,7 +123,6 @@ function WatchlistRow({ row, current }: { row: WatchRow; current: boolean }) {
           <AreaLine
             values={row.closes}
             height={36}
-            fade={false}
             color={row.change && row.change.amount < 0 ? "var(--dawn-loss)" : "var(--dawn-sun)"}
             label={`${row.symbol} over the last 30 days`}
           />

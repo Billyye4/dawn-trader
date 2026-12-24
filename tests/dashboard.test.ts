@@ -97,7 +97,6 @@ describe("account summary", () => {
     expect(s?.value).toBe(10_150.5);
     expect(s?.change?.amount).toBeCloseTo(100.5);
     expect(s?.change?.fraction).toBeCloseTo(100.5 / 10_050);
-    expect(s?.history.map((p) => p.value)).toEqual([10_000, 10_050, 10_100, 10_150.5]);
   });
 
   it("values positions and leaves P/L blank while the cost is unknown", async () => {

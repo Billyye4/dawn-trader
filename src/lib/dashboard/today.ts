@@ -9,11 +9,6 @@ import { approvalsReading, unexpectedOrders } from "./orders";
 // whether the data behind it can be trusted. Each takes the clock as an
 // argument so tests can fix it.
 
-export interface AccountPoint {
-  ts: Date;
-  value: number;
-}
-
 export interface AccountSummary {
   value: number;
   cash: number;
@@ -21,8 +16,6 @@ export interface AccountSummary {
   ts: Date;
   /** Change since the last snapshot before today (ET), when there is one. */
   change: { amount: number; fraction: number } | null;
-  /** Up to `points` snapshots over the last 30 days, oldest first. */
-  history: AccountPoint[];
 }
 
 const DAY_MS = 86_400_000;
@@ -44,17 +37,12 @@ export function thin<T>(items: T[], max: number): T[] {
   return Array.from({ length: max }, (_, i) => items[Math.round(i * step)]);
 }
 
-export async function accountSummary(db: PrismaClient, now: Date, points = 160): Promise<AccountSummary | null> {
+export async function accountSummary(db: PrismaClient, now: Date): Promise<AccountSummary | null> {
   const latest = await db.portfolioSnapshot.findFirst({ where: { ts: { lte: now } }, orderBy: { ts: "desc" } });
   if (!latest) return null;
   const baseline = await db.portfolioSnapshot.findFirst({
     where: { ts: { lt: etStartOfDay(now) } },
     orderBy: { ts: "desc" },
-  });
-  const rows = await db.portfolioSnapshot.findMany({
-    where: { ts: { gte: new Date(now.getTime() - 30 * DAY_MS), lte: now } },
-    orderBy: { ts: "asc" },
-    select: { ts: true, accountValue: true },
   });
   const change =
     baseline && baseline.accountValue > 0
@@ -69,7 +57,6 @@ export async function accountSummary(db: PrismaClient, now: Date, points = 160):
     buyingPower: latest.buyingPower,
     ts: latest.ts,
     change,
-    history: thin(rows, points).map((r) => ({ ts: r.ts, value: r.accountValue })),
   };
 }
 

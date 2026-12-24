@@ -1,4 +1,6 @@
 import type { PrismaClient } from "@/generated/prisma/client";
+import { addDays } from "@/lib/et-date";
+import { isTradingDay } from "@/lib/market-calendar";
 
 // What the Markets screen reads: one row per watchlist symbol, and the daily
 // bars for the selected symbol's chart.
@@ -61,10 +63,10 @@ export interface Candle {
   volume: number;
 }
 
-/** Daily bars for a chart, oldest first. Bars are stored at midnight UTC of their trading day. */
-export async function dailyCandles(db: PrismaClient, symbol: string, now: Date, days = 400): Promise<Candle[]> {
+/** Every stored daily bar of a stock, for its chart, oldest first. Bars are stored at midnight UTC of their trading day. */
+export async function dailyCandles(db: PrismaClient, symbol: string, now: Date): Promise<Candle[]> {
   const bars = await db.bar.findMany({
-    where: { symbol, interval: "day", ts: { gte: new Date(now.getTime() - days * DAY_MS), lte: now } },
+    where: { symbol, interval: "day", ts: { lte: now } },
     orderBy: { ts: "asc" },
   });
   return bars.map((b) => ({
@@ -75,4 +77,35 @@ export async function dailyCandles(db: PrismaClient, symbol: string, now: Date, 
     close: b.close,
     volume: b.volume,
   }));
+}
+
+/** The Monday of a date's week. */
+const monday = (date: string): string => addDays(date, -((new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7));
+
+/** Daily candles, oldest first, joined into weeks from Monday to Friday. Each is dated by its first trading day. */
+export function weeklyCandles(daily: readonly Candle[]): Candle[] {
+  const weeks: Candle[] = [];
+  let week = "";
+  for (const d of daily) {
+    const w = weeks.at(-1);
+    if (!w || monday(d.time) !== week) {
+      week = monday(d.time);
+      weeks.push({ ...d });
+      continue;
+    }
+    w.high = Math.max(w.high, d.high);
+    w.low = Math.min(w.low, d.low);
+    w.close = d.close;
+    w.volume += d.volume;
+  }
+  return weeks;
+}
+
+/** Whether the last day's week has more trading days to come, so its candle can still change. */
+export function weekUnfinished(daily: readonly Candle[]): boolean {
+  const last = daily.at(-1);
+  if (!last) return false;
+  const friday = addDays(monday(last.time), 4);
+  for (let day = addDays(last.time, 1); day <= friday; day = addDays(day, 1)) if (isTradingDay(day)) return true;
+  return false;
 }

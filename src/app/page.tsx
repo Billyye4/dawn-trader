@@ -2,7 +2,7 @@ import Link from "next/link";
 import { connection } from "next/server";
 import { Suspense } from "react";
 import { CalendarClock, ChartCandlestick, CircleAlert, CircleCheck, DatabaseBackup, FlaskConical, Layers, OctagonAlert, RefreshCw, ShieldCheck } from "lucide-react";
-import { AreaLine } from "@/components/charts/AreaLine";
+import { AccountChart } from "@/components/charts/AccountChart";
 import { Empty, Panel, pnlClass } from "@/components/screen";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
@@ -13,6 +13,7 @@ import { pretendLabel } from "@/lib/agent/pretend-amount";
 import { readPretendCents } from "@/lib/agent/pretend-cookie";
 import { loadDawnUse, type DawnUse, type SpanUse } from "@/lib/dashboard/claude-use";
 import { placedBy, unexpectedOrders } from "@/lib/dashboard/orders";
+import { accountHistory } from "@/lib/dashboard/account-history";
 import { accountSummary, health, latestPositions, recentActivity, type ActivityItem } from "@/lib/dashboard/today";
 import { ago, compactTokens, cost, etLongDate, etWhen, money, signedMoney, signedPercent } from "@/lib/format";
 import { approvalCeilings } from "@/lib/approvals/check";
@@ -149,8 +150,9 @@ async function Today() {
   await connection();
   const now = new Date();
   const worker = workerState(readHeartbeat(heartbeatFileFor(env.DATABASE_URL)), now);
-  const [summary, activity, status, positions, reserve, orders, stopped, waiting, claude] = await Promise.all([
+  const [summary, spans, activity, status, positions, reserve, orders, stopped, waiting, claude] = await Promise.all([
     accountSummary(db, now),
+    accountHistory(db, now),
     recentActivity(db, now),
     health(db, now, worker),
     latestPositions(db, now),
@@ -212,10 +214,7 @@ async function Today() {
               </div>
               {held && held.reserveCents > 0 && <ReserveLine held={held} />}
             </div>
-            <AreaLine
-              values={summary.history.map((p) => p.value)}
-              label={`Account value over the last 30 days, from ${money(summary.history[0]?.value ?? 0)} to ${money(summary.value)}`}
-            />
+            <AccountChart spans={spans} />
           </>
         ) : (
           <>
