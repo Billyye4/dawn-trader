@@ -1,4 +1,6 @@
-import type { Prisma, PrismaClient } from "@/generated/prisma/client";
+import type { Order, Prisma, PrismaClient } from "@/generated/prisma/client";
+import { priceAfter } from "@/lib/splits/ratio";
+import { loadSplits, ratioSince } from "@/lib/splits/store";
 import { entryCents, symbolsToSell } from "./entries";
 
 // What Dawn's own orders use up, for the checklist's limits: how many buys,
@@ -70,11 +72,14 @@ export async function ownSales(db: Client, now: Date, dayStart: Date): Promise<O
   const rows = await db.order.findMany({
     where: { side: "sell", filledQty: { gt: 0 }, startedAt: { gte: new Date(now.getTime() - 31 * DAY_MS) } }, include: { entry: true }, orderBy: { id: "asc" },
   });
+  const splits = rows.length === 0 ? [] : await loadSplits(db, rows.map((r) => r.symbol));
+  // What a share cost, on the sale's scale: a split between them isn't a loss.
+  const cost = (entry: Order, sale: Order) => priceAfter(entryCents(entry), ratioSince(splits, sale.symbol, entry.startedAt, sale.startedAt));
   const sales = rows.map((sale) => ({
     symbol: sale.symbol,
     at: sale.finishedAt ?? now,
     // The broker's own price once it's known, else the least the sale can have got.
-    lossCents: sale.entry ? (entryCents(sale.entry) - entryCents(sale)) * sale.filledQty : 0, // below zero for a gain
+    lossCents: sale.entry ? (cost(sale.entry, sale) - entryCents(sale)) * sale.filledQty : 0, // below zero for a gain
   }));
   const within = (days: number) => sales.filter((s) => s.lossCents > 0 && now.getTime() - s.at.getTime() < days * DAY_MS);
   const unique = (symbols: string[]) => [...new Set(symbols)].sort();

@@ -90,6 +90,7 @@ Released in 0.4.0: a native run picker, three-stage screen/gate funnel, semantic
 - Open positions: shares, average cost, last price, unrealized P/L, stop, target, and a bar showing where the price sits between stop and target.
 - Orders: entries and exits with status (sending, open with the time left, filled, cancelled, refused), what happened to each, and a PIN form for one Dawn lost track of. (Built 2026-12-22, with the demo's pretend broker.)
 - Exit monitor status: last check time, and for each stock what it's waiting for, including the date of its 20-day sale, or why a sale is held up. (Built 2026-12-22, the date 2026-12-23.)
+- Stock splits: a line under the stock for each one since it was bought ("Split 2-for-1 on Dec 23: 2 shares became 4, and the stop moved from $19.00 to $9.50."), and a note for any part of a share left over, which is yours to sell in Robinhood. (Built 2026-12-23.)
 
 ### Stats
 

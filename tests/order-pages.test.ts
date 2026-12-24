@@ -214,7 +214,7 @@ describe("the words for a sale", () => {
 
   const state = { canSell: true, halted: false, marketOpen: true };
   const open = (check: object | null = {}, sales: Order[] = [], startedAt = new Date("2026-12-30T17:30:00Z")) => ({
-    entry: { stopCents: 1900, targetCents: 2150, startedAt }, sales, remaining: 4,
+    entry: { stopCents: 1, targetCents: 2, startedAt }, sales, remaining: 4, stopCents: 1900, targetCents: 2150, splits: [],
     check: check && { checkedAt: NOW, lastCents: 2000, dueSince: null, rule: "crossed", detail: null, ...check },
   }) as unknown as OpenEntry;
   it.each([

@@ -565,3 +565,18 @@ model RiskEvent {
 
   @@index([ts])
 }
+
+// Stock splits Dawn found (src/lib/splits/). Orders and suggestions keep the
+// numbers they were made with: whatever was written before foundAt is on the
+// old scale, and the code works out today's from these rows. Stored daily bars
+// were rescaled in the same transaction. Appended, never edited.
+model StockSplit {
+  id      Int      @id @default(autoincrement())
+  symbol  String
+  num     Int // new shares...
+  den     Int // ...for this many old ones: 2 and 1, or 1 and 10 for a reverse split
+  foundAt DateTime
+  proof   String // "prices" (past prices changed too) or "shares" (the account's share count did)
+
+  @@index([symbol, foundAt])
+}

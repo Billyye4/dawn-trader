@@ -5,13 +5,15 @@ import { Empty, Panel, pnlClass, SymbolBadge } from "@/components/screen";
 import { db } from "@/lib/db";
 import { latestPositions, type PositionRow } from "@/lib/dashboard/today";
 import { env, isDemoDatabase } from "@/lib/env";
-import { boughtWhen, exitStatus, orderStatus, orderTitle, placeBetween } from "@/lib/execution/describe";
-import { openEntries, type OpenEntry } from "@/lib/execution/entries";
+import { boughtWhen, exitStatus, orderStatus, orderTitle, placeBetween, splitLines } from "@/lib/execution/describe";
+import { leftovers, openEntries, type OpenEntry } from "@/lib/execution/entries";
 import { canSendOrders } from "@/lib/execution/make-broker";
 import { isLost } from "@/lib/execution/track";
 import { ago, etWhen, money, shares, signedMoney, signedPercent } from "@/lib/format";
 import { readKillSwitch } from "@/lib/kill-switch";
 import { sessionLabel } from "@/lib/market-session";
+import { priceAfter } from "@/lib/splits/ratio";
+import { loadSplits, ratioSince } from "@/lib/splits/store";
 
 import { NotSentForm } from "./NotSentForm";
 
@@ -32,7 +34,7 @@ export default function PositionsPage() {
 async function Positions() {
   await connection();
   const now = new Date();
-  const [view, open, stopped] = await Promise.all([latestPositions(db, now), openEntries(db), readKillSwitch(db)]);
+  const [view, open, parts, stopped] = await Promise.all([latestPositions(db, now), openEntries(db), leftovers(db), readKillSwitch(db)]);
   if (!view) {
     return (
       <div className="flex flex-col gap-6">
@@ -74,7 +76,7 @@ async function Positions() {
         ) : (
           <ul className="flex flex-col">
             {view.positions.map((p) => (
-              <PositionItem key={p.symbol} p={p} accountValue={view.accountValue} open={open.filter((e) => e.entry.symbol === p.symbol)} state={state} now={now} />
+              <PositionItem key={p.symbol} p={p} accountValue={view.accountValue} open={open.filter((e) => e.entry.symbol === p.symbol)} part={parts.find((l) => l.symbol === p.symbol)?.quantity ?? 0} state={state} now={now} />
             ))}
           </ul>
         )}
@@ -101,6 +103,7 @@ async function Orders({ now }: { now: Date }) {
     db.order.findMany({ where: { finishedAt: { not: null } }, orderBy: { id: "desc" }, take: SHOWN, include }),
   ]);
   const orders = [...waiting, ...finished];
+  const splits = await loadSplits(db, orders.map((o) => o.symbol));
   const canSend = canSendOrders(env);
   return (
     <Panel title="Orders" labelledBy="orders">
@@ -121,7 +124,8 @@ async function Orders({ now }: { now: Date }) {
               {o.filledQty > 0 && o.avgFillPrice !== null && (
                 <p className="text-muted-foreground">
                   {o.side === "sell" ? "Sold" : "Bought"} {o.filledQty} at {money(o.avgFillPrice)} on average
-                  {o.side === "sell" && typeof o.entry?.avgFillPrice === "number" && ` · bought at ${money(o.entry.avgFillPrice)}`}
+                  {o.side === "sell" && typeof o.entry?.avgFillPrice === "number" &&
+                    ` · bought at ${money(priceAfter(Math.round(o.entry.avgFillPrice * 100), ratioSince(splits, o.symbol, o.entry.startedAt, o.startedAt)) / 100)}`}
                   {" "}· stop {money(o.stopCents / 100)} · target {money(o.targetCents / 100)}
                 </p>
               )}
@@ -164,16 +168,16 @@ function MonitorLine({ open, state, now }: { open: OpenEntry[]; state: MonitorSt
 
 /** The stop and target of the shares Dawn bought, where the price sits between them, and what happens next. */
 function ExitPlan({ open, state, price, now }: { open: OpenEntry; state: MonitorState; price: number; now: Date }) {
-  const { entry, remaining, check } = open;
+  const { entry, remaining, check, stopCents, targetCents } = open;
   const lastCents = check?.lastCents ?? Math.round(price * 100);
-  const at = placeBetween(lastCents, entry.stopCents, entry.targetCents);
+  const at = placeBetween(lastCents, stopCents, targetCents);
   const status = exitStatus(open, now, state);
   return (
     <div className="flex w-full flex-col gap-1.5 rounded-2xl bg-background/60 px-4 py-3 text-sm" data-testid="exit-plan">
       <div className="flex flex-wrap justify-between gap-x-4 gap-y-1">
-        <span>Stop {money(entry.stopCents / 100)}</span>
+        <span>Stop {money(stopCents / 100)}</span>
         <span className="order-last w-full text-muted-foreground sm:order-none sm:w-auto">Last check {money(lastCents / 100)}</span>
-        <span>Target {money(entry.targetCents / 100)}</span>
+        <span>Target {money(targetCents / 100)}</span>
       </div>
       <div
         role="img" aria-label={`The price is ${Math.round(at * 100)}% of the way from the stop to the target.`}
@@ -184,11 +188,12 @@ function ExitPlan({ open, state, price, now }: { open: OpenEntry; state: Monitor
       <p className={status.warn ? "text-loss" : "text-muted-foreground"} data-testid="exit-status">
         {status.text} {remaining === 1 ? "1 share" : `${shares(remaining)} shares`} bought {boughtWhen(entry.startedAt, now)}.
       </p>
+      {splitLines(open).map((line) => <p key={line} className="text-muted-foreground" data-testid="split">{line}</p>)}
     </div>
   );
 }
 
-function PositionItem({ p, accountValue, open, state, now }: { p: PositionRow; accountValue: number; open: OpenEntry[]; state: MonitorState; now: Date }) {
+function PositionItem({ p, accountValue, open, part, state, now }: { p: PositionRow; accountValue: number; open: OpenEntry[]; part: number; state: MonitorState; now: Date }) {
   const weight = accountValue > 0 ? p.marketValue / accountValue : 0;
   return (
     <li className="flex flex-wrap items-center gap-x-3.5 gap-y-2 py-2.5">
@@ -219,7 +224,12 @@ function PositionItem({ p, accountValue, open, state, now }: { p: PositionRow; a
         )}
       </span>
       {open.map((e) => <ExitPlan key={e.entry.id} open={e} state={state} price={p.price} now={now} />)}
-      {open.length === 0 && <p className="w-full text-sm text-muted-foreground">Dawn didn&apos;t buy this, so it won&apos;t sell it.</p>}
+      {part > 0 && (
+        <p className="w-full text-sm text-muted-foreground" data-testid="leftover">
+          A stock split left {shares(part)} of a share. Dawn only sells whole shares, so sell that part in the Robinhood app.
+        </p>
+      )}
+      {open.length === 0 && part === 0 && <p className="w-full text-sm text-muted-foreground">Dawn didn&apos;t buy this, so it won&apos;t sell it.</p>}
     </li>
   );
 }

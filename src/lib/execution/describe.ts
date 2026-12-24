@@ -2,7 +2,8 @@ import type { Order } from "@/generated/prisma/client";
 import { timeLeft } from "@/lib/approvals/expiry";
 import { HOLD_DAYS, lastDay, timeIsUp } from "@/lib/checklist/hold-limit";
 import { addDays, etDate } from "@/lib/et-date";
-import type { OpenEntry } from "./entries";
+import { ratioText } from "@/lib/splits/ratio";
+import { splitSteps, type OpenEntry } from "./entries";
 import { isLost } from "./track";
 
 /** An order's status in a few words, for the inbox and Positions. */
@@ -53,7 +54,7 @@ export interface ExitView {
 }
 
 /** What the exit monitor is doing about one position, in a sentence. */
-export function exitStatus({ entry, sales, check }: OpenEntry, now: Date, state: { canSell: boolean; halted: boolean; marketOpen: boolean }): ExitView {
+export function exitStatus({ entry, sales, check, stopCents, targetCents }: OpenEntry, now: Date, state: { canSell: boolean; halted: boolean; marketOpen: boolean }): ExitView {
   if (!state.canSell) return { text: "Dawn can't place orders here, so it won't sell.", warn: true };
   const sale = sales.find((s) => s.finishedAt === null);
   if (sale && isLost(sale, now)) return { text: "Not protected: Dawn lost track of a sale and needs your answer below.", warn: true };
@@ -66,5 +67,11 @@ export function exitStatus({ entry, sales, check }: OpenEntry, now: Date, state:
   if (check.detail) return { text: check.detail, warn: check.rule !== "sameDay" };
   if (timeIsUp(entry.startedAt, now)) return { text: `It's trading day ${HOLD_DAYS} or later, so it sells at the next check.`, warn: false };
   const last = shortDate.format(new Date(`${lastDay(entry.startedAt)}T12:00:00Z`));
-  return { text: `Sells at ${dollars(entry.stopCents)} or below, at ${dollars(entry.targetCents)} or above, or near the close on ${last} (day ${HOLD_DAYS}).`, warn: false };
+  return { text: `Sells at ${dollars(stopCents)} or below, at ${dollars(targetCents)} or above, or near the close on ${last} (day ${HOLD_DAYS}).`, warn: false };
+}
+
+/** "Split 2-for-1 on Dec 23: 2 shares became 4, and the stop moved from $19.00 to $9.50.", for each split since it was bought. */
+export function splitLines(open: Pick<OpenEntry, "entry" | "sales" | "splits">): string[] {
+  return splitSteps(open).map(({ ratio, foundAt, shares: [had, has], stopCents: [from, to] }) =>
+    `Split ${ratioText(ratio)} on ${shortDate.format(new Date(`${etDate(foundAt)}T12:00:00Z`))}: ${had} ${had === 1 ? "share" : "shares"} became ${has}, and the stop moved from ${dollars(from)} to ${dollars(to)}.`);
 }

@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { PrismaClient } from "@/generated/prisma/client";
+import { openEntries } from "@/lib/execution/entries";
 import { ingestDailyBars, ingestEarnings, ingestPortfolio, ingestQuotes, type IngestResult } from "@/lib/ingest/ingest";
 import { pickSymbols, splitSuspects } from "@/lib/picks/prices";
 import type { MarketDataProvider } from "@/lib/ingest/types";
@@ -130,8 +131,9 @@ export async function tick(
   const symbols = await refreshSymbols(db);
   const results: IngestResult[] = [];
   const due = dueJobs(now, last, cfg);
-  // Daily bars also cover the stocks your own picks are scored on. Quotes and the rest don't.
-  const barSymbols = [...new Set([...symbols, ...(await pickSymbols(db, now))])];
+  // Daily bars also cover the stocks your own picks are scored on, and the ones Dawn bought, whose past prices
+  // show a stock split. Quotes and the rest don't.
+  const barSymbols = [...new Set([...symbols, ...(await pickSymbols(db, now)), ...(await openEntries(db)).map((e) => e.entry.symbol)])];
   const newest = await newestBars(db, barSymbols);
   // A job that just ran successfully isn't due again until its interval
   // passes, so only failures hold a job back here.

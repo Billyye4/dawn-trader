@@ -63,6 +63,13 @@ export async function dueAlerts(db: PrismaClient, now: Date, ceilings: Ceilings 
     const sold = await db.order.findMany({ where: { side: "sell", finishedAt: { gte: exitFrom }, filledQty: { gt: 0 } }, select: { id: true }, orderBy: { id: "asc" } });
     for (const o of sold) events.push({ key: `exit:${o.id}`, kind: "exit" });
   }
+  const splitFrom = from("split");
+  if (splitFrom) {
+    const found = await db.stockSplit.findMany({ where: { foundAt: { gte: splitFrom } }, select: { id: true, symbol: true }, orderBy: { id: "asc" } });
+    // Research downloads can find splits in stocks you don't follow.
+    const followed = found.length === 0 ? [] : [...(await db.symbol.findMany({ where: { onWatchlist: true }, select: { symbol: true } })), ...(await openEntries(db)).map((e) => e.entry)].map((s) => s.symbol);
+    for (const s of found) if (followed.includes(s.symbol)) events.push({ key: `split:${s.id}`, kind: "split" });
+  }
   for (const key of await unprotected(db, now)) events.push({ key, kind: "exit-problem" });
 
   const approvalFrom = from("approval");

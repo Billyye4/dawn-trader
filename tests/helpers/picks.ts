@@ -14,15 +14,26 @@ let n = 0;
 export async function reset(db: PrismaClient) {
   await db.orderEvent.deleteMany(); await db.exitCheck.deleteMany(); await db.order.deleteMany({ where: { side: "sell" } }); await db.order.deleteMany(); await db.practiceAnswer.deleteMany(); await db.approval.deleteMany(); await db.riskEvent.deleteMany(); await db.alert.deleteMany();
   await db.alertPreference.deleteMany(); await db.agentRun.deleteMany(); await db.screenRun.deleteMany(); await db.killSwitchChange.deleteMany();
-  await db.quote.deleteMany(); await db.bar.deleteMany(); await db.portfolioSnapshot.deleteMany(); await db.brokerOrder.deleteMany();
+  await db.stockSplit.deleteMany(); await db.quote.deleteMany(); await db.bar.deleteMany(); await db.portfolioSnapshot.deleteMany(); await db.brokerOrder.deleteMany();
   await db.earningsCoverage.deleteMany(); await db.earningsEvent.deleteMany(); await db.riskLimitChange.deleteMany();
   await db.cashReserve.deleteMany(); await db.pinCredential.deleteMany(); await db.securityEvent.deleteMany(); await db.symbol.deleteMany();
+}
+
+/** The 10 weekdays before NOW: a made-up stock that closed at $20 each day. */
+export const HISTORY = ["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31", "2027-01-03", "2027-01-04"].map((d) => ({ ts: new Date(d), close: 20 }));
+
+/** Stores that history, once. */
+export async function addHistory(db: PrismaClient, symbol: string, closes = HISTORY) {
+  if ((await db.bar.count({ where: { symbol } })) > 0) return;
+  await db.symbol.upsert({ where: { symbol }, create: { symbol, onWatchlist: false }, update: {} });
+  await db.bar.createMany({ data: closes.map(({ ts, close }) => ({ symbol, interval: "day", ts, open: close, high: close, low: close, close, volume: 1000, fetchedAt: NOW })) });
 }
 
 export async function addStock(db: PrismaClient, symbol: string, quoteAt = ago(1)) {
   await db.symbol.create({ data: { symbol, onWatchlist: true } });
   await db.quote.create({ data: { symbol, ts: quoteAt, last: 20, bid: 19.99, ask: 20.01, fetchedAt: quoteAt } });
   await db.earningsCoverage.create({ data: { symbol, fromDate: "2026-12-29", throughDate: "2027-01-28", fetchedAt: new Date("2027-01-05T12:31:00Z") } });
+  await addHistory(db, symbol);
 }
 
 export const addAccount = (db: PrismaClient, over: { ts?: Date; accountValue?: number; buyingPower?: number } = {}) =>

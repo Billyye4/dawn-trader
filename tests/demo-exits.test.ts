@@ -1,5 +1,5 @@
 // The demo's exit monitor from start to finish: made-up prices reach a stop and
-// a target, a stock held past day 20 is sold for that, and one bought today only dips.
+// a target, a stock held past day 20 is sold for that, one splits and is kept, and one bought today only dips.
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { latestPositions } from "@/lib/dashboard/today";
@@ -19,7 +19,7 @@ const NOW = new Date("2026-12-04T19:00:00Z"); // Friday 2 PM ET
 beforeAll(async () => { await seedDemo(db, NOW); }, 30_000);
 
 describe("the demo's prices", () => {
-  it("sells at a stop, at a target and after day 20, and dips the one bought today without selling it", { timeout: 30_000 }, async () => {
+  it("sells at a stop, at a target and after day 20, keeps the one that splits, and dips the one bought today without selling it", { timeout: 30_000 }, async () => {
     const demo = { DATABASE_URL: "file:./data/demo.db" };
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
@@ -29,7 +29,7 @@ describe("the demo's prices", () => {
       const c = Math.round(quote.last * 100);
       await db.order.create({ data: { suggestionId: pick.id, key: "today", symbol: "GRANIT", side: "buy", quantity: 3, limitCents: c + 1, stopCents: Math.round(c * 0.96), targetCents: Math.round(c * 1.06), switchId: 0, status: "filled", filledQty: 3, avgFillPrice: quote.last, startedAt: NOW, cancelAfter: NOW, finishedAt: NOW } });
       const broker = makeOrderBroker(db, demo, await demoBehaviour(db, demo))!;
-      const move = demoMarket(db, demo, NOW);
+      const move = demoMarket(db, demo, NOW, (symbol, ratio) => broker.split(symbol, ratio));
       const timer = { at: null };
       for (let s = 5; s <= 300; s += 5) {
         const now = new Date(NOW.getTime() + s * 1000);
@@ -43,10 +43,13 @@ describe("the demo's prices", () => {
       expect(sales.map((o) => `${o.symbol} ${o.reason} ${o.attempt} ${o.status} ${o.filledQty}`)).toEqual([
         "AURORA stop 1 cancelled 0", "AURORA stop 2 filled 12", "LANTRN target 1 cancelled 0", "LANTRN target 2 filled 6", "MERIDN time 1 cancelled 0", "MERIDN time 2 filled 2",
       ]);
-      const [left] = await openEntries(db);
+      const [split, left] = await openEntries(db);
+      expect(split).toMatchObject({ entry: { symbol: "HALCYN", quantity: 3 }, remaining: 6, check: { rule: "crossed", dueSince: null }, splits: [{ num: 2, den: 1, proof: "prices" }] });
+      expect(split.check!.lastCents!).toBeGreaterThan(split.stopCents);
+      expect(split.check!.lastCents!).toBeLessThan(split.entry.stopCents); // the price that would have sold it
       expect(left).toMatchObject({ entry: { symbol: "GRANIT" }, check: { rule: "sameDay", dueSince: null } });
       expect(left.check!.lastCents!).toBeLessThan(left.entry.stopCents);
-      expect((await latestPositions(db, new Date()))?.positions.map((p) => p.symbol)).toEqual(["ZENITH"]); // not Dawn's, so it stays
+      expect((await latestPositions(db, new Date()))?.positions.map((p) => p.symbol)).toEqual(["ZENITH", "HALCYN"]); // ZENITH isn't Dawn's, so it stays
     } finally {
       vi.useRealTimers();
     }
@@ -54,7 +57,7 @@ describe("the demo's prices", () => {
 
   it("never touches prices on a real database", async () => {
     const before = await db.quote.count();
-    const move = demoMarket(db, { DATABASE_URL: "file:C:/somewhere/dawn.db" }, new Date(NOW.getTime() - 600_000));
+    const move = demoMarket(db, { DATABASE_URL: "file:C:/somewhere/dawn.db" }, new Date(NOW.getTime() - 600_000), () => { throw new Error("told a real broker"); });
     await move(new Date(NOW.getTime() + 999_000));
     expect(await db.quote.count()).toBe(before);
   });
