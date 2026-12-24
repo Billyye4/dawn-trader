@@ -8,7 +8,7 @@ import {
   parsePositions,
   parseQuotes,
   parseTradeApprovals,
-  spanFor,
+  barsBatch,
 } from "@/lib/broker/robinhood";
 import { RobinhoodProvider } from "@/lib/ingest/robinhood-provider";
 
@@ -201,12 +201,13 @@ describe("response parsers", () => {
     expect(() => parseDailyBars({ not: "text" })).toThrow(/not text/);
   });
 
-  it("chooses the shortest span that reaches back far enough", () => {
-    expect(spanFor(15)).toBe("month");
-    expect(spanFor(60)).toBe("3month");
-    expect(spanFor(300)).toBe("year");
-    expect(spanFor(1100)).toBe("5year");
-    expect(spanFor(4000)).toBe("5year");
+  it("asks for fewer symbols at once the further back it goes", () => {
+    expect(barsBatch(15)).toBe(75); // never more than one call takes
+    expect(barsBatch(60)).toBe(75);
+    expect(barsBatch(3 * 365 + 1)).toBe(16);
+    expect(barsBatch(5 * 365 + 1)).toBe(10); // what the check asked for
+    expect(barsBatch(100_000)).toBe(1);
+    for (const days of [0, -5]) expect(barsBatch(days)).toBe(75);
   });
 });
 
@@ -295,40 +296,56 @@ describe("RobinhoodProvider", () => {
     return { calls, read };
   }
 
-  it("asks for each symbol's history with the right span and trims to the range", async () => {
-    const { calls, read } = fakeBridge((c) =>
-      historicals(String(c.input.symbol), [bar("2026-11-20"), bar("2026-11-25"), bar("2026-12-03")]),
-    );
+  const many = (batch: BridgeCall[], day = "2026-12-03") => ({
+    results: batch.map((c) => ({
+      ...c, response: wrap({ results: (c.input.symbols as string[]).map((symbol) => ({ symbol, interval: "day", bars: [bar(day)] })) }),
+    })),
+    costUsd: 0.004,
+  });
+  const names = (n: number) => Array.from({ length: n }, (_, i) => `S${i}`);
+  const daysBack = (n: number) => ({ from: new Date(NOW.getTime() - n * 24 * 60 * 60 * 1000), to: NOW });
+
+  it("asks for every symbol's history in one request, from the range's first day, and trims to the range", async () => {
+    const days = [bar("2026-11-20"), bar("2026-11-25"), bar("2026-12-03")];
+    const { calls, read } = fakeBridge(() => wrap({ results: ["AAA", "BBB"].map((symbol) => ({ symbol, interval: "day", bars: days })) }));
     const p = new RobinhoodProvider({}, () => NOW, read);
-    const bars = await p.getDailyBars(["AAA", "BBB"], { from: new Date("2026-11-21T00:00:00Z"), to: NOW });
+    const bars = await p.getDailyBars(["AAA", "BBB"], { from: new Date("2026-11-21T15:00:00Z"), to: NOW });
 
     expect(calls).toEqual([
-      { tool: "get_equity_historicals", input: { symbol: "AAA", interval: "day", span: "month" } },
-      { tool: "get_equity_historicals", input: { symbol: "BBB", interval: "day", span: "month" } },
+      { tool: "get_equity_historicals", input: { symbols: ["AAA", "BBB"], interval: "day", start_time: "2026-11-21" } },
     ]);
-    expect(bars).toHaveLength(4);
+    expect(bars.map((b) => `${b.symbol} ${b.ts.toISOString().slice(0, 10)}`)).toEqual(["AAA 2026-11-25", "AAA 2026-12-03", "BBB 2026-11-25", "BBB 2026-12-03"]);
     expect(p.drainCost()).toBeCloseTo(0.001);
     expect(p.drainCost()).toBe(0);
   });
 
+  it("asks for nothing when no finished day can be in the range", async () => {
+    const { calls, read } = fakeBridge(() => wrap({ results: [] }));
+    const p = new RobinhoodProvider({}, () => NOW, read);
+    expect(await p.getDailyBars(["AAA"], { from: new Date("2026-12-04T00:00:00Z"), to: NOW })).toEqual([]);
+    expect(await p.getDailyBars([], daysBack(14))).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
   it.each([
-    [0, []], [1, [1]], [10, [10]], [11, [10, 1]], [31, [10, 10, 10, 1]],
-  ])("fetches bars for %i symbols in runs of 10, one after another", async (n, sizes) => {
-    const symbols = Array.from({ length: n }, (_, i) => `S${i}`);
+    [0, 14, []], [1, 14, [1]], [31, 14, [31]], [75, 14, [75]], [76, 14, [75, 1]],
+    [31, 3 * 365, [16, 15]], [10, 5 * 365, [10]], [31, 5 * 365, [10, 10, 10, 1]],
+  ])("fetches %i symbols, %i days back, in runs that fit one answer, one after another", async (n, back, sizes) => {
     const batches: string[][] = [];
     let running = 0;
     const read = (async (batch: BridgeCall[]) => {
       expect(++running).toBe(1);
-      batches.push(batch.map((c) => String(c.input.symbol)));
+      expect(batch).toHaveLength(1);
+      batches.push(batch[0].input.symbols as string[]);
       await new Promise((r) => setTimeout(r, 1));
       running--;
-      return { results: batch.map((c) => ({ ...c, response: historicals(String(c.input.symbol), [bar("2026-12-03")]) })), costUsd: 0.004 };
+      return many(batch);
     }) as typeof bridgeRead;
     const p = new RobinhoodProvider({}, () => NOW, read);
-    const bars = await p.getDailyBars(symbols, { from: new Date("2026-11-21T00:00:00Z"), to: NOW });
+    const bars = await p.getDailyBars(names(n), daysBack(back));
     expect(batches.map((b) => b.length)).toEqual(sizes);
-    expect(batches.flat()).toEqual(symbols);
-    expect(bars.map((b) => b.symbol)).toEqual(symbols);
+    expect(batches.flat()).toEqual(names(n));
+    expect(bars.map((b) => b.symbol)).toEqual(names(n));
     expect(p.drainCost()).toBeCloseTo(0.004 * sizes.length);
   });
 
@@ -336,21 +353,26 @@ describe("RobinhoodProvider", () => {
     let runs = 0;
     const read = (async (batch: BridgeCall[]) => {
       if (++runs === 2) throw new Error("Claude CLI timed out");
-      return { results: batch.map((c) => ({ ...c, response: historicals(String(c.input.symbol), [bar("2026-12-03")]) })), costUsd: 0.004 };
+      return many(batch);
     }) as typeof bridgeRead;
     const p = new RobinhoodProvider({}, () => NOW, read);
-    await expect(p.getDailyBars(Array.from({ length: 31 }, (_, i) => `S${i}`), { from: new Date("2026-11-21T00:00:00Z"), to: NOW })).rejects.toThrow("timed out");
+    await expect(p.getDailyBars(names(31), daysBack(5 * 365))).rejects.toThrow("timed out");
     expect(runs).toBe(2);
     expect(p.drainCost()).toBeCloseTo(0.004);
+  });
+
+  it("fails the bar fetch when an answer was cut short, instead of returning half a history", async () => {
+    const { read } = fakeBridge(() => wrap({ results: [{ symbol: "AAA", interval: "day", next_end_time: "2026-11-25T00:00:00Z", bars: [bar("2026-12-03")] }] }));
+    await expect(new RobinhoodProvider({}, () => NOW, read).getDailyBars(["AAA"], daysBack(14))).rejects.toThrow("cut short");
   });
 
   it("batches quotes 20 symbols per call", async () => {
     const symbols = Array.from({ length: 25 }, (_, i) => `S${i}`);
     const { calls, read } = fakeBridge((c) =>
-      wrap({ results: String(c.input.symbols).split(",").map((s) => quote(s)) }),
+      wrap({ results: (c.input.symbols as string[]).map((s) => quote(s)) }),
     );
     const quotes = await new RobinhoodProvider({}, () => NOW, read).getQuotes(symbols);
-    expect(calls.map((c) => String(c.input.symbols).split(",").length)).toEqual([20, 5]);
+    expect(calls.map((c) => c.input)).toEqual([{ symbols: symbols.slice(0, 20) }, { symbols: symbols.slice(20) }]);
     expect(quotes).toHaveLength(25);
   });
 
@@ -412,7 +434,7 @@ describe("RobinhoodProvider", () => {
     }
     if (c.tool === "get_equity_orders") return noOrders;
     if (c.tool === "get_trade_approval_setting") return approvals(false);
-    return wrap({ results: String(c.input.symbols).split(",").map((s) => quote(s)) });
+    return wrap({ results: (c.input.symbols as string[]).map((s) => quote(s)) });
   };
   const ACCOUNT_CALLS = ["get_portfolio", "get_equity_positions", "get_equity_orders", "get_trade_approval_setting"];
 
@@ -452,6 +474,57 @@ describe("RobinhoodProvider", () => {
     await expect(p.getQuotes(["BBB"])).rejects.toThrow("down");
     await expect(p.getPortfolio()).rejects.toThrow("down");
     expect(runs).toBe(1);
+  });
+
+  describe("usage", () => {
+    const T = { input: 3, cacheWrite: 1001, cacheRead: 0, output: 9 };
+    const PLAN = { window: "five_hour" as const, usedPct: 8, resetsAt: NOW, readAt: NOW };
+    type Usage = { onUsage?: (u: unknown) => void };
+    const reporting = (fail = false) => (async (batch: BridgeCall[], { onUsage }: Usage) => {
+      onUsage?.({ tokens: T, plan: [PLAN] });
+      if (fail) throw new Error("down");
+      return { results: batch.map((c) => ({ ...c, response: holdsAAA(c) })), costUsd: 0.001 };
+    }) as typeof bridgeRead;
+
+    it("splits a combined run between its two jobs without losing a token", async () => {
+      const p = new RobinhoodProvider({}, () => NOW, reporting());
+      p.combineNextQuotesWithPortfolio();
+      await p.getQuotes(["AAA"]);
+      const quotes = p.drainUsage();
+      await p.getPortfolio();
+      const portfolio = p.drainUsage();
+      // The account lookup belongs to the quotes job; the shared run is halved.
+      expect(quotes.tokens).toEqual({ input: 5, cacheWrite: 1502, cacheRead: 0, output: 14 });
+      expect(portfolio.tokens).toEqual({ input: 1, cacheWrite: 500, cacheRead: 0, output: 4 });
+      expect(quotes.plan).toEqual([PLAN, PLAN]);
+      expect(p.drainUsage()).toEqual({ tokens: { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 }, plan: [] });
+    });
+
+    it("counts a failed run", async () => {
+      const p = new RobinhoodProvider({}, () => NOW, reporting(true));
+      await expect(p.getQuotes(["AAA"])).rejects.toThrow("down");
+      expect(p.drainUsage().tokens).toEqual(T);
+    });
+
+    it("counts a failed combined run once", async () => {
+      let failing = false;
+      const p = new RobinhoodProvider({}, () => NOW, ((batch: BridgeCall[], o: Usage) => reporting(failing)(batch, o as never)) as typeof bridgeRead);
+      await p.getPortfolio(); // looks up the account
+      p.drainUsage();
+      failing = true;
+      p.combineNextQuotesWithPortfolio();
+      await expect(p.getQuotes(["AAA"])).rejects.toThrow("down");
+      expect(p.drainUsage().tokens).toEqual(T);
+      await expect(p.getPortfolio()).rejects.toThrow("down");
+      expect(p.drainUsage().tokens).toEqual({ input: 0, cacheWrite: 0, cacheRead: 0, output: 0 });
+    });
+
+    it("says unknown, not zero, when a run reports nothing", async () => {
+      const { read } = fakeBridge(holdsAAA);
+      const p = new RobinhoodProvider({}, () => NOW, read);
+      await p.getQuotes(["AAA"]);
+      expect(p.drainUsage()).toEqual({ tokens: null, plan: [] });
+    });
   });
 
   it("doesn't use a combined portfolio that has gone stale", async () => {

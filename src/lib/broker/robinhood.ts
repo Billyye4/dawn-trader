@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { BarInput, EarningsEventInput, OrderInput, PositionInput, QuoteInput } from "@/lib/ingest/types";
+import { parsedOrRaw } from "./shape";
 
 // Parsers for Robinhood MCP responses, as recorded by the probe on 2026-12-04.
 // Each tool returns JSON text shaped { data: ..., guide: string }; `guide` is
@@ -207,8 +208,17 @@ const quotesData = z.object({
 /** At most 20 symbols per get_equity_quotes call. */
 export const QUOTE_BATCH = 20;
 
-/** Symbols per Claude CLI run when fetching daily bars: each is its own tool call, about a second apiece. */
-export const BARS_BATCH = 10;
+/** At most 75 symbols per get_equity_historicals call. */
+const MAX_BARS_SYMBOLS = 75;
+/** Candles to ask for at once: about what one answer held in the check of 2026-12-23. */
+const MAX_BARS = 12_650;
+const TRADING_DAYS_A_YEAR = 252;
+
+/** Symbols per daily-bars request reaching `days` back: all of them for two weeks, 10 for five years. */
+export function barsBatch(days: number): number {
+  const each = Math.max(1, Math.ceil((days * TRADING_DAYS_A_YEAR) / 365));
+  return Math.max(1, Math.min(MAX_BARS_SYMBOLS, Math.floor(MAX_BARS / each)));
+}
 
 /**
  * Quotes in Dawn's shape. The price is whichever of the regular-hours and
@@ -263,29 +273,18 @@ const historicalsData = z.object({
   ),
 });
 
-/** Spans get_equity_historicals accepts, shortest first. */
-export const SPANS = [
-  { span: "month", days: 28 },
-  { span: "3month", days: 89 },
-  { span: "year", days: 364 },
-  { span: "5year", days: 5 * 365 },
-] as const;
+/** A candle of any length; `ts` is when it starts. */
+export type Candle = Omit<BarInput, "interval">;
 
-/** The shortest span that covers `days` back from today. */
-export function spanFor(days: number): string {
-  return (SPANS.find((s) => days <= s.days) ?? SPANS[SPANS.length - 1]).span;
-}
-
-/** Daily bars, skipping gap-fill bars (Robinhood's guide says they carry no information). */
-export function parseDailyBars(response: unknown): BarInput[] {
+/** Candles of one length, skipping gap-fill ones (Robinhood's guide says they carry no information). */
+export function parseCandles(response: unknown, interval: string): Candle[] {
   const { results } = parse("get_equity_historicals", response, historicalsData);
   return results.flatMap((r) => {
-    if (r.interval !== "day") throw new ResponseError("get_equity_historicals", `asked for daily bars, got "${r.interval}"`);
+    if (r.interval !== interval) throw new ResponseError("get_equity_historicals", `asked for ${interval === "day" ? "daily" : interval} bars, got "${r.interval}"`);
     return r.bars
       .filter((b) => !b.interpolated)
       .map((b) => ({
         symbol: r.symbol,
-        interval: "day" as const,
         ts: b.begins_at,
         open: b.open_price,
         high: b.high_price,
@@ -294,6 +293,19 @@ export function parseDailyBars(response: unknown): BarInput[] {
         volume: b.volume,
       }));
   });
+}
+
+/** Whether a parsed answer says there's more to fetch, so some of it is missing. */
+export function wasCutShort(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(wasCutShort);
+  if (typeof value !== "object" || value === null) return false;
+  return Object.entries(value).some(([k, v]) => (k === "next_end_time" && Boolean(v)) || wasCutShort(v));
+}
+
+/** Daily bars. An answer Robinhood cut short is refused, since half a history looks like a whole one. */
+export function parseDailyBars(response: unknown): BarInput[] {
+  if (wasCutShort(parsedOrRaw(response))) throw new ResponseError("get_equity_historicals", "the answer was cut short");
+  return parseCandles(response, "day").map((b) => ({ ...b, interval: "day" }));
 }
 
 // get_earnings_calendar ---------------------------------------------------

@@ -41,6 +41,13 @@ if (mode !== "skip-gate") {
   }
 }
 const value = { picks: [{ symbol: context.candidates[0].symbol, thesis: "Process fixture", risks: ["Test only"], confidence: 0.5 }] };
-process.stdout.write(JSON.stringify({ type: "result", total_cost_usd: 0.02, session_id: "fake-agent-session",
+// Before the result, the real CLI prints the conversation and the plan's limits.
+process.stdout.write(JSON.stringify({ type: "user", message: { content: "FAKE-CONVERSATION-TEXT" } }) + "\n");
+const hour = Math.floor(Date.now() / 1000) + 3600;
+process.stdout.write(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { unifiedWindows: {
+  five_hour: { utilization: 0.12, resetsAt: hour }, seven_day: { utilization: 0.4, resetsAt: hour } } } }) + "\n");
+if (mode === "no-result") process.exit(1);
+process.stdout.write(JSON.stringify({ type: "result", total_cost_usd: 0.02, modelUsage: { sonnet: {
+    inputTokens: 5, cacheCreationInputTokens: 700, cacheReadInputTokens: 9000, outputTokens: 60 } }, session_id: "fake-agent-session",
   structured_output: mode === "malformed" ? { picks: "bad" } : value }));
 if (mode === "exit-error") process.exitCode = 1;

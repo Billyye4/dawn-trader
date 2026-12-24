@@ -8,10 +8,11 @@ import { env } from "@/lib/env";
 import { canSendOrders } from "@/lib/execution/make-broker";
 import { exitsText, readKillSwitch, SOURCE_TEXT } from "@/lib/kill-switch";
 import { KillSwitchButton } from "./KillSwitchButton";
+import { PlanUsage } from "./PlanUsage";
 import { SessionPill } from "./SessionPill";
 
 // The header on every screen (docs/DESIGN.md, "Layout"): logo, session,
-// auto-trading status, and the kill switch.
+// auto-trading status, Claude plan usage, and the kill switch.
 
 export function Header() {
   return (
@@ -31,6 +32,9 @@ export function Header() {
         Auto-trading off
       </Link>
       <span className="flex-1" />
+      <Suspense fallback={<span className="h-11" />}>
+        <PlanUsage />
+      </Suspense>
       <Suspense fallback={<span className="size-11" />}>
         <KillSwitch />
       </Suspense>

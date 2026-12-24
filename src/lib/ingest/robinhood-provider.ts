@@ -1,7 +1,7 @@
 import { bridgeRead, type BridgeCall, type BridgeOptions } from "@/lib/broker/cli-bridge";
 import {
   agenticAccountNumber,
-  BARS_BATCH,
+  barsBatch,
   parseDailyBars,
   parseEarningsCalendar,
   parseOrders,
@@ -11,8 +11,9 @@ import {
   parseTradeApprovals,
   QUOTE_BATCH,
   ResponseError,
-  spanFor,
 } from "@/lib/broker/robinhood";
+import { dailyBarsCall, quotesCall } from "@/lib/broker/requests";
+import { addTokens, halveTokens, NO_TOKENS, type CliUsage, type PlanReading, type TokenCount } from "@/lib/claude-usage/read";
 import { addDays } from "@/lib/et-date";
 import type { BarInput, DateRange, EarningsCalendar, MarketDataProvider, PortfolioInput, QuoteInput } from "./types";
 
@@ -33,7 +34,7 @@ interface AccountResponses {
 
 /** What a combined quotes-and-portfolio run left for the getPortfolio call after it. */
 type Pending =
-  | ({ at: number; quotes: QuoteInput[]; cost: Cost } & AccountResponses)
+  | ({ at: number; quotes: QuoteInput[]; cost: Cost; tokens: TokenCount | null } & AccountResponses)
   | { at: number; error: unknown };
 
 /**
@@ -65,6 +66,8 @@ export class RobinhoodProvider implements MarketDataProvider {
   readonly name = "robinhood";
   private account: string | null = null;
   private spent: Cost = 0;
+  private tokens: TokenCount | null = NO_TOKENS;
+  private plan: PlanReading[] = [];
   /** Set by combineNextQuotesWithPortfolio; the next getQuotes fetches the portfolio too. */
   private combine = false;
   private pending: Pending | null = null;
@@ -83,12 +86,30 @@ export class RobinhoodProvider implements MarketDataProvider {
     return spent;
   }
 
+  drainUsage(): CliUsage {
+    const usage = { tokens: this.tokens, plan: this.plan };
+    this.tokens = NO_TOKENS;
+    this.plan = [];
+    return usage;
+  }
+
   combineNextQuotesWithPortfolio(): void {
     this.combine = true;
   }
 
   private async call(calls: BridgeCall[]): Promise<unknown[]> {
-    const run = await this.read(calls, this.bridge);
+    let reported = false;
+    const onUsage = ({ tokens, plan }: CliUsage) => {
+      reported = true;
+      this.tokens = addTokens(this.tokens, tokens);
+      this.plan.push(...plan);
+    };
+    let run;
+    try {
+      run = await this.read(calls, { ...this.bridge, onUsage });
+    } finally {
+      if (!reported) this.tokens = null; // a run that said nothing isn't a run that used nothing
+    }
     this.spent = addCost(this.spent, run.costUsd);
     return run.results.map((r) => r.response);
   }
@@ -103,20 +124,18 @@ export class RobinhoodProvider implements MarketDataProvider {
   }
 
   /**
-   * One CLI run per BARS_BATCH symbols, one after another, so a long watchlist
-   * can't run into a single run's time or cost cap. If one fails, the whole
-   * fetch fails and the worker tries it again.
+   * One request for as many symbols as fit (barsBatch), each in its own CLI run,
+   * one after another. If one fails, the whole fetch fails and the worker tries
+   * it again. Only finished days come back, so there's nothing to ask for from
+   * today on.
    */
   async getDailyBars(symbols: string[], range: DateRange): Promise<BarInput[]> {
-    if (symbols.length === 0) return [];
-    // Spans count back from today, so the span must reach range.from.
-    const days = Math.ceil((this.now().getTime() - range.from.getTime()) / DAY_MS) + 1;
-    const span = spanFor(days);
+    const start = range.from.toISOString().slice(0, 10);
+    if (symbols.length === 0 || start >= this.now().toISOString().slice(0, 10)) return [];
+    const size = barsBatch(Math.ceil((this.now().getTime() - range.from.getTime()) / DAY_MS) + 1);
     const responses: unknown[] = [];
-    for (let i = 0; i < symbols.length; i += BARS_BATCH) {
-      responses.push(...await this.call(
-        symbols.slice(i, i + BARS_BATCH).map((symbol) => ({ tool: "get_equity_historicals", input: { symbol, interval: "day", span } })),
-      ));
+    for (let i = 0; i < symbols.length; i += size) {
+      responses.push(...await this.call([dailyBarsCall(symbols.slice(i, i + size), start)]));
     }
     const from = Date.UTC(range.from.getUTCFullYear(), range.from.getUTCMonth(), range.from.getUTCDate());
     return responses
@@ -141,7 +160,7 @@ export class RobinhoodProvider implements MarketDataProvider {
   private static quoteCalls(symbols: string[]): BridgeCall[] {
     const calls: BridgeCall[] = [];
     for (let i = 0; i < symbols.length; i += QUOTE_BATCH) {
-      calls.push({ tool: "get_equity_quotes", input: { symbols: symbols.slice(i, i + QUOTE_BATCH).join(",") } });
+      calls.push(quotesCall(symbols.slice(i, i + QUOTE_BATCH)));
     }
     return calls;
   }
@@ -168,12 +187,22 @@ export class RobinhoodProvider implements MarketDataProvider {
       const quoted = [...new Set([...symbols, ...this.held])];
       const quoteCalls = RobinhoodProvider.quoteCalls(quoted);
       const before = this.spent;
-      const responses = await this.call([...quoteCalls, ...accountCalls(account_number)]);
+      const tokensBefore = this.tokens;
+      this.tokens = NO_TOKENS;
+      let responses;
+      try {
+        responses = await this.call([...quoteCalls, ...accountCalls(account_number)]);
+      } catch (error) {
+        this.tokens = addTokens(tokensBefore, this.tokens); // the quotes job reports a failed run's tokens
+        throw error;
+      }
+      const [quoteTokens, portfolioTokens] = halveTokens(this.tokens);
+      this.tokens = addTokens(tokensBefore, quoteTokens);
       const run = before === null || this.spent === null ? null : this.spent - before;
       const share = run === null ? null : run / 2;
       this.spent = run === null ? null : (before as number) + (run - (share as number));
       const quotes = responses.slice(0, quoteCalls.length).flatMap(parseQuotes);
-      this.pending = { at, quotes, cost: share, ...accountResponses(responses.slice(quoteCalls.length)) };
+      this.pending = { at, quotes, cost: share, tokens: portfolioTokens, ...accountResponses(responses.slice(quoteCalls.length)) };
       const asked = new Set(symbols);
       return quotes.filter((q) => asked.has(q.symbol));
     } catch (error) {
@@ -189,6 +218,7 @@ export class RobinhoodProvider implements MarketDataProvider {
     if (pending && this.now().getTime() - pending.at <= COMBINED_FRESH_MS) {
       if ("error" in pending) throw pending.error;
       this.spent = addCost(this.spent, pending.cost);
+      this.tokens = addTokens(this.tokens, pending.tokens);
       return this.portfolioFrom(new Date(pending.at), pending, pending.quotes);
     }
     const ts = this.now();

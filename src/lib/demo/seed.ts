@@ -1,3 +1,5 @@
+import type { CliUsage, TokenCount } from "@/lib/claude-usage/read";
+import { savePlanReadings } from "@/lib/claude-usage/store";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { backfillEarnings } from "@/lib/earnings-history";
 import { FakeProvider } from "@/lib/ingest/fake-provider";
@@ -41,6 +43,9 @@ const HOLDINGS = [
 const CASH = 4_000;
 /** Roughly what a real bridge run costs, so the spend panel has something to add up. */
 const RUN_COST_USD = 0.0028;
+const RUN_TOKENS: TokenCount = { input: 12, cacheWrite: 3_100, cacheRead: 9_400, output: 310 };
+/** Made-up plan usage, for the bar in the header. */
+const PLAN_USED = { five_hour: 23, seven_day: 41 };
 
 const DAY_MS = 86_400_000;
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -65,6 +70,10 @@ export class DemoProvider extends FakeProvider {
 
   drainCost(): number | null {
     return RUN_COST_USD;
+  }
+
+  drainUsage(): CliUsage {
+    return { tokens: RUN_TOKENS, plan: [] };
   }
 
   // Quotes come from the bars, so this covers both.
@@ -164,6 +173,11 @@ export async function seedDemo(db: PrismaClient, now: Date): Promise<{ bars: num
   await db.riskLimitChange.create({ data: {
     key: "entryOrderMinutes", oldValue: 10, newValue: 2, riskier: false, requestedAt: new Date(now.getTime() - 7 * DAY_MS), effectiveAt: new Date(now.getTime() - 7 * DAY_MS),
   } });
+
+  await savePlanReadings(db, [
+    { window: "five_hour", usedPct: PLAN_USED.five_hour, resetsAt: new Date(now.getTime() + 2.5 * 3_600_000), readAt: now },
+    { window: "seven_day", usedPct: PLAN_USED.seven_day, resetsAt: new Date(now.getTime() + 4 * DAY_MS), readAt: now },
+  ]);
 
   await runScreen(db, { asOf: now });
   await seedAgentDemo(db, now);

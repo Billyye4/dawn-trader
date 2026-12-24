@@ -10,6 +10,7 @@ import { baselineIndices, strongestFirst } from "./baselines";
 import { budgetUsage } from "./budget";
 import { AgentCliError, type AgentTransport, type AgentReply } from "./cli";
 import { promptVersionFor, validatePicks, type AgentContext, type Candidate, type CandidatePolicy } from "./schema";
+import { savePlanReadings, tokenColumns } from "@/lib/claude-usage/store";
 
 export interface AgentConfig {
   enabled: boolean; databaseUrl: string; monthlyBudgetUsd: number; maxRunUsd: number; model: string;
@@ -127,6 +128,7 @@ export async function runAgent(db: PrismaClient, cfg: AgentConfig, transport: Ag
   let reply: AgentReply | null = null;
   try {
     reply = await transport(context, cfg.maxRunUsd);
+    await savePlanReadings(db, reply.usage?.plan ?? []);
     if (!Number.isFinite(reply.costUsd) || reply.costUsd < 0 || reply.costUsd > cfg.maxRunUsd) throw new Error("Reported agent cost exceeded the run cap.");
     const picks = validatePicks(reply.value, context.candidates.map(c => c.symbol));
     // The agent's picks are distinct candidates, so there's always a strongest[index] to pair with.
@@ -155,14 +157,17 @@ export async function runAgent(db: PrismaClient, cfg: AgentConfig, transport: Ag
       }
       return tx.agentRun.update({ where: { id: run.id }, data: {
         status: "ok", finishedAt: new Date(), runningSlot: null, costUsd: reply!.costUsd,
+        ...tokenColumns(reply!.usage?.tokens),
         rawResult: reply!.raw, sessionId: reply!.sessionId, detail: picks.length ? null : "Agent abstained.",
       } });
     });
   } catch (error) {
+    const usage = reply?.usage ?? (error instanceof AgentCliError ? error.usage : undefined);
+    await savePlanReadings(db, usage?.plan ?? []);
     const cost = reply?.costUsd ?? (error instanceof AgentCliError ? error.costUsd : null);
     const validCost = cost !== null && Number.isFinite(cost) && cost >= 0 ? cost : null;
     return db.agentRun.update({ where: { id: run.id }, data: {
-      status: "failed", finishedAt: new Date(), runningSlot: null, costUsd: validCost,
+      status: "failed", finishedAt: new Date(), runningSlot: null, costUsd: validCost, ...tokenColumns(usage?.tokens),
       rawResult: reply?.raw ?? (error instanceof AgentCliError ? error.raw : null),
       detail: error instanceof KillSwitchOn ? STOPPED_MID_RUN_DETAIL : error instanceof AgentCliError ? error.message : "Invalid output, changed candidate set, or persistence failure; no suggestions saved.",
     } });

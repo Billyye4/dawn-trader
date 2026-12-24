@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { CliUsage } from "@/lib/claude-usage/read";
 import { isEtDate } from "@/lib/et-date";
 
 // The shapes every MarketDataProvider must return. A provider maps its own raw
@@ -144,6 +145,8 @@ export interface MarketDataProvider {
   getEarnings?(symbols: string[], window: { from: string; through: string }): Promise<EarningsCalendar>;
   /** Claude usage since the last call, in dollars, for providers that use the CLI. */
   drainCost?(): number | null;
+  /** Claude tokens and plan limits reported since the last call, for the same providers. */
+  drainUsage?(): CliUsage;
   /**
    * The next getQuotes call also fetches the portfolio, for the getPortfolio
    * call that follows it, so both come from one Claude CLI run. Providers

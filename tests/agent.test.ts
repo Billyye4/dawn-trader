@@ -4,7 +4,7 @@ import { runScreen } from "@/lib/screen/run";
 import { runAgent, baselineIndices, scheduledAgentKey, type AgentConfig } from "@/lib/agent/run";
 import { budgetUsage } from "@/lib/agent/budget";
 import { PROMPT_VERSION, validatePicks, type AgentContext } from "@/lib/agent/schema";
-import { cliArguments, promptText } from "@/lib/agent/cli";
+import { AgentCliError, cliArguments, promptText } from "@/lib/agent/cli";
 import { parseEnv } from "@/lib/env";
 import { turnOn } from "@/lib/kill-switch";
 import { STOPPED_DETAIL, STOPPED_MID_RUN_DETAIL } from "@/lib/agent/run";
@@ -43,6 +43,9 @@ describe("agent schema and configuration", () => {
   it("restricts CLI tools, MCP servers, persistence and per-run budget", () => {
     const args = cliArguments("settings", "mcp", 0.5, "test", "SYSTEM");
     expect(args[args.indexOf("--system-prompt") + 1]).toBe("SYSTEM");
+    // The plan's limits are only in the line-by-line output, which needs --verbose.
+    expect(args[args.indexOf("--output-format") + 1]).toBe("stream-json");
+    expect(args).toContain("--verbose");
     expect(args[args.indexOf("--setting-sources") + 1]).toBe("");
     expect(args).toContain("--strict-mcp-config");
     expect(args[args.indexOf("--tools") + 1]).toBe("");
@@ -85,6 +88,30 @@ describe("audited suggestions-only runner", () => {
     expect(suggestions.every(s => s.status === "proposed")).toBe(true);
     expect(suggestions.every(s => s.stop === 98 && s.target === 103)).toBe(true);
     expect((await budgetUsage(db, now)).agentUsd).toBeCloseTo(0.1);
+  });
+  describe("usage", () => {
+    const usage = { tokens: { input: 5, cacheWrite: 700, cacheRead: 9000, output: 60 }, plan: [{ window: "five_hour" as const, usedPct: 12, resetsAt: new Date(now.getTime() + 3_600_000), readAt: now }] };
+    const stored = { inputTokens: 5, cacheWriteTokens: 700, cacheReadTokens: 9000, outputTokens: 60 };
+    beforeEach(async () => { await db.planLimit.deleteMany(); });
+    it("stores a finished run's tokens and plan reading", async () => {
+      await candidates();
+      const reply = { raw: JSON.stringify(output), value: output, costUsd: 0.1, sessionId: null, usage };
+      expect(await runAgent(db, cfg, async () => reply, now)).toMatchObject({ status: "ok", ...stored });
+      expect(await db.planLimit.findMany()).toMatchObject([{ window: "five_hour", usedPct: 12 }]);
+    });
+    it("stores a failed run's too, whether the CLI or its answer was at fault", async () => {
+      await candidates();
+      const error = new AgentCliError("Agent CLI timed out.");
+      error.usage = usage;
+      expect(await runAgent(db, cfg, async () => { throw error; }, now)).toMatchObject({ status: "failed", costUsd: null, ...stored });
+      expect(await db.planLimit.count()).toBe(1);
+      await db.agentRun.deleteMany();
+      expect(await runAgent(db, cfg, async () => ({ raw: "{}", value: {}, costUsd: 0.1, sessionId: null, usage }), now)).toMatchObject({ status: "failed", costUsd: 0.1, ...stored });
+    });
+    it("leaves the tokens empty when a run reports none", async () => {
+      await candidates();
+      expect((await runAgent(db, cfg, fake, now)).inputTokens).toBeNull();
+    });
   });
   describe("the strongest-trend comparison", () => {
     // Alphabetical order is A, B, C; by trend strength it's C (3), A (2), B (1).
