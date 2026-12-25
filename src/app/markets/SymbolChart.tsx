@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { IChartApi, Time } from "lightweight-charts";
 import { addCandles } from "@/components/charts/candles";
+import { ChartCredit } from "@/components/charts/ChartCredit";
 import { Choice } from "@/components/charts/Choice";
 import { DAY_KINDS, DayChart, type DayKind, DayText } from "@/components/charts/DayChart";
 import { dawnChart, followTheme } from "@/components/charts/theme";
@@ -84,6 +85,7 @@ function Candles({ symbol, daily, weekly, weekUnfinished, kind, span }: CandleDa
         aria-label={`${symbol} ${kind.toLowerCase()} candles${last ? `, last close ${last.close.toFixed(2)} ${kind === "Weekly" ? "in the week of" : "on"} ${dayText(last.time)}` : ""}`}
         className="h-[340px] w-full"
       />
+      <ChartCredit />
       {kind === "Weekly" && weekUnfinished && <p className="text-sm text-muted-foreground">The last candle is the week so far.</p>}
     </>
   );

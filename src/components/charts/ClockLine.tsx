@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import { AreaSeries, type Time } from "lightweight-charts";
 import type { TimePoint } from "@/lib/dashboard/spans";
+import { ChartCredit } from "./ChartCredit";
 import { dashedAt, keepInView, MARKET_CLOCK } from "./market-clock";
 import { dawnChart, followTheme } from "./theme";
 
@@ -41,6 +42,7 @@ export function ClockLine({ points, label, base = null, className }: { points: r
     <>
       <span ref={probe} aria-hidden="true" className="hidden" />
       <div ref={box} role="img" aria-label={label} className={`w-full ${className}`} />
+      <ChartCredit />
     </>
   );
 }

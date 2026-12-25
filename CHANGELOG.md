@@ -64,6 +64,7 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ### Changed
 
+- **A text credit instead of the TradingView logo.** A small "Charts by TradingView" link now sits under each chart, so nothing covers the volume bars. TradingView's license asks for that link and for its copyright notice, which was missing and is now in the README.
 - **Daily candles and quotes are asked for the way Robinhood now describes:** a list of symbols and a start time, instead of one symbol with a span. One request covers up to 75 stocks for the daily refresh, 16 for a new stock's three years and 10 for the research tests' five, so the daily refresh of 30 stocks takes one Claude run instead of four. An answer Robinhood cut short now fails the fetch, which is tried again, instead of saving half a history. A stock left out of an answer is now reported as rejected.
 - Today's "Claude this month" panel is now "Dawn's Claude use": tokens and their value at API prices for the last 5 hours, 7 days and month, and each job's share of the week. Tokens are counted from this version on.
 - Claude runs now use the CLI's line-by-line output, which is where it reports the plan's limits. Only the final result and the usage numbers are kept; the rest is dropped as it's read. An agent run that ends without a result no longer stores what it printed.

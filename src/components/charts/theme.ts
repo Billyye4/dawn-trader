@@ -49,7 +49,7 @@ export function dawnChart(box: HTMLElement, probe: HTMLElement, options: DeepPar
       textColor: k.text,
       // The canvas needs real font names, not CSS variables.
       fontFamily: getComputedStyle(document.body).fontFamily,
-      attributionLogo: true,
+      attributionLogo: false, // ChartCredit, under every chart, gives the credit instead
     },
     grid: { vertLines: { visible: false }, horzLines: { color: k.grid } },
     rightPriceScale: { borderVisible: false, entireTextOnly: true },
