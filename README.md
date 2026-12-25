@@ -68,7 +68,7 @@ The app runs at http://127.0.0.1:3000 and listens on localhost only.
 | `npm run db:migrate` | Apply schema changes and create a migration |
 | `npm run db:generate` | Regenerate the Prisma client |
 | `npm run check:changelog` | Check CHANGELOG.md matches the package version |
-| `npm run check:sensitive` | Check staged changes for secrets, personal details, and real account data; `-- --all` checks all history. Runs on its own before every commit and push |
+| `npm run check:sensitive` | Check staged changes for secrets, personal details, and real account data; `-- --all` checks all history and names the commit. In history only, a dollar figure your account first showed after the commit is listed as skipped, since it can't have been copied. Runs on its own before every commit and push |
 | `npm run audit:all` | The whole audit in one command, before every commit, push and PR. It runs the quality checks (changelog, typecheck, lint, tests, build), then privacy and security in the repo (the sensitive check on uncommitted changes, `audit:privacy`, `npm audit`, git ignoring private paths) and on this PC (Codex's sandbox access, the 43 Robinhood deny rules, where Robinhood is registered, `data/probe`, network listeners, leftover temp folders, BitLocker). Read-only; prints to your terminal only. `-- --quick` skips the quality checks. Comparing the work with the plan stays a manual step |
 | `npm run audit:privacy` | Check that nothing private is visible to others: every commit on every branch and tag, plus PR, issue, comment and release text on GitHub, secret-scanning alerts, CI artifacts and tracked files. Needs the `gh` CLI. Run it before each release |
 | `npm run update` | Update Dawn on this PC in one step (see [Updating](#updating)) |

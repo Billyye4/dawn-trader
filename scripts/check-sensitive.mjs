@@ -22,6 +22,11 @@
 //      even outside the repo, plus dawn.db and data/*.db). These
 //      findings never print the value, only where it is.
 //
+// Your balance changes, so a made-up figure in an old commit can match it one
+// day. With --all, a dollar figure your account first showed after the commit is
+// reported as skipped, not as a problem (`firstShownAfter`). Nothing else is ever
+// skipped, and every other mode compares every figure.
+//
 // A line with the comment "check-sensitive: allow" is skipped. Use it only for
 // a false positive, and say why on the same line.
 
@@ -125,19 +130,55 @@ export function moneySpellings(amount) {
 }
 
 /**
+ * Whether your account first showed this figure after a commit, so the commit
+ * can't have copied it. True only when Dawn had read the account before the
+ * commit, and read it again after the commit but before the figure appeared.
+ * Each database has to show that by itself. False whenever a date is missing.
+ * @param {string} spelling a figure as `moneySpellings` writes it
+ * @param {number | undefined} committedAt milliseconds, to the whole second
+ * @param {Reading[]} readings
+ */
+export function firstShownAfter(spelling, committedAt, readings) {
+  let shown = false;
+  for (const source of new Set(readings.map((r) => r.source))) {
+    const own = readings.filter((r) => r.source === source);
+    const having = own.filter((r) => r.amounts.some((a) => moneySpellings(a).includes(spelling)));
+    if (having.length === 0) continue;
+    shown = true;
+    // A missing date, here or on the commit, is NaN or undefined: every comparison below is then false.
+    const first = Math.min(...having.map((r) => r.at));
+    const before = own.some((r) => r.at <= committedAt);
+    // Git keeps whole seconds, so a reading in the commit's own second isn't "after".
+    const between = own.some((r) => r.at >= committedAt + 1000 && r.at < first);
+    if (!before || !between) return false;
+  }
+  return shown;
+}
+
+/**
+ * One time Dawn read your account, and the dollar figures it saw.
+ * @typedef {{ source: string, at: number, amounts: number[] }} Reading
+ */
+
+/**
  * Checks added lines and file names. `lines` are { file, line, text } for
- * added lines; `files` are paths added or changed. Real-data findings never
- * carry the value.
+ * added lines, plus the commit and its time when they come from history; `files`
+ * are paths added or changed. Real-data findings never carry the value.
+ *
+ * Give `readings` only for old commits: a dollar figure your account first showed
+ * after the line's commit then goes in `skipped` instead of being a problem.
  * @param {{
  *   files: string[],
- *   lines: { file: string, line: number, text: string }[],
+ *   lines: { file: string, line: number, text: string, commit?: string, at?: number }[],
  *   personal?: { term: string, why: string }[],
  *   identifiers?: Iterable<string>,
  *   amounts?: number[],
+ *   readings?: Reading[],
+ *   skipped?: { file: string, line: number, commit?: string }[],
  * }} input
- * @returns {{ file: string, line: number | null, why: string }[]}
+ * @returns {{ file: string, line: number | null, why: string, commit?: string }[]}
  */
-export function findProblems({ files, lines, personal = [], identifiers = [], amounts = [] }) {
+export function findProblems({ files, lines, personal = [], identifiers = [], amounts = [], readings = [], skipped = [] }) {
   const problems = [];
   for (const file of files) {
     const rule = FORBIDDEN_FILES.find((r) => r.re.test(file));
@@ -145,9 +186,10 @@ export function findProblems({ files, lines, personal = [], identifiers = [], am
   }
   const idList = [...identifiers].filter((s) => s.length >= 4);
   const amountList = [...new Set(amounts.flatMap(moneySpellings))];
-  for (const { file, line, text } of lines) {
+  for (const { file, line, text, commit, at } of lines) {
     if (text.includes(ALLOW)) continue;
-    const add = (why) => problems.push({ file, line, why });
+    const where = commit ? { file, line, commit } : { file, line };
+    const add = (why) => problems.push({ ...where, why });
     for (const p of SECRET_PATTERNS) if (p.re.test(text)) add(p.why);
     const lower = text.toLowerCase();
     for (const p of personal) {
@@ -157,11 +199,17 @@ export function findProblems({ files, lines, personal = [], identifiers = [], am
       }
     }
     if (idList.some((id) => text.includes(id))) add("an identifier from your real Robinhood account (value hidden)");
-    if (amountList.some((a) => new RegExp(`(^|[^0-9.,])${a.replaceAll(".", "\\.")}($|[^0-9])`).test(text))) {
-      add("a dollar figure from your real portfolio (value hidden)");
-    }
+    const figures = amountList.filter((a) => new RegExp(`(^|[^0-9.,])${a.replaceAll(".", "\\.")}($|[^0-9])`).test(text));
+    if (figures.some((a) => !firstShownAfter(a, at, readings))) add("a dollar figure from your real portfolio (value hidden)");
+    else if (figures.length > 0) skipped.push(where);
   }
   return problems;
+}
+
+/** For audit:privacy's last line, which is all audit:all shows: how many figures `--all` said it skipped. */
+export function skippedNote(output) {
+  const n = output.match(/^\s*Skipped (\d+) dollar figure/m)?.[1];
+  return n ? ` Skipped ${n} old figure(s); npm run audit:privacy says where.` : "";
 }
 
 // ---- Reading git and local data ----
@@ -178,12 +226,29 @@ export function fileLines(file, text) {
   return lines.map((line, i) => ({ file, line: i + 1, text: line }));
 }
 
-/** Parses `git diff`/`git log -p` output (with -U0) into added lines, skipping the lockfile. */
+/**
+ * `git log --format` for `addedLines`: the commit, and when it was committed and
+ * written. In a patch, every line of a file starts with + or -, never "commit ".
+ */
+export const COMMIT_LINE = "commit %h %ct %at";
+
+/**
+ * Parses `git diff`/`git log -p` output (with -U0) into added lines, skipping the
+ * lockfile. With COMMIT_LINE in the log, each line also carries its commit and
+ * the later of the commit's two times.
+ */
 export function addedLines(patch) {
   const lines = [];
   let file = null;
   let lineNo = 0;
+  let from = {};
   for (const raw of patch.split("\n")) {
+    const commit = raw.match(/^commit ([0-9a-f]+) (\d+) (\d+)$/);
+    if (commit) {
+      from = { commit: commit[1], at: Math.max(Number(commit[2]), Number(commit[3])) * 1000 };
+      file = null;
+      continue;
+    }
     if (raw.startsWith("+++ ")) {
       file = raw === "+++ /dev/null" ? null : raw.slice(4).replace(/^b\//, "");
       continue;
@@ -194,7 +259,7 @@ export function addedLines(patch) {
       continue;
     }
     if (raw.startsWith("+") && file && file !== "package-lock.json") {
-      lines.push({ file, line: lineNo, text: raw.slice(1) });
+      lines.push({ file, line: lineNo, text: raw.slice(1), ...from });
       lineNo++;
     }
   }
@@ -229,6 +294,7 @@ export function databaseFile(root, env = process.env) {
 export function readLocalData(root, env = process.env) {
   const identifiers = new Set();
   const amounts = [];
+  const readings = [];
   const probeDir = path.join(root, "data", "probe");
   if (existsSync(probeDir)) {
     for (const name of readdirSync(probeDir, { recursive: true })) {
@@ -259,6 +325,8 @@ export function readLocalData(root, env = process.env) {
           amounts.push(r.accountValue, r.cash, r.buyingPower);
         }
         for (const r of db.prepare("SELECT avgCost, marketValue FROM Position").all()) amounts.push(r.avgCost ?? 0, r.marketValue);
+        // Last, so a database without dates still has every figure compared above.
+        readings.push(...datedReadings(db, file));
       } finally {
         db.close();
       }
@@ -266,7 +334,21 @@ export function readLocalData(root, env = process.env) {
       // A database without these tables, or no SQLite driver: nothing to compare against.
     }
   }
-  return { identifiers, amounts };
+  return { identifiers, amounts, readings };
+}
+
+/** Each portfolio snapshot with its time, and the figures of the positions in it. */
+function datedReadings(db, source) {
+  const time = (ts) => (ts == null ? NaN : new Date(ts).getTime());
+  const byId = new Map();
+  for (const r of db.prepare("SELECT id, ts, accountValue, cash, buyingPower FROM PortfolioSnapshot").all()) {
+    byId.set(r.id, { source, at: time(r.ts), amounts: [r.accountValue, r.cash, r.buyingPower] });
+  }
+  const undated = { source, at: NaN, amounts: [] };
+  for (const r of db.prepare("SELECT snapshotId, avgCost, marketValue FROM Position").all()) {
+    (byId.get(r.snapshotId) ?? undated).amounts.push(r.avgCost ?? 0, r.marketValue);
+  }
+  return undated.amounts.length > 0 ? [...byId.values(), undated] : [...byId.values()];
 }
 
 function requireSqlite(root) {
@@ -326,7 +408,8 @@ function collect(mode, arg, root) {
   const lines = [];
   for (const rev of revs) {
     for (const f of git(["log", "--format=", "--name-only", "--diff-filter=ACMR", ...rev]).split("\n")) if (f) files.add(f);
-    lines.push(...addedLines(git(["log", "-p", "-U0", "--no-color", "--no-ext-diff", "--format=", ...rev])));
+    // One at a time: spreading a whole history into one call can overflow the stack.
+    for (const l of addedLines(git(["log", "-p", "-U0", "--no-color", "--no-ext-diff", `--format=${COMMIT_LINE}`, ...rev]))) lines.push(l);
   }
   return { files: [...files], lines, what: mode === "all" ? "every commit in history" : "the commits being pushed" };
 }
@@ -354,17 +437,24 @@ function main() {
     gitEmail,
     extra: readExtraTerms(root),
   });
-  const { identifiers, amounts } = readLocalData(root);
-  const problems = findProblems({ files, lines, personal, identifiers, amounts });
+  const { identifiers, amounts, readings } = readLocalData(root);
+  const skipped = [];
+  // Only old commits may skip a figure. What's about to be committed or pushed never does.
+  const problems = findProblems({ files, lines, personal, identifiers, amounts, readings: mode === "all" ? readings : [], skipped });
+  const at = (p) => `${p.file}${p.line ? `:${p.line}` : ""}${p.commit ? ` (commit ${p.commit})` : ""}`;
+  const note = skipped.length
+    ? `\n  Skipped ${skipped.length} dollar figure(s) your account first showed after the commit (value hidden):` + skipped.map((p) => `\n    ${at(p)}`).join("")
+    : "";
 
   const scope = `${files.length} files, ${lines.length} added lines in ${what}`;
   const local = identifiers.size || amounts.length ? "; compared against your local account data" : "";
   if (problems.length === 0) {
-    console.log(`check-sensitive: OK (${scope}${local}).`);
+    console.log(`check-sensitive: OK (${scope}${local}).${note}`);
     return;
   }
   console.error(`check-sensitive: found ${problems.length} problem(s) in ${what}:`);
-  for (const p of problems) console.error(`  ${p.file}${p.line ? `:${p.line}` : ""}  ${p.why}`);
+  for (const p of problems) console.error(`  ${at(p)}  ${p.why}`);
+  if (note) console.error(note.slice(1));
   console.error(
     "\nRemove them before committing or pushing. A false positive can be marked with a\n" +
       `"${ALLOW}" comment on the same line, saying why. Already committed? Amend or\n` +

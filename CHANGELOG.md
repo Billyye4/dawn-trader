@@ -93,6 +93,7 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ### Security
 
+- **The history check compares dates, not only amounts.** A balance changes, so any made-up dollar figure could match it one day. With `--all`, `npm run check:sensitive` and the audit now skip a figure only when Dawn's own readings show the account didn't have it until after that commit, and they list each skip. Checks at commit and push are as strict as before. History findings now name the commit.
 - Prisma's copy of `mysql2` moves from 3.24.4 to 3.25.0 through an override in `package.json`, fixing a high-severity SQL injection bug published 2026-12-21 (GHSA-f763-mv98-7rv9). Dawn uses SQLite and never imports `mysql2`, so it wasn't exposed, but `npm audit` would have failed CI. npm's own suggested fix was a downgrade to Prisma 6.
 
 ## [0.5.1] - 2026-12-19

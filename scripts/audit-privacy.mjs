@@ -17,7 +17,7 @@ import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { findProblems, personalTerms, readExtraTerms, readLocalData } from "./check-sensitive.mjs";
+import { findProblems, personalTerms, readExtraTerms, readLocalData, skippedNote } from "./check-sensitive.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "pipe"] });
@@ -42,14 +42,17 @@ console.log(`Auditing ${remote}; comparing against ${identifiers.size} local ide
 
 // 1. All history, every ref, including GitHub's.
 run("git", ["fetch", "--quiet", "--all", "--prune", "--tags"]);
+let history = "";
 try {
   const out = run("node", [path.join(root, "scripts", "check-sensitive.mjs"), "--all"]).trim();
+  history = out;
   report(true, "git history, every branch and tag", out.replace(/^check-sensitive: OK /, ""));
 } catch (err) {
-  report(false, "git history, every branch and tag", `\n${String(err.stderr ?? err.message).trim()}`);
+  history = String(err.stderr ?? err.message).trim();
+  report(false, "git history, every branch and tag", `\n${history}`);
 }
 
-// 2. GitHub text outside git.
+// 2. GitHub text outside git. Every figure counts here, however old the text.
 const lines = [];
 const add = (where, text) => {
   if (text) String(text).split(/\r?\n/).forEach((t, i) => lines.push({ file: where, line: i + 1, text: t }));
@@ -111,5 +114,5 @@ const tracked = run("git", ["ls-files"]).split("\n").filter(Boolean);
 const forbidden = findProblems({ files: tracked, lines: [] });
 report(forbidden.length === 0, "tracked files", forbidden.map((p) => `\n      ${p.file}  ${p.why}`).join("") || `${tracked.length} checked`);
 
-console.log(`\n${failed === 0 ? "Privacy audit passed." : `Privacy audit found ${failed} problem(s).`} Visibility: ${meta.visibility}.`);
+console.log(`\n${failed === 0 ? "Privacy audit passed." : `Privacy audit found ${failed} problem(s).`}${skippedNote(history)} Visibility: ${meta.visibility}.`);
 process.exitCode = failed === 0 ? 0 : 1;
