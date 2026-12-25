@@ -4,7 +4,7 @@
 #
 #   npm run worker:task                 what it would set up, and its status
 #   npm run worker:task -- -Install     create or update the task, then start it
-#   npm run worker:task -- -Start       start it now
+#   npm run worker:task -- -Start       start it now, and check that it stays up
 #   npm run worker:task -- -Stop        stop the worker cleanly (within about a minute)
 #   npm run worker:task -- -Remove      stop it and delete the task
 #
@@ -15,13 +15,18 @@
 # Stop any worker you started by hand (Ctrl+C) before -Install: only one runs
 # at a time, and a second copy just exits.
 
-param([switch]$Install, [switch]$Start, [switch]$Stop, [switch]$Remove)
+param(
+  [switch]$Install, [switch]$Start, [switch]$Stop, [switch]$Remove,
+  # How long to give the worker to start, and how long it must then stay up: only tests change them.
+  [int]$WaitSeconds = 90,
+  [int]$StaySeconds = 10
+)
 
 $ErrorActionPreference = "Stop"
 $TaskName = "Dawn worker"
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 
-function Get-DatabaseFolder {
+function Get-DatabaseFile {
   $url = $env:DATABASE_URL
   $envFile = Join-Path $Repo ".env"
   if (-not $url -and (Test-Path $envFile)) {
@@ -31,7 +36,7 @@ function Get-DatabaseFolder {
   if (-not $url -or -not $url.StartsWith("file:")) { throw "DATABASE_URL in .env isn't a SQLite file: URL." }
   $file = $url.Substring(5).Split("?")[0]
   if (-not [System.IO.Path]::IsPathRooted($file)) { $file = Join-Path $Repo $file }
-  return Split-Path -Parent ([System.IO.Path]::GetFullPath($file))
+  return [System.IO.Path]::GetFullPath($file)
 }
 
 # The running worker's process id, or $null. A lock file left by a worker that
@@ -58,13 +63,50 @@ function Request-Stop {
   else { Write-Output "The worker stopped." }
 }
 
+# Whether this worker wrote its heartbeat, which it does once it's really up.
+function Test-Heartbeat([int]$Id) {
+  try { $beat = Get-Content "$(Get-DatabaseFile).heartbeat" -Raw | ConvertFrom-Json } catch { return $false }
+  return $beat.pid -eq $Id -and -not $beat.stoppedAt
+}
+
+# Starts the task, then waits for a worker that is up and stays up. Starting a
+# task only asks Windows to do it, and a worker can stop again right away.
+function Start-Worker {
+  Remove-Item (Join-Path $Repo "data\worker.stop") -ErrorAction SilentlyContinue # a stop still waiting no longer counts
+  $deadline = (Get-Date).AddSeconds($WaitSeconds)
+  $seen = 0
+  while ((Get-Date) -lt $deadline) {
+    $id = Get-WorkerPid
+    if (-not $id) {
+      $seen = 0
+      # Windows ignores a start while the last run is still ending, so ask again until it takes.
+      if ((Get-ScheduledTask -TaskName $TaskName).State -ne "Running") { Start-ScheduledTask -TaskName $TaskName }
+    } elseif ($id -ne $seen) {
+      $seen = $id
+      $since = Get-Date
+    } elseif (((Get-Date) - $since).TotalSeconds -ge $StaySeconds -and (Test-Heartbeat $id)) {
+      Write-Output "The worker is running (pid $id)."
+      return
+    }
+    Start-Sleep -Seconds 1
+  }
+  $log = Join-Path $logDir "worker.log"
+  Write-Output "The worker didn't start, or didn't stay up. The end of $($log):"
+  if (Test-Path $log) { Get-Content $log -Tail 5 -Encoding UTF8 }
+  exit 1
+}
+
 $node = (Get-Command node -ErrorAction Stop).Source
-$logDir = Join-Path (Get-DatabaseFolder) "logs"
+$logDir = Join-Path (Split-Path -Parent (Get-DatabaseFile)) "logs"
 $service = Join-Path $Repo "scripts\worker-service.ps1"
 $arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$service`" -Repo `"$Repo`" -Node `"$node`" -LogDir `"$logDir`""
 $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 
-if ($Stop) { Request-Stop; exit 0 }
+if ($Stop) {
+  Request-Stop
+  if (Get-WorkerPid) { exit 1 }
+  exit 0
+}
 
 if ($Remove) {
   Request-Stop
@@ -77,8 +119,8 @@ if ($Remove) {
 
 if ($Start) {
   if (-not $task) { throw "There's no '$TaskName' task yet. Run npm run worker:task -- -Install first." }
-  Start-ScheduledTask -TaskName $TaskName
-  Write-Output "Started. Today's Worker line should say Running within a minute."
+  Write-Output "Starting the worker, and checking that it stays up..."
+  Start-Worker
   exit 0
 }
 
@@ -96,9 +138,9 @@ if ($Install) {
     -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -Priority 7
   Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
     -Description "Runs Dawn's worker (refreshes, backups, research) while you're signed in. Created by npm run worker:task." -Force | Out-Null
-  Start-ScheduledTask -TaskName $TaskName
-  Write-Output "Installed and started the '$TaskName' task. It starts the worker a minute after you sign in, and again if it crashes."
+  Write-Output "Installed the '$TaskName' task. It starts the worker a minute after you sign in, and again if it crashes."
   Write-Output "Log: $(Join-Path $logDir 'worker.log')"
+  Start-Worker
   exit 0
 }
 
