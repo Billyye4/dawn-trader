@@ -7,15 +7,15 @@ import { addCandles, type CandleRow } from "./candles";
 import { dashedAt, keepInView, MARKET_CLOCK } from "./market-clock";
 import { dawnChart, followTheme } from "./theme";
 
-/** One trading day of 15-minute candles, from the open to the close, filling in from the left. */
-export function DayCandles({ slots, label, base = null, className }: { slots: readonly DaySlot[]; label: string; /** A value to mark with a dashed line. */ base?: number | null; className: string }) {
+/** 15-minute candles for one trading day, or a week of them, from the open to the close, filling in from the left. */
+export function DayCandles({ slots, label, base = null, clock = MARKET_CLOCK, className }: { slots: readonly DaySlot[]; label: string; /** A value to mark with a dashed line. */ base?: number | null; clock?: typeof MARKET_CLOCK; className: string }) {
   const box = useRef<HTMLDivElement>(null);
   const probe = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
     const pr = probe.current;
     if (!box.current || !pr) return;
-    const api = dawnChart(box.current, pr, MARKET_CLOCK);
+    const api = dawnChart(box.current, pr, clock);
     const { series, paint } = addCandles(api, slots as readonly CandleRow<Time>[]);
     const dashes = base === null ? null : series.createPriceLine(dashedAt(base));
     if (base !== null) series.applyOptions({ autoscaleInfoProvider: keepInView(base) });
@@ -30,7 +30,7 @@ export function DayCandles({ slots, label, base = null, className }: { slots: re
       stop();
       api.remove();
     };
-  }, [slots, base]);
+  }, [slots, base, clock]);
 
   return (
     <>

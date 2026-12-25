@@ -6,17 +6,18 @@ import { addCandles } from "@/components/charts/candles";
 import { Choice } from "@/components/charts/Choice";
 import { DAY_KINDS, DayChart, type DayKind, DayText } from "@/components/charts/DayChart";
 import { dawnChart, followTheme } from "@/components/charts/theme";
+import { WeekChart, WeekText } from "@/components/charts/WeekChart";
 import type { Candle } from "@/lib/dashboard/markets";
-import { CANDLE_SPANS, spanStart, type CandleSpan, type DayLine, type DaySlot } from "@/lib/dashboard/spans";
+import { CANDLE_SPANS, spanStart, type CandleSpan, type DayLine, type DaySlot, type WeekCandles } from "@/lib/dashboard/spans";
 
 // A symbol's chart, drawn by TradingView Lightweight Charts in the active Dawn
-// theme: daily or weekly candles with volume, or one day as 15-minute candles
-// or a line (DayChart.tsx).
+// theme: daily or weekly candles with volume, one day as 15-minute candles or
+// a line (DayChart.tsx), or the past week as 15-minute candles (WeekChart.tsx).
 // Gains and losses keep the shared green and red.
 
 const KINDS = ["Daily", "Weekly"] as const;
 type Kind = (typeof KINDS)[number];
-const SPAN_LABELS = ["1D", ...CANDLE_SPANS.map((s) => s.label)] as const;
+const SPAN_LABELS = ["1D", "1W", ...CANDLE_SPANS.map((s) => s.label)] as const;
 
 const date = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" });
 const dayText = (time: string) => date.format(new Date(`${time}T00:00:00Z`));
@@ -28,21 +29,23 @@ interface CandleData {
   weekUnfinished: boolean;
 }
 
-export function SymbolChart({ day, daySlots, ...candles }: CandleData & { day: DayLine | null; daySlots: DaySlot[] }) {
+export function SymbolChart({ day, daySlots, week, ...candles }: CandleData & { day: DayLine | null; daySlots: DaySlot[]; week: WeekCandles | null }) {
   const [kind, setKind] = useState<Kind>("Daily");
   const [dayKind, setDayKind] = useState<DayKind>("Candles");
   const [span, setSpan] = useState<(typeof SPAN_LABELS)[number]>("6M");
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        {span !== "1D" && <Choice label="Candles" options={KINDS} value={kind} onChange={setKind} />}
+        {span !== "1D" && span !== "1W" && <Choice label="Candles" options={KINDS} value={kind} onChange={setKind} />}
         {span === "1D" && daySlots.length > 0 && <Choice label="Day chart" options={DAY_KINDS} value={dayKind} onChange={setDayKind} />}
         {span === "1D" && daySlots.length === 0 && <DayText day={day} slots={daySlots} />}
+        {span === "1W" && <WeekText week={week} />}
         <Choice label="Chart range" options={SPAN_LABELS} value={span} onChange={setSpan} />
       </div>
-      {span !== "1D" && <Candles {...candles} kind={kind} span={span} />}
+      {span !== "1D" && span !== "1W" && <Candles {...candles} kind={kind} span={span} />}
       {span === "1D" && daySlots.length > 0 && <DayText day={day} slots={daySlots} />}
       {span === "1D" && day && <DayChart symbol={candles.symbol} day={day} slots={daySlots} kind={dayKind} />}
+      {span === "1W" && week && <WeekChart symbol={candles.symbol} week={week} />}
     </div>
   );
 }

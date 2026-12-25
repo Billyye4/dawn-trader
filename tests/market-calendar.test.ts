@@ -9,7 +9,7 @@ import { formatEt, nextRegularOpen } from "@/lib/checklist/limit-edits";
 import { CALENDAR_WARN_DAYS, health } from "@/lib/dashboard/today";
 import { addDays } from "@/lib/et-date";
 import {
-  CALENDAR_THROUGH, calendarDaysLeft, closeMinutes, EARLY_CLOSES, holidayName, HOLIDAYS, isTradingDay, nextTradingDay,
+  CALENDAR_THROUGH, calendarDaysLeft, closeMinutes, EARLY_CLOSES, holidayName, HOLIDAYS, isTradingDay, nextTradingDay, previousTradingDay, tradingDaysTo,
 } from "@/lib/market-calendar";
 import { sessionLabel } from "@/lib/market-session";
 import { dueJobs, etParts, etToUtc, inRefreshWindow, inRegularHours } from "@/lib/worker/schedule";
@@ -115,6 +115,21 @@ describe("the calendar", () => {
     expect(calendarDaysLeft("2028-12-31")).toBe(0);
     expect(calendarDaysLeft("2028-12-01")).toBe(30);
     expect(calendarDaysLeft("2029-01-01")).toBe(-1);
+  });
+});
+
+describe("the trading days before", () => {
+  it("skips weekends and holidays, and undoes nextTradingDay", () => {
+    expect(previousTradingDay("2026-12-28")).toBe("2026-12-24");
+    expect(previousTradingDay("2026-12-27")).toBe("2026-12-24");
+    expect(previousTradingDay("2027-01-04")).toBe("2026-12-31");
+    for (let day = "2026-01-05"; day < "2028-12-20"; day = nextTradingDay(day)) expect(previousTradingDay(nextTradingDay(day))).toBe(day);
+    for (const bad of ["", "nope"]) expect(() => previousTradingDay(bad)).toThrow();
+  });
+
+  it("lists as many as asked, oldest first, ending with the day itself", () => {
+    expect(tradingDaysTo("2026-12-28", 5)).toEqual(["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-28"]);
+    expect(tradingDaysTo("2026-12-28", 1)).toEqual(["2026-12-28"]);
   });
 });
 

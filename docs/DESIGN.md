@@ -74,7 +74,7 @@ Built 2026-12-22. Nothing is bought or sold here, so it needs no PIN.
 
 - Watchlist table: symbol, last price, day change, score, and a small 30-day line.
 - Adding symbols: up to 50 in all. A stock held back for a research test is refused with the reason, next to anything else the request added or skipped (built 2026-12-22).
-- Selecting a symbol shows its chart: daily or weekly candles over 1M, 3M, 6M, 1Y or All, or one day as 15-minute candles or a line (weekly, All and the 1D line built 2026-12-23, 1D candles 2026-12-24), stop and target lines for open positions, and markers where proposals and fills happened.
+- Selecting a symbol shows its chart: daily or weekly candles over 1M, 3M, 6M, 1Y or All, one day as 15-minute candles or a line, or the past week as 15-minute candles (weekly, All and the 1D line built 2026-12-23, 1D candles 2026-12-24, 1W 2026-12-25), stop and target lines for open positions, and markers where proposals and fills happened.
 
 ### Screener
 

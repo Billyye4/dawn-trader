@@ -91,6 +91,23 @@ export function nextTradingDay(date: string): string {
   throw new Error(`No trading day within 10 days of ${date}`);
 }
 
+/** The last trading day before this ET date. */
+export function previousTradingDay(date: string): string {
+  const start = atNoon(date).getTime();
+  for (let days = 1; days <= 10; days++) {
+    const before = new Date(start - days * DAY_MS).toISOString().slice(0, 10);
+    if (isTradingDay(before)) return before;
+  }
+  throw new Error(`No trading day within 10 days before ${date}`);
+}
+
+/** The `count` trading days that end with this one, oldest first. */
+export function tradingDaysTo(day: string, count: number): string[] {
+  const days = [day];
+  while (days.length < count) days.unshift(previousTradingDay(days[0]));
+  return days;
+}
+
 /** Whole days from this ET date to the last one the calendar covers; negative once it has run out. */
 export function calendarDaysLeft(date: string): number {
   return Math.round((atNoon(CALENDAR_THROUGH).getTime() - atNoon(date).getTime()) / DAY_MS);

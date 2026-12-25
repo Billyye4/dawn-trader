@@ -43,6 +43,17 @@ export interface DayLine {
 /** A quarter hour of market time, on the same clock as TimePoint, with its candle if there is one. */
 export type DaySlot = { time: number } | { time: number; open: number; high: number; low: number; close: number; volume: number };
 
+/** The past week's 15-minute candles, for the chart's 1W button. */
+export interface WeekCandles {
+  /** The trading days shown, "YYYY-MM-DD", oldest first. */
+  days: string[];
+  slots: DaySlot[];
+  /** The daily close before the first day, or null when it isn't stored. */
+  previousClose: { day: string; value: number } | null;
+  /** From that close, or else from the first day's open, to the last candle's close. */
+  change: { amount: number; fraction: number };
+}
+
 /** The spans on the account chart. */
 export const ACCOUNT_SPANS = ["1D", "1W", "1M", "YTD", "5Y", "All"] as const;
 export type AccountSpanLabel = (typeof ACCOUNT_SPANS)[number];

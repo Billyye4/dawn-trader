@@ -1,15 +1,16 @@
-// The 1D chart's 15-minute candles: when Dawn asks for them, which it accepts
+// The 1D and 1W charts' 15-minute candles: when Dawn asks for them, which it accepts
 // and keeps, and what the chart gets. Stocks and prices are made up.
 
 import fc from "fast-check";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { dayCandles } from "@/lib/dashboard/day-candles";
+import { dayCandles, weekCandles } from "@/lib/dashboard/day-candles";
 import { health, recentActivity } from "@/lib/dashboard/today";
 import { loadDawnUse } from "@/lib/dashboard/claude-use";
-import { candlesToAsk, ingestCandles, KEEP_DAYS } from "@/lib/ingest/candles";
+import { candlesToAsk, ingestCandles, KEEP_DAYS, WEEK_DAYS } from "@/lib/ingest/candles";
 import { FakeProvider } from "@/lib/ingest/fake-provider";
 import type { CandleAnswer, DateRange, QuarterHourInput } from "@/lib/ingest/types";
-import { etToUtc } from "@/lib/worker/schedule";
+import { isTradingDay, tradingDaysTo } from "@/lib/market-calendar";
+import { etParts, etToUtc, session } from "@/lib/worker/schedule";
 import { type Attempt, type AttemptKey, tick } from "@/lib/worker/tick";
 import { testDb } from "./helpers/db";
 
@@ -37,70 +38,102 @@ const save = (at: string, over: Partial<QuarterHourInput> = {}) => {
   const c = candle(at, over);
   return db.intradayBar.create({ data: { ...c, fetchedAt: c.ts } });
 };
-/** Every finished candle of a window, for these stocks. */
+/** Every finished candle of a window, for these stocks, in market hours only. */
 const full = ({ from, to }: DateRange, symbols = SYMBOLS) => symbols.flatMap((symbol) =>
-  Array.from({ length: (to.getTime() - from.getTime()) / (15 * MIN) }, (_, i) => candle(new Date(from.getTime() + i * 15 * MIN), { symbol, volume: 1000 + i })));
+  Array.from({ length: (to.getTime() - from.getTime()) / (15 * MIN) }, (_, i) => new Date(from.getTime() + i * 15 * MIN))
+    .filter((ts) => { const { date } = etParts(ts); return isTradingDay(date) && ts >= session(date).start && ts < session(date).end; })
+    .map((ts, i) => candle(ts, { symbol, volume: 1000 + i })));
 const giving = (answer: CandleAnswer | null) => Object.assign(new FakeProvider(), { takeCandles: () => answer });
 const ingest = (now: string, candles: QuarterHourInput[], window: DateRange, problems: string[] = []) =>
   ingestCandles(db, { provider: giving({ candles, problems }), now: et(now), symbols: SYMBOLS, window });
 const day = (date: string, to: string): DateRange => ({ from: et(`${date} 09:30`), to: et(`${date} ${to}`) });
+/** The past week, up to a time on its last day. */
+const week = (first: string, last: string, to: string): DateRange => ({ from: et(`${first} 09:30`), to: et(`${last} ${to}`) });
+const ask = (now: string | Date) => candlesToAsk(db, SYMBOLS, typeof now === "string" ? et(now) : now);
+/** The last candle of each of these days, which is how Dawn knows it has the whole day. */
+const saveEnds = async (...days: string[]) => { for (const d of days) await save(`${d} ${d === "2026-12-24" ? "12:45" : "15:45"}`); };
 const stored = async () => (await db.intradayBar.findMany({ orderBy: [{ symbol: "asc" }, { ts: "asc" }] })).map((c) => `${c.symbol} ${c.ts.toISOString().slice(5, 16)}`);
 
 describe("which candles to ask for", () => {
   it.each([
-    ["before the open", "2026-12-23 09:00", null],
-    ["at the open", "2026-12-23 09:30", null],
-    ["before the first one is finished", "2026-12-23 09:44", null],
-    ["when the first one is finished", "2026-12-23 09:45", ["09:30", "09:45"]],
-    ["mid-morning", "2026-12-23 10:22", ["09:30", "10:15"]],
-    ["just before the close", "2026-12-23 15:59", ["09:30", "15:45"]],
-    ["at the close", "2026-12-23 16:00", ["09:30", "16:00"]],
-    ["in the evening", "2026-12-23 18:40", ["09:30", "16:00"]],
-  ])("%s", async (_, now, window) => {
-    expect(await candlesToAsk(db, et(now))).toEqual(window && { from: et(`2026-12-23 ${window[0]}`), to: et(`2026-12-23 ${window[1]}`) });
+    ["when the day's first one is finished", "2026-12-23 09:45", "2026-12-17", "2026-12-23", "09:45"],
+    ["mid-morning", "2026-12-23 10:22", "2026-12-17", "2026-12-23", "10:15"],
+    ["just before the close", "2026-12-23 15:59", "2026-12-17", "2026-12-23", "15:45"],
+    ["at the close", "2026-12-23 16:00", "2026-12-17", "2026-12-23", "16:00"],
+    ["in the evening", "2026-12-23 18:40", "2026-12-17", "2026-12-23", "16:00"],
+    ["before the open, for the days before", "2026-12-23 09:00", "2026-12-16", "2026-12-22", "16:00"],
+    ["before the day's first one is finished", "2026-12-23 09:44", "2026-12-16", "2026-12-22", "16:00"],
+    ["overnight, for the day that ended", "2026-12-23 01:00", "2026-12-16", "2026-12-22", "16:00"],
+    ["after an early close", "2026-12-24 13:20", "2026-12-18", "2026-12-24", "13:00"],
+    ["on a holiday", "2026-12-25 12:00", "2026-12-18", "2026-12-24", "13:00"],
+    ["on a Sunday night", "2026-12-20 20:30", "2026-12-14", "2026-12-18", "16:00"],
+    ["over a holiday weekend, which takes longer to give 5 days", "2026-12-29 11:03", "2026-12-22", "2026-12-29", "11:00"],
+    ["across the clocks going forward", "2026-03-09 11:03", "2026-03-03", "2026-03-09", "11:00"],
+    ["across the clocks going back", "2026-11-02 11:03", "2026-10-27", "2026-11-02", "11:00"],
+  ])("%s", async (_, now, first, last, to) => {
+    expect(await ask(now)).toEqual(week(first, last, to));
   });
 
-  it.each([
-    ["after an early close", "2026-12-24 13:20", "2026-12-24", "13:00"],
-    ["on a holiday, for the day before", "2026-12-25 12:00", "2026-12-24", "13:00"],
-    ["on a Sunday night, for Friday", "2026-12-20 20:30", "2026-12-18", "16:00"],
-    ["overnight, for the day that ended", "2026-12-23 01:00", "2026-12-22", "16:00"],
-    ["on the first market day after the clocks go forward", "2026-03-09 11:03", "2026-03-09", "11:00"],
-    ["on the first market day after they go back", "2026-11-02 11:03", "2026-11-02", "11:00"],
-  ])("%s", async (_, now, date, to) => {
-    expect(await candlesToAsk(db, et(now))).toEqual(day(date, to));
+  it("in market hours it always asks for the whole week, since any of it may be missing or corrected", async () => {
+    await saveEnds("2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22");
+    await save("2026-12-23 10:00");
+    expect(await ask("2026-12-23 10:16")).toEqual(week("2026-12-17", "2026-12-23", "10:15"));
   });
 
   it("once more after the close, and then no more until the next day", async () => {
+    await saveEnds("2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22");
     await save("2026-12-23 15:30");
-    expect(await candlesToAsk(db, et("2026-12-23 16:40"))).not.toBeNull();
-    await save("2026-12-23 15:45");
-    for (const later of ["2026-12-23 16:40", "2026-12-23 23:00", "2026-12-24 09:40"]) expect(await candlesToAsk(db, et(later))).toBeNull();
-    // Yesterday's last one doesn't count for today.
-    expect(await candlesToAsk(db, et("2026-12-24 09:45"))).toEqual(day("2026-12-24", "09:45"));
-  });
-
-  it("during the day it keeps asking for all of them, since another stock's may be missing or corrected", async () => {
-    await save("2026-12-23 10:00");
-    expect(await candlesToAsk(db, et("2026-12-23 10:16"))).toEqual(day("2026-12-23", "10:15"));
+    expect(await ask("2026-12-23 16:40")).not.toBeNull();
+    await saveEnds("2026-12-23");
+    expect(await ask("2026-12-23 16:40")).toBeNull();
+    expect(await ask("2026-12-23 23:00")).toBeNull();
+    // The next morning still shows 5 days, all saved: 17, 18, 21, 22 and 23.
+    expect(await ask("2026-12-24 09:40")).toBeNull();
+    expect(await ask("2026-12-24 09:45")).toEqual(week("2026-12-18", "2026-12-24", "09:45"));
   });
 
   it("the last one of a short day is the one before 1 PM", async () => {
+    await saveEnds("2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23");
     await save("2026-12-24 12:30");
-    expect(await candlesToAsk(db, et("2026-12-24 13:05"))).not.toBeNull();
-    await save("2026-12-24 12:45");
-    expect(await candlesToAsk(db, et("2026-12-24 13:05"))).toBeNull();
+    expect(await ask("2026-12-24 13:05")).not.toBeNull();
+    await saveEnds("2026-12-24");
+    expect(await ask("2026-12-24 13:05")).toBeNull();
   });
 
-  it("at any moment: whole quarter hours of one day's market hours, all in the past", async () => {
-    await fc.assert(fc.asyncProperty(fc.integer({ min: Date.UTC(2026, 0, 6), max: Date.UTC(2027, 11, 20) }), async (t) => {
-      const window = await candlesToAsk(db, new Date(t));
-      if (!window) return;
-      const minutes = (window.to.getTime() - window.from.getTime()) / MIN;
-      expect(minutes % 15).toBe(0);
-      expect(minutes).toBeGreaterThanOrEqual(15);
-      expect(minutes).toBeLessThanOrEqual(390);
-      expect(window.to.getTime()).toBeLessThanOrEqual(t);
+  it("asks while the market is closed when a day in the middle is missing, or was cut off", async () => {
+    await saveEnds("2026-12-18", "2026-12-21", "2026-12-23", "2026-12-24");
+    await save("2026-12-22 11:00"); // the worker was stopped after this
+    expect(await ask("2026-12-25 12:00")).toEqual(week("2026-12-18", "2026-12-24", "13:00"));
+    await saveEnds("2026-12-22");
+    expect(await ask("2026-12-25 12:00")).toBeNull();
+  });
+
+  it("asks for a stock that has none, as when it has just been added, but only if it traded this week", async () => {
+    await saveEnds("2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24");
+    const daily = (symbol: string, on: string) => db.bar.create({ data: { symbol, interval: "day", ts: new Date(on), open: 1, high: 1, low: 1, close: 1, volume: 1, fetchedAt: et("2026-12-25 08:00") } });
+    await daily("TESTA", "2026-12-23");
+    expect(await ask("2026-12-25 12:00")).toBeNull();
+    await daily("TESTB", "2026-12-17"); // before the week
+    await save("2026-12-17 10:00", { symbol: "TESTB" }); // and so is this, which doesn't count as having some
+    expect(await ask("2026-12-25 12:00")).toBeNull();
+    await daily("TESTB", "2026-12-18");
+    expect(await ask("2026-12-25 12:00")).not.toBeNull();
+    expect(await candlesToAsk(db, ["TESTA"], et("2026-12-25 12:00"))).toBeNull(); // not a stock Dawn is asking about
+    await save("2026-12-21 10:00", { symbol: "TESTB" });
+    expect(await ask("2026-12-25 12:00")).toBeNull();
+  });
+
+  it("at any moment: from an open to a finished quarter hour in the past, over 5 trading days", async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: Date.UTC(2026, 0, 12), max: Date.UTC(2027, 11, 20) }), async (t) => {
+      const { from, to } = (await ask(new Date(t)))!; // nothing is saved, so there's always something to ask for
+      const last = etParts(new Date(to.getTime() - 1)).date;
+      expect(from).toEqual(session(tradingDaysTo(last, WEEK_DAYS)[0]).start);
+      expect((to.getTime() - session(last).start.getTime()) % (15 * MIN)).toBe(0);
+      expect(to.getTime()).toBeGreaterThan(session(last).start.getTime());
+      expect(to.getTime()).toBeLessThanOrEqual(session(last).end.getTime());
+      expect(to.getTime()).toBeLessThanOrEqual(t);
+      // What it keeps always covers what the chart shows, plus the day before it.
+      expect(t - session(tradingDaysTo(last, WEEK_DAYS + 1)[0]).start.getTime()).toBeLessThan(KEEP_DAYS * 86_400_000);
     }));
   });
 });
@@ -112,6 +145,21 @@ describe("saving candles", () => {
     expect(await ingest("2026-12-24 13:40", full(short), short)).toMatchObject({ status: "ok", written: 28 });
     expect((await stored()).slice(0, 1)).toEqual(["TESTA 12-23T14:30"]);
     expect((await stored()).at(-1)).toBe("TESTB 12-24T17:45");
+  });
+
+  it("saves a whole week at once: 118 candles a stock when one of its days closed early", async () => {
+    const past = week("2026-12-18", "2026-12-24", "13:00");
+    expect(await ingest("2026-12-25 12:00", full(past), past)).toMatchObject({ status: "ok", written: 236, rejected: [] });
+    expect(await ask("2026-12-25 12:30")).toBeNull();
+    expect(await ingest("2026-12-25 12:30", full(past), past)).toMatchObject({ status: "ok", written: 0 });
+  });
+
+  it("refuses candles from the hours, weekend and holiday between the days it asked for", async () => {
+    const past = week("2026-12-18", "2026-12-28", "10:30");
+    const between = ["2026-12-18 16:00", "2026-12-21 09:15", "2026-12-19 11:00", "2026-12-25 11:00", "2026-12-24 13:00", "2026-12-17 15:45"].map((at) => candle(at));
+    const result = await ingest("2026-12-28 10:31", [...full(past), ...between], past);
+    expect(result).toMatchObject({ status: "partial", written: 2 * (4 * 26 + 14 + 4) });
+    expect(result.rejected.map((x) => x.reason)).toEqual(between.map(() => "candle is outside market hours"));
   });
 
   it("fills in a morning the PC slept through", async () => {
@@ -177,17 +225,17 @@ describe("saving candles", () => {
     expect((await db.intradayBar.findFirst({ where: { symbol: "TESTA" } }))!.close).toBe(100.9);
   });
 
-  it("names a stock that came back with none, except in the first half hour", async () => {
-    const late = day("2026-12-23", "10:15"), early = day("2026-12-23", "10:00");
-    expect(await ingest("2026-12-23 10:01", full(early, ["TESTA"]), early)).toMatchObject({ status: "ok", written: 2 });
-    expect(await ingest("2026-12-23 10:16", full(late, ["TESTA"]), late)).toMatchObject({
-      status: "partial", written: 1, rejected: [{ symbol: "TESTB", reason: "no 15-minute candles returned" }],
-    });
+  it("names a stock with none from the latest day, except in its first half hour, when one from the week will do", async () => {
+    const early = week("2026-12-17", "2026-12-23", "10:00"), late = week("2026-12-17", "2026-12-23", "10:15");
+    const beforeToday = full(week("2026-12-17", "2026-12-22", "16:00"), ["TESTB"]);
+    expect(await ingest("2026-12-23 10:01", [...full(early, ["TESTA"]), ...beforeToday], early)).toMatchObject({ status: "ok", rejected: [] });
+    const missing = [{ symbol: "TESTB", reason: "no 15-minute candles returned" }];
+    expect(await ingest("2026-12-23 10:01", full(early, ["TESTA"]), early)).toMatchObject({ status: "partial", rejected: missing });
+    expect(await ingest("2026-12-23 10:16", [...full(late, ["TESTA"]), ...beforeToday], late)).toMatchObject({ status: "partial", written: 1, rejected: missing });
   });
 
-  it("an empty answer is a failure, except in the first half hour", async () => {
-    expect(await ingest("2026-12-23 09:46", [], day("2026-12-23", "09:45"))).toMatchObject({ status: "ok", written: 0 });
-    expect(await ingest("2026-12-23 10:16", [], day("2026-12-23", "10:15"))).toMatchObject({ status: "failed", error: "no 15-minute candles came back" });
+  it("an empty answer is a failure", async () => {
+    expect(await ingest("2026-12-23 09:46", [], week("2026-12-17", "2026-12-23", "09:45"))).toMatchObject({ status: "failed", error: "no 15-minute candles came back" });
   });
 
   it("no answer is a failed run with the reason, and changes nothing", async () => {
@@ -203,14 +251,14 @@ describe("saving candles", () => {
     expect(await ingest("2026-12-23 10:01", full(window), window, ["cut short"])).toMatchObject({ status: "partial", written: 4, rejected: [{ reason: "cut short" }] });
   });
 
-  it("removes candles older than a week, and nothing else", async () => {
+  it("removes candles older than two weeks, and nothing else", async () => {
     const now = et("2026-12-23 10:00");
     const edge = new Date(now.getTime() - KEEP_DAYS * 86_400_000);
     for (const ts of [new Date(edge.getTime() - 15 * MIN), edge, et("2026-12-22 15:45")]) await db.intradayBar.create({ data: { ...candle(ts), fetchedAt: ts } });
     await db.bar.create({ data: { symbol: "TESTA", interval: "day", ts: new Date("2026-01-05"), open: 1, high: 1, low: 1, close: 1, volume: 1, fetchedAt: now } });
     await db.quote.create({ data: { symbol: "TESTA", ts: new Date("2026-01-05"), last: 1, fetchedAt: now } });
     await ingest("2026-12-23 10:00", full(day("2026-12-23", "09:45")), day("2026-12-23", "09:45"));
-    expect(await stored()).toEqual(["TESTA 12-16T15:00", "TESTA 12-22T20:45", "TESTA 12-23T14:30", "TESTB 12-23T14:30"]);
+    expect(await stored()).toEqual(["TESTA 12-09T15:00", "TESTA 12-22T20:45", "TESTA 12-23T14:30", "TESTB 12-23T14:30"]);
     expect([await db.bar.count(), await db.quote.count()]).toEqual([1, 1]);
   });
 
@@ -254,7 +302,7 @@ describe("the worker's price run", () => {
     const results = await tick(db, provider, NOW, new Map());
     expect(log).toEqual(["combine", "candles for TESTA,TESTB,SPY", "quotes", "portfolio"]);
     expect(kinds(results)).toEqual(["quotes ok", "portfolio ok", "candles ok"]);
-    expect(results.at(-1)).toMatchObject({ kind: "candles", written: 18 });
+    expect(results.at(-1)).toMatchObject({ kind: "candles", written: 3 * (4 * 26 + 6) });
   });
 
   it.each([
@@ -286,7 +334,8 @@ describe("the worker's price run", () => {
     expect(kinds(await tick(db, again.provider, next, attempts))).toEqual(["quotes ok", "portfolio ok", "candles ok"]);
   });
 
-  it("asks for none before the first candle, when no quotes are due, or from a provider that has none", async () => {
+  it("asks for none before the day's first candle, when no quotes are due, or from a provider that has none", async () => {
+    await saveEnds("2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22");
     const early = et("2026-12-23 09:35");
     const first = worker(early);
     expect(kinds(await tick(db, first.provider, early, new Map()))).toEqual(["quotes ok", "portfolio ok"]);
@@ -298,7 +347,24 @@ describe("the worker's price run", () => {
     expect(kinds(await tick(db, new FakeProvider({ now: () => later }), later, new Map()))).toEqual(["quotes ok", "portfolio ok"]);
   });
 
-  it("over a whole day: once in every price run, once after the close, then no more", async () => {
+  it("with the market closed, asks when a stock on the watchlist has no candles for the week", async () => {
+    const closed = et("2026-12-25 12:00");
+    await saveEnds("2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24");
+    const quiet = worker(closed);
+    await tick(db, quiet.provider, closed, new Map());
+    expect(quiet.log).toEqual(["combine", "quotes", "portfolio"]);
+    await db.bar.deleteMany();
+    await db.ingestRun.deleteMany();
+    await db.bar.create({ data: { symbol: "TESTB", interval: "day", ts: new Date("2026-12-23"), open: 1, high: 1, low: 1, close: 1, volume: 1, fetchedAt: closed } });
+    await db.intradayBar.deleteMany({ where: { symbol: "TESTB" } });
+    // TESTB has a daily bar and no candles, TESTA the other way round: as many of each, but not the same stock.
+    const asks = worker(closed);
+    const results = await tick(db, asks.provider, closed, new Map());
+    expect(asks.log).toContain("candles for TESTA,TESTB,SPY");
+    expect(results.at(-1)).toMatchObject({ kind: "candles", status: "ok" });
+  });
+
+  it("over a whole day: the days before it first, then once in every price run, once after the close, and no more", async () => {
     const attempts = new Map<AttemptKey, Attempt>();
     const asked: string[] = [];
     let quoteRuns = 0;
@@ -309,12 +375,13 @@ describe("the worker's price run", () => {
       quoteRuns += log.filter((l) => l === "quotes").length;
       if (log.some((l) => l.startsWith("candles"))) asked.push(now.toISOString().slice(11, 16));
     }
-    // 9:45 to 1 PM on this short day, then one run after the close.
-    expect(asked.length).toBeGreaterThanOrEqual(13);
-    expect(asked.length).toBeLessThanOrEqual(15);
+    // One before the open, 9:45 to 1 PM on this short day, then one run after the close.
+    expect(asked.filter((t) => t < "14:30")).toHaveLength(1);
+    expect(asked.length).toBeGreaterThanOrEqual(14);
+    expect(asked.length).toBeLessThanOrEqual(16);
     expect(asked.filter((t) => t >= "18:00")).toHaveLength(1);
     expect(quoteRuns).toBeGreaterThan(asked.length);
-    expect(await db.intradayBar.count()).toBe(14 * 3);
+    expect(await db.intradayBar.count()).toBe((5 * 26 + 14) * 3); // the 17th was asked for before the open
   }, 30_000);
 });
 
@@ -380,5 +447,55 @@ describe("the chart's candles", () => {
     expect(await dayCandles(db, "TESTA", "2026-12-23", et("2026-12-23 10:59"))).toEqual([]);
     expect(await dayCandles(db, "TESTA", "2026-12-22", et("2026-12-23 12:00"))).toEqual([]);
     expect(await dayCandles(db, "NOSUCH", "2026-12-23", et("2026-12-23 12:00"))).toEqual([]);
+  });
+});
+
+describe("the 1W chart's candles", () => {
+  const daily = (on: string, close: number, symbol = "TESTA") => db.bar.create({ data: { symbol, interval: "day", ts: new Date(on), open: close, high: close, low: close, close, volume: 1, fetchedAt: et("2026-12-24 20:00") } });
+  const drawn = (w: Awaited<ReturnType<typeof weekCandles>>) => w!.slots.filter((s) => "open" in s).length;
+  const seed = (window: DateRange) => db.intradayBar.createMany({ data: full(window).map((c) => ({ ...c, fetchedAt: c.ts })) });
+
+  it("has the past 5 trading days in market time, and the change since the close before them", async () => {
+    await seed(week("2026-12-17", "2026-12-24", "13:00"));
+    await daily("2026-12-17", 80);
+    await daily("2026-12-16", 50);
+    const w = (await weekCandles(db, "TESTA", et("2026-12-25 12:00")))!;
+    expect(w.days).toEqual(["2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24"]);
+    expect([w.slots.length, drawn(w)]).toEqual([118, 118]);
+    const clock = (time: number) => new Date(time * 1000).toISOString().slice(0, 16);
+    expect([w.slots[0], w.slots[26], w.slots[117]].map((s) => clock(s.time))).toEqual(["2026-12-18T09:30", "2026-12-21T09:30", "2026-12-24T12:45"]);
+    expect(w.slots.every((s, i) => i === 0 || s.time > w.slots[i - 1].time)).toBe(true);
+    expect(w.previousClose).toEqual({ day: "2026-12-17", value: 80 });
+    expect(w.change.amount).toBeCloseTo(20.5, 9); // 100.5, the last close
+    expect(w.change.fraction).toBeCloseTo(20.5 / 80, 9);
+  });
+
+  it("counts today only once it has a candle, so the morning still shows 5 full days", async () => {
+    await seed(week("2026-12-16", "2026-12-22", "16:00"));
+    const morning = (await weekCandles(db, "TESTA", et("2026-12-23 09:40")))!;
+    expect(morning.days).toEqual(["2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22"]);
+    await save("2026-12-23 09:30");
+    const later = (await weekCandles(db, "TESTA", et("2026-12-23 09:46")))!;
+    expect(later.days).toEqual(["2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23"]);
+    expect([later.slots.length, drawn(later)]).toEqual([130, 105]);
+  });
+
+  it("leaves out days before the first candle, keeps a gap for one missing in between, and works from the first open without a daily close", async () => {
+    await save("2026-12-21 15:45", { open: 90, low: 89 });
+    await save("2026-12-23 09:30", { close: 99 });
+    const w = (await weekCandles(db, "TESTA", et("2026-12-23 11:00")))!;
+    expect(w.days).toEqual(["2026-12-21", "2026-12-22", "2026-12-23"]);
+    expect([w.slots.length, drawn(w)]).toEqual([78, 2]);
+    expect(w.previousClose).toBeNull();
+    expect(w.change).toEqual({ amount: 9, fraction: 0.1 });
+  });
+
+  it("is null with none this week, and never uses another stock's, older or later ones", async () => {
+    await save("2026-12-10 10:00");
+    await save("2026-12-22 10:00", { symbol: "TESTB" });
+    await save("2026-12-23 11:00");
+    expect(await weekCandles(db, "TESTA", et("2026-12-23 10:59"))).toBeNull();
+    expect(await weekCandles(db, "NOSUCH", et("2026-12-23 12:00"))).toBeNull();
+    expect((await weekCandles(db, "TESTA", et("2026-12-23 11:00")))!.days).toEqual(["2026-12-23"]);
   });
 });

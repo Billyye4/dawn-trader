@@ -1,6 +1,5 @@
 import type { PrismaClient } from "@/generated/prisma/client";
-import { addDays } from "@/lib/et-date";
-import { isTradingDay, nextTradingDay } from "@/lib/market-calendar";
+import { isTradingDay, nextTradingDay, previousTradingDay } from "@/lib/market-calendar";
 import { etParts, etToUtc } from "@/lib/worker/schedule";
 import { onTheClock } from "./clock";
 import type { DayLine } from "./spans";
@@ -18,12 +17,6 @@ export const MAX_POINTS = 160;
 const DAY_ENDS = 20 * 60;
 /** The day before stays on the chart until 4 AM ET, when pre-market trading starts. */
 const DAY_SHOWS_FROM = 4 * 60;
-
-const previousTradingDay = (date: string): string => {
-  let day = addDays(date, -1);
-  while (!isTradingDay(day)) day = addDays(day, -1);
-  return day;
-};
 
 /** The trading day a moment belongs to. Weekends and holidays belong to the next one. */
 export function tradingDayOf(at: Date): string {

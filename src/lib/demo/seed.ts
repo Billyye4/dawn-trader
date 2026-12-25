@@ -4,12 +4,12 @@ import type { PrismaClient } from "@/generated/prisma/client";
 import { dayShown, dayWindow } from "@/lib/dashboard/day-line";
 import { backfillEarnings } from "@/lib/earnings-history";
 import { FakeProvider } from "@/lib/ingest/fake-provider";
-import { candlesToAsk, ingestCandles } from "@/lib/ingest/candles";
+import { candlesToAsk, ingestCandles, WEEK_DAYS } from "@/lib/ingest/candles";
 import { ingestDailyBars, ingestEarnings, ingestPortfolio, ingestQuotes, recordOrders } from "@/lib/ingest/ingest";
 import type { BarInput, CandleAnswer, DateRange, PortfolioInput, QuarterHourInput } from "@/lib/ingest/types";
 import { stopOnUnknownOrders } from "@/lib/kill-switch";
-import { isTradingDay } from "@/lib/market-calendar";
-import { CANDLE_MIN, etParts, etToUtc, inRegularHours } from "@/lib/worker/schedule";
+import { isTradingDay, tradingDaysTo } from "@/lib/market-calendar";
+import { CANDLE_MIN, etParts, etToUtc, inRegularHours, session } from "@/lib/worker/schedule";
 
 import { seedAgentDemo } from "./agent-seed";
 import { seedDemoEntries } from "./market";
@@ -91,7 +91,7 @@ export class DemoProvider extends FakeProvider {
     });
   }
 
-  /** Made-up 15-minute candles for the next ingestCandles, set by seedDayOfCandles. */
+  /** Made-up 15-minute candles for the next ingestCandles, set by seedWeekOfCandles. */
   candles: CandleAnswer | null = null;
 
   takeCandles(): CandleAnswer | null {
@@ -159,33 +159,52 @@ async function seedDayOfQuotes(db: PrismaClient, provider: DemoProvider, now: Da
   }
 }
 
-/** 15-minute candles for the same day, along the line of made-up prices, for as much of the day as the worker would have. */
-async function seedDayOfCandles(db: PrismaClient, provider: DemoProvider, now: Date): Promise<void> {
-  const window = await candlesToAsk(db, now);
+/**
+ * 15-minute candles for the past week, as far as the worker would have them:
+ * along the line of made-up prices on the day it covers, and between each
+ * earlier day's made-up open, high, low and close.
+ */
+async function seedWeekOfCandles(db: PrismaClient, provider: DemoProvider, now: Date): Promise<void> {
+  const symbols = DEMO_SYMBOLS.map((s) => s.symbol);
+  const window = await candlesToAsk(db, symbols, now);
   if (!window) return;
   const candles: QuarterHourInput[] = [];
   const step = CANDLE_MIN * 60_000;
+  const lined = dayShown(now);
+  const days = tradingDaysTo(etParts(new Date(window.to.getTime() - 1)).date, WEEK_DAYS);
   for (const [i, { symbol }] of DEMO_SYMBOLS.entries()) {
-    const quotes = await db.quote.findMany({ where: { symbol, ts: { gte: new Date(window.from.getTime() - step), lte: new Date(window.to.getTime() + step) } }, orderBy: { ts: "asc" } });
-    const at = (t: number) => {
-      const next = Math.max(1, quotes.findIndex((q) => q.ts.getTime() >= t));
-      const [a, b] = [quotes[next - 1], quotes[next] ?? quotes[next - 1]];
-      const share = b === a ? 0 : (t - a.ts.getTime()) / (b.ts.getTime() - a.ts.getTime());
-      return a.last + (b.last - a.last) * share;
-    };
-    for (let t = window.from.getTime(), n = 0; t < window.to.getTime(); t += step, n++) {
-      const [open, close] = [round2(at(t)), round2(at(t + step))];
-      const wick = (k: number) => open * 0.0012 * (0.35 + Math.abs(Math.sin(k * n + i)));
-      candles.push({
-        symbol, ts: new Date(t), open, close,
-        high: round2(Math.max(open, close) + wick(2.3)), low: round2(Math.min(open, close) - wick(1.7)),
-        // Busiest at the open and near the close.
-        volume: Math.round(60_000 * (1 + 2 * Math.abs(n / 12.5 - 1) ** 3 + 0.5 * Math.abs(Math.sin(5 * n + i)))),
-      });
+    for (const [d, day] of days.entries()) {
+      const { start, end, candles: count } = session(day);
+      const to = Math.min(end.getTime(), window.to.getTime());
+      const bar = await db.bar.findFirst({ where: { symbol, interval: "day", ts: new Date(day) } });
+      const quotes = day === lined ? await db.quote.findMany({ where: { symbol, ts: { gte: new Date(start.getTime() - step), lte: new Date(to + step) } }, orderBy: { ts: "asc" } }) : [];
+      if (quotes.length === 0 && !bar) continue;
+      const alongLine = (t: number) => {
+        const next = Math.max(1, quotes.findIndex((q) => q.ts.getTime() >= t));
+        const [a, b] = [quotes[next - 1], quotes[next] ?? quotes[next - 1]];
+        const share = b === a ? 0 : (t - a.ts.getTime()) / (b.ts.getTime() - a.ts.getTime());
+        return a.last + (b.last - a.last) * share;
+      };
+      const alongBar = (t: number) => {
+        const done = (t - start.getTime()) / (end.getTime() - start.getTime());
+        const swing = ((bar!.high - bar!.low) / 2) * Math.sin(Math.PI * done) * (0.7 * Math.sin(8 * done + i + 2 * d) + 0.3 * Math.sin(37 * done + i));
+        return Math.min(bar!.high, Math.max(bar!.low, bar!.open + (bar!.close - bar!.open) * done + swing));
+      };
+      const at = quotes.length > 0 ? alongLine : alongBar;
+      for (let t = start.getTime(), n = 0; t < to; t += step, n++) {
+        const [open, close] = [round2(at(t)), round2(at(t + step))];
+        const wick = (k: number) => open * 0.0012 * (0.35 + Math.abs(Math.sin(k * n + i + d)));
+        candles.push({
+          symbol, ts: new Date(t), open, close,
+          high: round2(Math.max(open, close) + wick(2.3)), low: round2(Math.min(open, close) - wick(1.7)),
+          // Busiest at the open and near the close.
+          volume: Math.round(60_000 * (1 + 2 * Math.abs((2 * n) / (count - 1) - 1) ** 3 + 0.5 * Math.abs(Math.sin(5 * n + i + d)))),
+        });
+      }
     }
   }
   provider.candles = { candles, problems: [] };
-  await ingestCandles(db, { provider, now, symbols: DEMO_SYMBOLS.map((s) => s.symbol), window });
+  await ingestCandles(db, { provider, now, symbols, window });
 }
 
 /** Fills an empty, migrated database with demo data as of `now`. */
@@ -227,7 +246,7 @@ export async function seedDemo(db: PrismaClient, now: Date): Promise<{ bars: num
     await ingestQuotes(db, { provider: provider.at(at), now: at });
   }
   await seedDayOfQuotes(db, provider, now);
-  await seedDayOfCandles(db, provider.at(now), now);
+  await seedWeekOfCandles(db, provider.at(now), now);
   await ingestPortfolio(db, { provider: provider.at(now), now });
   // Made-up quarterly report dates, as the weekday morning fetch would store them.
   await ingestEarnings(db, { provider: provider.at(now), now, symbols: DEMO_SYMBOLS.map((s) => s.symbol) });

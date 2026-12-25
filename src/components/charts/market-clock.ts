@@ -22,6 +22,22 @@ export const MARKET_CLOCK: DeepPartial<ChartOptions> = {
   handleScale: false,
 };
 
+const dayMark = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", day: "numeric" });
+
+/** The same for a week: the axis names each day where it starts, "Mon 21", and leaves out the hours. */
+export const WEEK_CLOCK: DeepPartial<ChartOptions> = {
+  ...MARKET_CLOCK,
+  timeScale: {
+    timeVisible: true,
+    tickMarkFormatter: (time: Time, type: TickMarkType) => {
+      if (typeof time !== "number") return null;
+      if (type === TickMarkType.Time) return "";
+      const parts = dayMark.formatToParts(time * 1000);
+      return `${parts.find((p) => p.type === "weekday")!.value} ${parts.find((p) => p.type === "day")!.value}`;
+    },
+  },
+};
+
 /** Keeps a value in view when the prices have moved away from it. */
 export const keepInView = (value: number) => (own: () => AutoscaleInfo | null): AutoscaleInfo | null => {
   const info = own();

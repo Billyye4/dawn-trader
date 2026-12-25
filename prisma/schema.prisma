@@ -43,10 +43,10 @@ model Bar {
   @@id([symbol, interval, ts])
 }
 
-// One 15-minute candle of regular market hours, for the 1D chart on Markets and
+// One 15-minute candle of regular market hours, for the 1D and 1W charts on Markets and
 // nothing else. Apart from Bar on purpose: the screen, the backtests and the
 // agent read Bar, and must never take 15 minutes for a day. `ts` is when it
-// starts. Rows older than a week are removed.
+// starts. Rows older than two weeks are removed.
 model IntradayBar {
   symbol    String
   ts        DateTime
