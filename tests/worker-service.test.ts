@@ -2,7 +2,7 @@
 // in Windows PowerShell with the options the scheduled task passes, and a small
 // stand-in for the worker, so they need Windows; the last group runs anywhere.
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -38,7 +38,7 @@ function worker(...codes: number[]) {
 }
 /** Runs the script as the task does, plus the two options that swap in the stand-in and skip the waits. */
 const run = () => spawnSync("powershell.exe", [
-  "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass",
+  "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
   "-File", path.join(repo, "scripts", "worker-service.ps1"),
   "-Repo", repo, "-Node", process.execPath, "-LogDir", logs,
   "-Script", "worker.cjs", "-MinuteSeconds", "0",
@@ -56,6 +56,17 @@ describe.skipIf(process.platform !== "win32")("the startup script, run as the sc
     expect(runs()).toBe(1);
     expect(log()).toMatch(/service: starting the worker\r?\nworker line 1\r?\n.*service: the worker exited cleanly; not restarting/);
     expect(existsSync(path.join(repo, alerts))).toBe(false);
+  }, TIMEOUT);
+
+  it("runs the same way through conhost --headless, which gives it no window", async () => {
+    worker(3, 0);
+    const conhost = path.join(process.env.SystemRoot!, "System32", "conhost.exe");
+    const child = spawn(conhost, ["--headless", "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(repo, "scripts", "worker-service.ps1"),
+      "-Repo", repo, "-Node", process.execPath, "-LogDir", logs, "-Script", "worker.cjs", "-MinuteSeconds", "0"], { stdio: ["pipe", "ignore", "ignore"], windowsHide: true, timeout: TIMEOUT }); // it ends when its input closes
+    expect(await new Promise((done) => child.on("exit", done))).toBe(0); // Windows sees the task end, and how
+    expect(runs()).toBe(2);
+    expect(log()).toContain("exited with code 3; starting it again in 1 min (crash 1 of 10)");
+    expect(log()).toContain("the worker exited cleanly; not restarting");
   }, TIMEOUT);
 
   it("starts the worker again after a crash", () => {

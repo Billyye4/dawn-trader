@@ -4,7 +4,7 @@
 #
 #   npm run worker:task                 what it would set up, and its status
 #   npm run worker:task -- -Install     create or update the task, then start it
-#   npm run worker:task -- -Start       start it now, and check that it stays up
+#   npm run worker:task -- -Start       start it now, and check that it stays up; updates an older task first
 #   npm run worker:task -- -Stop        stop the worker cleanly (within about a minute)
 #   npm run worker:task -- -Remove      stop it and delete the task
 #
@@ -99,8 +99,26 @@ function Start-Worker {
 $node = (Get-Command node -ErrorAction Stop).Source
 $logDir = Join-Path (Split-Path -Parent (Get-DatabaseFile)) "logs"
 $service = Join-Path $Repo "scripts\worker-service.ps1"
-$arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$service`" -Repo `"$Repo`" -Node `"$node`" -LogDir `"$logDir`""
+# conhost --headless gives the worker a console with no window. PowerShell's own
+# "-WindowStyle Hidden" doesn't when Windows Terminal is the default: the worker sat in an
+# ordinary window titled "claude", and closing it ended the worker with nothing in the log (2026-12-24).
+$program = "$env:SystemRoot\System32\conhost.exe"
+$arguments = "--headless $env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$service`" -Repo `"$Repo`" -Node `"$node`" -LogDir `"$logDir`""
 $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+# A task from an older version, or from before Dawn or Node moved, starts the worker the wrong way.
+$outdated = $task -and ($task.Actions[0].Execute -ne $program -or $task.Actions[0].Arguments -ne $arguments)
+
+function Register-Worker {
+  $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+  $action = New-ScheduledTaskAction -Execute $program -Argument $arguments -WorkingDirectory $Repo
+  $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+  $trigger.Delay = "PT1M" # let the network come up after sign-in
+  $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
+    -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -Priority 7
+  Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
+    -Description "Runs Dawn's worker (refreshes, backups, research) while you're signed in. Created by npm run worker:task." -Force | Out-Null
+}
 
 if ($Stop) {
   Request-Stop
@@ -119,6 +137,12 @@ if ($Remove) {
 
 if ($Start) {
   if (-not $task) { throw "There's no '$TaskName' task yet. Run npm run worker:task -- -Install first." }
+  if ($outdated -and (Get-WorkerPid)) {
+    Write-Output "The worker is running from an older task. To update it, stop the worker (-Stop), then start it again."
+  } elseif ($outdated) {
+    Register-Worker
+    Write-Output "Updated the '$TaskName' task to this version."
+  }
   Write-Output "Starting the worker, and checking that it stays up..."
   Start-Worker
   exit 0
@@ -129,15 +153,7 @@ if ($Install) {
     Write-Output "A worker is already running. Stop it first (Ctrl+C in its window, or npm run worker:task -- -Stop), then run this again."
     exit 1
   }
-  $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-  $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $arguments -WorkingDirectory $Repo
-  $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
-  $trigger.Delay = "PT1M" # let the network come up after sign-in
-  $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
-  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
-    -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -Priority 7
-  Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
-    -Description "Runs Dawn's worker (refreshes, backups, research) while you're signed in. Created by npm run worker:task." -Force | Out-Null
+  Register-Worker
   Write-Output "Installed the '$TaskName' task. It starts the worker a minute after you sign in, and again if it crashes."
   Write-Output "Log: $(Join-Path $logDir 'worker.log')"
   Start-Worker
@@ -147,11 +163,12 @@ if ($Install) {
 # No switch: show the plan and the current state, change nothing.
 Write-Output "Task:      '$TaskName', for $([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) only, no admin, no stored password"
 Write-Output "Starts:    a minute after you sign in; again after a crash (1 to 15 min apart, up to 10 times)"
-Write-Output "Runs:      $node --import tsx worker/index.ts, in $Repo, hidden, below-normal priority"
+Write-Output "Runs:      $node --import tsx worker/index.ts, in $Repo, with no window, below-normal priority"
 Write-Output "Log:       $(Join-Path $logDir 'worker.log')"
 if ($task) {
   $info = Get-ScheduledTaskInfo -TaskName $TaskName
   Write-Output "Status:    installed, $($task.State); last run $($info.LastRunTime), result $($info.LastTaskResult)"
+  if ($outdated) { Write-Output "           This task is from an older version. Stop the worker, then start it again, to update it." }
 } else {
   Write-Output "Status:    not installed. Run npm run worker:task -- -Install to set it up."
 }

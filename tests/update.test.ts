@@ -1,6 +1,6 @@
 // `npm run update` (scripts/update.mjs). A made-up PC stands in for git, npm,
 // Windows and the database, so every step can fail in turn. The PowerShell
-// scripts it calls are tested in update-windows.test.ts.
+// scripts it calls are tested in worker-task.test.ts and dashboard-window.test.ts.
 
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
