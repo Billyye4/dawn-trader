@@ -322,7 +322,11 @@ On the day of purchase the exit checklist holds ordinary stop-outs and targets u
 ### 9. Dashboard
 
 - **Watchlist:** symbols, last price, day change, latest score.
-- **Chart:** candles with selectable interval, stop and target lines, markers where suggestions and fills happened.
+- **Chart:** candles with selectable interval, stop and target lines, markers where suggestions and fills happened. Daily and weekly candles are built (2026-12-23); weekly ones are joined from the stored daily bars (`weeklyCandles` in `src/lib/dashboard/markets.ts`), so they cost no extra fetch. A day's candle appears after the 8 AM ET fetch the next trading morning, when Robinhood has published it. The lines and markers aren't built.
+- **1D price line (built 2026-12-23, `src/lib/dashboard/day-line.ts`):** a stock's price through one trading day, from the quotes the worker already saves, so it adds no fetch: about one every 15 minutes in market hours and one an hour outside them. A trading day runs from 8 PM ET the evening before to 8 PM ET, as the broker's previous close does. The finished day stays on the chart until 4 AM ET, and a day without prices shows the last one that has some. The change is measured from the broker's previous close, like the figure under the price.
+- **Account chart (built 2026-12-23, `src/lib/dashboard/account-history.ts`):** the account value over 1D, 1W, 1M, YTD, 5Y or All, in market time, from the portfolio readings Dawn has stored. A span is measured from the last reading before it, so 1D matches the "today" figure. Up to a week shows every reading (at most 160 points), and longer spans show the last one of each day (at most 500).
+  - The broker's tools give today's value only, so history starts with Dawn's first reading. Until a span is full it says "since" that date.
+  - It shows dollars and no percentage. Dawn doesn't record deposits or withdrawals yet (`CashFlow` is planned), so a change isn't a return, and the text says so.
 - **Portfolio:** positions, cost basis, unrealized P/L, account value over time.
 - **Screener:** every screened symbol for a run with its score, indicator values, backtest hit rate and sample count (labeled in-sample), and the exact rule that passed it over.
 - **Suggestions inbox:** each proposal with thesis, risks, the computed order, and the checklist result. Approve shows the exact order and asks for a second confirm.

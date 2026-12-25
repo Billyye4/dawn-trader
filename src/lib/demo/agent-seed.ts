@@ -1,4 +1,5 @@
 import type { PrismaClient } from "@/generated/prisma/client";
+import { tradingDayOf } from "@/lib/dashboard/day-line";
 import { isDemoDatabase } from "@/lib/env";
 import type { OrderToSend } from "@/lib/execution/broker";
 import type { Behaviour } from "@/lib/execution/pretend-broker";
@@ -24,7 +25,7 @@ export async function seedAgentDemo(db: PrismaClient, now: Date) {
     { back: 1, suffix: ":pending", research: true },
   ]) {
     const at = new Date(now.getTime() - back * 86_400_000);
-    const before = new Date(etParts(at).date + "T00:00:00Z");
+    const before = new Date(tradingDayOf(at) + "T00:00:00Z"); // after 8 PM, that day's close counts
     const bench = await db.bar.findFirst({ where: { symbol: benchmark, ts: { lt: before } }, orderBy: { ts: "desc" } });
     if (!bench) continue;
     const run = await db.agentRun.create({ data: {
@@ -40,7 +41,8 @@ export async function seedAgentDemo(db: PrismaClient, now: Date) {
       // The quote the fixture "saw", a cent either side of the close, so the
       // inbox's checklist dry run has a bid and ask to check against.
       if (source === "agent") {
-        await db.quote.create({ data: { symbol, ts: at, last: bar.close, bid: bar.close - 0.01, ask: bar.close + 0.01, previousClose: bar.close, fetchedAt: at } });
+        const values = { last: bar.close, bid: bar.close - 0.01, ask: bar.close + 0.01, previousClose: bar.close, fetchedAt: at };
+        await db.quote.upsert({ where: { symbol_ts: { symbol, ts: at } }, create: { symbol, ts: at, ...values }, update: values });
       }
       await db.suggestion.create({ data: { agentRunId: run.id, source, pairIndex: 0, symbol,
         thesis: source === "agent" ? "Demo research idea: generated trend and volume data illustrate how a thesis appears." : "Fictional comparison fixture from the same demo universe.",

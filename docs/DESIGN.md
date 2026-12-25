@@ -40,7 +40,7 @@ No sidebar. The page uses the full width, with a slim header at the top and a fl
 
 ### Today
 
-- Account value and today's change; today's realized P/L.
+- Account value, with a line over 1D, 1W, 1M, YTD, 5Y or All and the change over that span in dollars, "including any money you moved in or out" (built 2026-12-23), and today's change; today's realized P/L.
 - **Needs you:** proposals waiting, each with time left before it expires.
 - **Since you last looked:** a timeline of screen runs (40 screened, 3 passed), agent runs (1 proposal, $0.21), fills, exits, and blocks.
 - Risk usage: today's loss and order count against their limits.
@@ -74,7 +74,7 @@ Built 2026-12-22. Nothing is bought or sold here, so it needs no PIN.
 
 - Watchlist table: symbol, last price, day change, score, and a small 30-day line.
 - Adding symbols: up to 50 in all. A stock held back for a research test is refused with the reason, next to anything else the request added or skipped (built 2026-12-22).
-- Selecting a symbol shows its chart: candles, interval picker, stop and target lines for open positions, and markers where proposals and fills happened.
+- Selecting a symbol shows its chart: daily or weekly candles over 1M, 3M, 6M, 1Y or All, or one day's price as a line (weekly, All and 1D built 2026-12-23), stop and target lines for open positions, and markers where proposals and fills happened.
 
 ### Screener
 
