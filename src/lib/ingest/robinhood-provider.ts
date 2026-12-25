@@ -2,6 +2,8 @@ import { bridgeRead, type BridgeCall, type BridgeOptions } from "@/lib/broker/cl
 import {
   agenticAccountNumber,
   barsBatch,
+  MAX_BARS_SYMBOLS,
+  parseCandles,
   parseDailyBars,
   parseEarningsCalendar,
   parseOrders,
@@ -11,11 +13,13 @@ import {
   parseTradeApprovals,
   QUOTE_BATCH,
   ResponseError,
+  wasCutShort,
 } from "@/lib/broker/robinhood";
-import { dailyBarsCall, quotesCall } from "@/lib/broker/requests";
+import { parsedOrRaw } from "@/lib/broker/shape";
+import { dailyBarsCall, quarterHourCall, quotesCall } from "@/lib/broker/requests";
 import { addTokens, halveTokens, NO_TOKENS, type CliUsage, type PlanReading, type TokenCount } from "@/lib/claude-usage/read";
 import { addDays } from "@/lib/et-date";
-import type { BarInput, DateRange, EarningsCalendar, MarketDataProvider, PortfolioInput, QuoteInput } from "./types";
+import type { BarInput, CandleAnswer, DateRange, EarningsCalendar, MarketDataProvider, PortfolioInput, QuoteInput } from "./types";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A portfolio fetched along with quotes is used only by a getPortfolio call this soon after. */
@@ -56,6 +60,25 @@ function accountResponses(responses: unknown[]): AccountResponses {
   return { portfolio, positions, orders, approvals };
 }
 
+/** Reads the candle responses one by one, so a bad one costs only its own symbols. */
+function candleAnswer(responses: unknown[]): CandleAnswer {
+  const answer: CandleAnswer = { candles: [], problems: [] };
+  for (const response of responses) {
+    if (response === undefined) {
+      answer.problems.push("the request for 15-minute candles got no answer");
+      continue;
+    }
+    try {
+      answer.candles.push(...parseCandles(response, "15minute"));
+      // Unlike a cut-short history, each candle that did come is good, and the next run asks for the whole day again.
+      if (wasCutShort(parsedOrRaw(response))) answer.problems.push("the 15-minute candles were cut short");
+    } catch (error) {
+      answer.problems.push(error instanceof Error ? error.message : "the 15-minute candles couldn't be read");
+    }
+  }
+  return answer;
+}
+
 /**
  * Market data from the Robinhood MCP, through the Claude CLI bridge. Each method
  * is one bridge run (two for a portfolio with positions, unless their quotes
@@ -73,6 +96,9 @@ export class RobinhoodProvider implements MarketDataProvider {
   private pending: Pending | null = null;
   /** Symbols held at the last portfolio read, quoted along with the watchlist in a combined run. */
   private held: string[] = [];
+  /** Set by candlesWithNextQuotes; the next getQuotes asks for these candles too. */
+  private candleCalls: BridgeCall[] = [];
+  private candles: CandleAnswer | null = null;
 
   constructor(
     private readonly bridge: BridgeOptions = {},
@@ -95,6 +121,33 @@ export class RobinhoodProvider implements MarketDataProvider {
 
   combineNextQuotesWithPortfolio(): void {
     this.combine = true;
+  }
+
+  candlesWithNextQuotes(symbols: string[], window: DateRange | null): void {
+    this.candleCalls = [];
+    for (let i = 0; window && i < symbols.length; i += MAX_BARS_SYMBOLS) {
+      this.candleCalls.push({ ...quarterHourCall(symbols.slice(i, i + MAX_BARS_SYMBOLS), window.from, window.to), optional: true });
+    }
+  }
+
+  takeCandles(): CandleAnswer | null {
+    const candles = this.candles;
+    this.candles = null;
+    return candles;
+  }
+
+  /**
+   * Makes the required calls, plus the candle calls if any are wanted, and
+   * returns only the required ones' responses. Nothing wrong with the candles
+   * reaches the caller, since prices and the account matter more.
+   */
+  private async callWithCandles(calls: BridgeCall[]): Promise<unknown[]> {
+    const extra = this.candleCalls;
+    this.candleCalls = [];
+    this.candles = null;
+    const responses = await this.call([...calls, ...extra]);
+    if (extra.length > 0) this.candles = candleAnswer(responses.slice(calls.length));
+    return responses.slice(0, calls.length);
   }
 
   private async call(calls: BridgeCall[]): Promise<unknown[]> {
@@ -171,7 +224,7 @@ export class RobinhoodProvider implements MarketDataProvider {
       return this.quotesWithPortfolio(symbols);
     }
     if (symbols.length === 0) return [];
-    return (await this.call(RobinhoodProvider.quoteCalls(symbols))).flatMap(parseQuotes);
+    return (await this.callWithCandles(RobinhoodProvider.quoteCalls(symbols))).flatMap(parseQuotes);
   }
 
   /**
@@ -191,7 +244,7 @@ export class RobinhoodProvider implements MarketDataProvider {
       this.tokens = NO_TOKENS;
       let responses;
       try {
-        responses = await this.call([...quoteCalls, ...accountCalls(account_number)]);
+        responses = await this.callWithCandles([...quoteCalls, ...accountCalls(account_number)]);
       } catch (error) {
         this.tokens = addTokens(tokensBefore, this.tokens); // the quotes job reports a failed run's tokens
         throw error;

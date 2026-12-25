@@ -9,7 +9,7 @@
 
 A personal stock dashboard with an LLM agent that can trade a small, separately funded Robinhood account, where every decision to place an order is made by deterministic code rather than the model.
 
-- Watchlist, daily and weekly price charts, portfolio, and account value over time in one local dashboard
+- Watchlist, 15-minute, daily and weekly price charts, portfolio, and account value over time in one local dashboard
 - Entries gated on evidence: a quant score computed before any model sees the data, plus a no-look-ahead backtest of the same rules
 - An agent (Claude CLI, headless) that proposes entries with written reasoning but holds no order tools
 - A checklist that returns either an approved order or the first rule that failed, your approval on every entry, and automatic exits at the stop, the target or after 20 trading days

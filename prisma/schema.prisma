@@ -19,8 +19,9 @@ model Symbol {
   name        String?
   onWatchlist Boolean @default(true)
 
-  bars   Bar[]
-  quotes Quote[]
+  bars         Bar[]
+  quotes       Quote[]
+  intradayBars IntradayBar[]
 }
 
 // One price bar. `ts` is the start of the bar in UTC; a daily bar starts at
@@ -40,6 +41,25 @@ model Bar {
   symbolRef Symbol @relation(fields: [symbol], references: [symbol], onDelete: Cascade)
 
   @@id([symbol, interval, ts])
+}
+
+// One 15-minute candle of regular market hours, for the 1D chart on Markets and
+// nothing else. Apart from Bar on purpose: the screen, the backtests and the
+// agent read Bar, and must never take 15 minutes for a day. `ts` is when it
+// starts. Rows older than a week are removed.
+model IntradayBar {
+  symbol    String
+  ts        DateTime
+  open      Float
+  high      Float
+  low       Float
+  close     Float
+  volume    Float
+  fetchedAt DateTime // when Dawn first saw these figures
+
+  symbolRef Symbol @relation(fields: [symbol], references: [symbol], onDelete: Cascade)
+
+  @@id([symbol, ts])
 }
 
 // A quote as the broker reported it. Kept as history so the exit monitor and
@@ -87,7 +107,7 @@ model Position {
 // One ingest job run, for the health panel and for finding gaps.
 model IngestRun {
   id         Int       @id @default(autoincrement())
-  kind       String // "bars", "quotes", "portfolio", "research-bars", "earnings", "earnings-history", "earnings-check" or "research-earnings"
+  kind       String // "bars", "quotes", "portfolio", "candles", "research-bars", "earnings", "earnings-history", "earnings-check" or "research-earnings"
   provider   String
   startedAt  DateTime
   finishedAt DateTime?

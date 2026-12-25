@@ -22,6 +22,11 @@ export interface BridgeCall {
   /** Tool name without the mcp__ prefix, e.g. "get_equity_quotes". */
   tool: string;
   input: Record<string, unknown>;
+  /**
+   * Nice to have. It's asked for once, never again, and never fails the run:
+   * without an answer its response is undefined.
+   */
+  optional?: boolean;
 }
 
 export interface BridgeCallResult extends BridgeCall {
@@ -64,6 +69,9 @@ export class BridgeError extends Error {
     this.name = "BridgeError";
   }
 }
+
+/** The CLI took too long and was stopped. What it had finished by then may still be usable. */
+class BridgeTimeout extends BridgeError {}
 
 type Plan =
   | { mode: "exact"; calls: { tool: string; input: Record<string, unknown> }[] }
@@ -202,7 +210,7 @@ function runCli(
     let stderr = "";
     const timer = setTimeout(() => {
       child.kill();
-      reject(new BridgeError(`Claude CLI timed out after ${timeoutMs} ms`));
+      reject(new BridgeTimeout(`Claude CLI timed out after ${timeoutMs} ms`));
     }, timeoutMs);
     child.stdout.setEncoding("utf8"); // so a character split across two chunks isn't garbled
     child.stdout.on("data", (d: string) => {
@@ -263,7 +271,19 @@ function collect(dir: string): Collected {
   return { claims, records, gateRan: existsSync(path.join(dir, "gate-ran")) };
 }
 
-async function run(plan: Plan, prompt: string, tools: string[], maxTurns: number, options: BridgeOptions) {
+/** The recorded answer to each planned call the gate let through, by its place in the plan. */
+function answers({ claims, records }: Collected): Map<number, unknown> {
+  const byUseId = new Map(records.map((r) => [r.tool_use_id, r]));
+  return new Map([...claims].flatMap(([slot, useId]) => {
+    const record = byUseId.get(useId);
+    return record ? [[slot, record.tool_response] as const] : [];
+  }));
+}
+
+/** `enough` says whether a run that was stopped for taking too long had already done what's needed. */
+async function run(
+  plan: Plan, prompt: string, tools: string[], maxTurns: number, options: BridgeOptions, enough: (collected: Collected) => boolean = () => false,
+) {
   const hooksDir = options.hooksDir ?? path.resolve("agent/hooks");
   for (const f of ["gate.mjs", "record.mjs"]) {
     if (!existsSync(path.join(hooksDir, f))) throw new BridgeError(`Hook script missing: ${f}`);
@@ -312,9 +332,19 @@ async function run(plan: Plan, prompt: string, tools: string[], maxTurns: number
       MAX_MCP_OUTPUT_TOKENS: String(options.inlineTokens ?? 100),
     };
     started = true;
-    const out = await runCli(options.command ?? defaultCommand(), args, prompt, env, options.timeoutMs ?? 120_000, reader);
+    let late: Collected | null = null;
+    const out = await runCli(options.command ?? defaultCommand(), args, prompt, env, options.timeoutMs ?? 120_000, reader).catch((error: unknown) => {
+      if (!(error instanceof BridgeTimeout)) throw error;
+      try {
+        late = collect(dir);
+      } catch {
+        throw error; // stopped in the middle of saving an answer
+      }
+      if (!enough(late)) throw error;
+      return { code: null, stdout: "", stderr: "" };
+    });
     const { costUsd, isError } = parseCost(reader.result());
-    const collected = collect(dir);
+    const collected = late ?? collect(dir);
 
     // Every recorded result must belong to a call the gate claimed.
     const claimed = new Set(collected.claims.values());
@@ -331,7 +361,8 @@ async function run(plan: Plan, prompt: string, tools: string[], maxTurns: number
     return { collected, costUsd, isError, stderr: out.stderr };
   } finally {
     if (started) options.onUsage?.(reader.usage());
-    if (!options.keepRunDir) rmSync(dir, { recursive: true, force: true });
+    // Retries: right after a run is stopped, one of its programs can still hold a file for a moment.
+    if (!options.keepRunDir) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -408,6 +439,7 @@ export async function serverStatus(options: BridgeOptions & { withoutUserSetting
 /**
  * Makes exactly these read calls and returns the raw results in the same order.
  * Throws if any call is missing, so callers never get a partial set by accident.
+ * Only a call marked optional can be missing: see BridgeCall.
  */
 export async function bridgeRead(
   calls: BridgeCall[],
@@ -426,26 +458,29 @@ export async function bridgeRead(
   let gateRan = false;
   const attempts = options.attempts ?? 2;
   for (let attempt = 0; attempt < attempts; attempt++) {
-    const pending = calls.map((c, i) => ({ c, i })).filter(({ i }) => !responses.has(i));
+    const pending = calls.map((c, i) => ({ c, i })).filter(({ c, i }) => !responses.has(i) && (attempt === 0 || !c.optional));
     if (pending.length === 0) break;
     const plan: Plan = {
       mode: "exact",
       calls: pending.map(({ c }) => ({ tool: mcpToolName(c.tool), input: c.input })),
     };
     const tools = [...new Set(pending.map(({ c }) => c.tool))];
-    const out = await run(plan, exactPrompt(pending.map(({ c }) => c)), tools, pending.length + 3, options);
+    // An optional call that hangs mustn't cost the others their answers.
+    const enough = (collected: Collected) => {
+      const got = answers(collected);
+      return pending.some(({ c }) => c.optional) && pending.every(({ c }, slot) => c.optional || got.has(slot));
+    };
+    const out = await run(plan, exactPrompt(pending.map(({ c }) => c)), tools, pending.length + 3, options, enough);
     costUsd = costUsd === null || out.costUsd === null ? null : costUsd + out.costUsd;
     gateRan ||= out.collected.gateRan;
 
-    const byUseId = new Map(out.collected.records.map((r) => [r.tool_use_id, r]));
+    const got = answers(out.collected);
     pending.forEach(({ i }, slot) => {
-      const useId = out.collected.claims.get(slot);
-      const record = useId ? byUseId.get(useId) : undefined;
-      if (record) responses.set(i, record.tool_response);
+      if (got.has(slot)) responses.set(i, got.get(slot));
     });
   }
 
-  const missing = calls.filter((_, i) => !responses.has(i)).map((c) => c.tool);
+  const missing = calls.filter((c, i) => !c.optional && !responses.has(i)).map((c) => c.tool);
   if (missing.length > 0 && !gateRan) {
     // The CLI ran but never tried a tool, so the gate never saw a call. That
     // almost always means the CLI has no working robinhood-trading server for

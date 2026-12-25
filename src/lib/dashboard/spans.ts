@@ -40,6 +40,9 @@ export interface DayLine {
   change: { amount: number; fraction: number } | null;
 }
 
+/** A quarter hour of market time, on the same clock as TimePoint, with its candle if there is one. */
+export type DaySlot = { time: number } | { time: number; open: number; high: number; low: number; close: number; volume: number };
+
 /** The spans on the account chart. */
 export const ACCOUNT_SPANS = ["1D", "1W", "1M", "YTD", "5Y", "All"] as const;
 export type AccountSpanLabel = (typeof ACCOUNT_SPANS)[number];

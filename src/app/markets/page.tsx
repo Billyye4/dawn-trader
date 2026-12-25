@@ -6,6 +6,7 @@ import { AreaLine } from "@/components/charts/AreaLine";
 import { Empty, Panel, pnlClass, SymbolBadge } from "@/components/screen";
 import { db } from "@/lib/db";
 import { dailyCandles, watchlistRows, weeklyCandles, weekUnfinished, type WatchRow } from "@/lib/dashboard/markets";
+import { dayCandles } from "@/lib/dashboard/day-candles";
 import { dayLine } from "@/lib/dashboard/day-line";
 import { ago, money, signedMoney, signedPercent } from "@/lib/format";
 import { symbolSchema } from "@/lib/ingest/types";
@@ -68,6 +69,7 @@ async function Markets({ searchParams }: { searchParams: PageProps<"/markets">["
 
 async function SelectedSymbol({ row, now }: { row: WatchRow; now: Date }) {
   const [candles, day] = await Promise.all([dailyCandles(db, row.symbol, now), dayLine(db, row.symbol, now)]);
+  const daySlots = day ? await dayCandles(db, row.symbol, day.day, now) : [];
   return (
     <section aria-label={`${row.symbol} chart`} className="flex flex-col gap-4">
       <div className="flex flex-col gap-2.5">
@@ -93,7 +95,7 @@ async function SelectedSymbol({ row, now }: { row: WatchRow; now: Date }) {
         </div>
       </div>
       {candles.length >= 2 ? (
-        <SymbolChart symbol={row.symbol} day={day} daily={candles} weekly={weeklyCandles(candles)} weekUnfinished={weekUnfinished(candles)} />
+        <SymbolChart symbol={row.symbol} day={day} daySlots={daySlots} daily={candles} weekly={weeklyCandles(candles)} weekUnfinished={weekUnfinished(candles)} />
       ) : (
         <Empty title="No daily bars yet">
           While the worker is running, it fetches three years of bars for {row.symbol} within a minute.

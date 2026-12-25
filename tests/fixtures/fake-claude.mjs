@@ -4,7 +4,8 @@
 // tool call in a scenario. No model, no network, no cost.
 //
 // Scenario (JSON file named by FAKE_CLAUDE_SCENARIO):
-//   { calls: [{ tool_name, tool_input, tool_response }], skipGate?: boolean, exitCode?: number, limits?, tokens?, output? }
+//   { calls: [{ tool_name, tool_input, tool_response }], skipGate?: boolean, exitCode?: number, limits?, tokens?, output?, hangMs?: number }
+//   (hangMs: how long to hang after the calls, as the CLI does while a tool takes too long)
 //   or { runs: [scenario, …] } for one scenario per invocation.
 // Each decision is appended to FAKE_CLAUDE_LOG, if set.
 
@@ -64,6 +65,8 @@ for (const call of scenario.calls) {
     runHook(hook.command, { ...base, hook_event_name: "PostToolUse", tool_response: call.tool_response });
   }
 }
+
+if (scenario.hangMs) await new Promise((r) => setTimeout(r, scenario.hangMs));
 
 // The CLI's line-by-line output: the conversation, tool results included, then
 // the plan's limits and the result. `output` in the scenario replaces it all.

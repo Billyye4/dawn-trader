@@ -1,11 +1,12 @@
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { bridgeRead, type BridgeCall } from "../src/lib/broker/cli-bridge";
-import { coverage, fullDay, lastFinishedDay, longHistory, matchesStored, quotesFinding, session, survivesUnknown, type Finding } from "../src/lib/broker/candle-check";
+import { coverage, fullDay, lastFinishedDay, longHistory, matchesStored, quotesFinding, survivesUnknown, type Finding } from "../src/lib/broker/candle-check";
 import { dailyBarsCall, quarterHourCall, quotesCall } from "../src/lib/broker/requests";
 import { parseCandles, parseDailyBars, parseQuotes, QUOTE_BATCH } from "../src/lib/broker/robinhood";
 import type { CliUsage } from "../src/lib/claude-usage/read";
 import { addDays, etDate } from "../src/lib/et-date";
+import { session } from "../src/lib/worker/schedule";
 import { compactTokens } from "../src/lib/format";
 
 // npm run probe:robinhood -- --candles

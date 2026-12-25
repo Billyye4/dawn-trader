@@ -1,7 +1,7 @@
 import { etDate } from "@/lib/et-date";
 import type { BarInput, QuoteInput } from "@/lib/ingest/types";
-import { closeMinutes, isTradingDay, OPEN_MINUTES } from "@/lib/market-calendar";
-import { etParts, etToUtc } from "@/lib/worker/schedule";
+import { closeMinutes, isTradingDay } from "@/lib/market-calendar";
+import { CANDLE_MIN, etParts, etToUtc, session } from "@/lib/worker/schedule";
 import type { Candle } from "./robinhood";
 
 // Judges what the price requests returned (requests.ts), for
@@ -13,7 +13,6 @@ export interface Finding {
   text: string;
 }
 
-const CANDLE_MIN = 15;
 /** Prices this close count as equal; anything more is a real difference. */
 const SAME = 0.0001;
 const same = (a: number, b: number) => Math.abs(a - b) <= SAME * Math.max(Math.abs(a), Math.abs(b));
@@ -57,12 +56,6 @@ export function lastFinishedDay(now: Date): string {
     if (isTradingDay(day) && etToUtc(day, closeMinutes(day)) <= now) return day;
   }
   throw new Error("No finished trading day in the last two weeks");
-}
-
-/** The regular session of an ET date, and how many 15-minute candles it has: 26, or 14 when it closes early. */
-export function session(day: string): { start: Date; end: Date; candles: number } {
-  const close = closeMinutes(day);
-  return { start: etToUtc(day, OPEN_MINUTES), end: etToUtc(day, close), candles: (close - OPEN_MINUTES) / CANDLE_MIN };
 }
 
 /** Each stock has a full day of candles, on the quarter hour and inside regular hours. */

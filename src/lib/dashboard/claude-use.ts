@@ -47,7 +47,7 @@ export function highestPct(limits: PlanLimits): number | null {
 
 // ---- Dawn's part ----
 
-const JOBS: Record<string, string> = { quotes: "Prices", portfolio: "Account", bars: "Daily candles", earnings: "Earnings" };
+const JOBS: Record<string, string> = { quotes: "Prices", portfolio: "Account", bars: "Daily candles", candles: "Prices", earnings: "Earnings" };
 const jobOf = (kind: string) => JOBS[kind] ?? (kind.startsWith("earnings") ? "Earnings" : "Research");
 
 export interface SpanUse {

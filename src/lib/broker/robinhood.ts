@@ -209,7 +209,7 @@ const quotesData = z.object({
 export const QUOTE_BATCH = 20;
 
 /** At most 75 symbols per get_equity_historicals call. */
-const MAX_BARS_SYMBOLS = 75;
+export const MAX_BARS_SYMBOLS = 75;
 /** Candles to ask for at once: about what one answer held in the check of 2026-12-23. */
 const MAX_BARS = 12_650;
 const TRADING_DAYS_A_YEAR = 252;

@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { openEntries } from "@/lib/execution/entries";
+import { candlesToAsk, ingestCandles } from "@/lib/ingest/candles";
 import { ingestDailyBars, ingestEarnings, ingestPortfolio, ingestQuotes, type IngestResult } from "@/lib/ingest/ingest";
 import { pickSymbols, splitSuspects } from "@/lib/picks/prices";
 import type { MarketDataProvider } from "@/lib/ingest/types";
@@ -174,6 +175,10 @@ export async function tick(
   const ready = due.filter(retryOk);
   // Quotes and the portfolio due together share one Claude CLI run.
   if (ready.includes("quotes") && ready.includes("portfolio")) provider.combineNextQuotesWithPortfolio?.();
+  // The 1D chart's candles go along with the quotes. After a failed quotes run
+  // the next try goes without them, in case they had something to do with it.
+  const candles = ready.includes("quotes") && !attempts.get("quotes")?.failures ? await candlesToAsk(db, now) : null;
+  if (ready.includes("quotes")) provider.candlesWithNextQuotes?.(symbols, candles);
   for (const kind of ready) {
     if (notConnected) {
       // Every Robinhood job would fail the same way; count it as a failed
@@ -198,6 +203,10 @@ export async function tick(
     } else {
       finished(kind, await ingestPortfolio(db, { provider, now }));
     }
+  }
+  // Last, once the prices and the account are saved. A failed quotes run already says why there are none.
+  if (candles && provider.takeCandles && results.some((r) => r.kind === "quotes" && r.status !== "failed")) {
+    results.push(await ingestCandles(db, { provider, now, symbols, window: candles }));
   }
   return results;
 }

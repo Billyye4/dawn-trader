@@ -93,6 +93,15 @@ export function etToUtc(date: string, minutes: number): Date {
   throw new Error(`No ET instant for ${date} at minute ${minutes}`);
 }
 
+/** Minutes in each candle of the 1D chart. */
+export const CANDLE_MIN = 15;
+
+/** The regular session of an ET date, and how many 15-minute candles it has: 26, or 14 when it closes early. */
+export function session(day: string): { start: Date; end: Date; candles: number } {
+  const close = closeMinutes(day);
+  return { start: etToUtc(day, OPEN_MINUTES), end: etToUtc(day, close), candles: (close - OPEN_MINUTES) / CANDLE_MIN };
+}
+
 /** Whether quotes and the portfolio should refresh at this moment. */
 export function inRefreshWindow(now: Date): boolean {
   const { weekday, minutes } = etParts(now);
