@@ -51,6 +51,7 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
   - 1D uses the prices the worker already saves, about every 15 minutes in market hours, so it adds no background work. The line joins across times when the PC slept or the worker was stopped.
   - Robinhood's tools don't give past account values, so the history starts at Dawn's first reading, and the longer spans look the same until it grows. The change is in dollars and includes any money you moved in or out, because Dawn doesn't record deposits yet, so it shows no percentage.
   - The demo now has a year and a half of made-up account history and a day of moving prices. No migration, and no extra Claude use.
+- **One command to update Dawn.** `npm run update` replaces the ten steps done by hand after each merge: it checks that updating is safe, stops the worker and dashboard, backs up the database and checks the backup, gets the new code, installs packages if they changed, builds, updates the database, starts both, and confirms they're running. If something fails before the new code arrives, it starts the old version again. After that it stops and says what failed and what state Dawn is in, and running it again picks up from there. It never restores a backup by itself, and only runs when you type it. `npm run worker:task -- -Start` and `-Install` now wait until the worker is up and stays up, and say so if it isn't: on 2026-12-24 a start that never took effect left the worker off for about 17 hours.
 
 ### Changed
 

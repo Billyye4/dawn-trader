@@ -71,7 +71,8 @@ The app runs at http://127.0.0.1:3000 and listens on localhost only.
 | `npm run check:sensitive` | Check staged changes for secrets, personal details, and real account data; `-- --all` checks all history. Runs on its own before every commit and push |
 | `npm run audit:all` | The whole audit in one command, before every commit, push and PR. It runs the quality checks (changelog, typecheck, lint, tests, build), then privacy and security in the repo (the sensitive check on uncommitted changes, `audit:privacy`, `npm audit`, git ignoring private paths) and on this PC (Codex's sandbox access, the 43 Robinhood deny rules, where Robinhood is registered, `data/probe`, network listeners, leftover temp folders, BitLocker). Read-only; prints to your terminal only. `-- --quick` skips the quality checks. Comparing the work with the plan stays a manual step |
 | `npm run audit:privacy` | Check that nothing private is visible to others: every commit on every branch and tag, plus PR, issue, comment and release text on GitHub, secret-scanning alerts, CI artifacts and tracked files. Needs the `gh` CLI. Run it before each release |
-| `npm run worker:task` | Keep the worker running without a window: `-- -Install` creates a Windows scheduled task, for your account only, that starts it a minute after you sign in and again if it crashes; `-- -Stop`, `-- -Start` and `-- -Remove` control it. With no option it shows what it would set up and the current state. No admin, no stored password; logs go to `logs/worker.log` next to the database |
+| `npm run update` | Update Dawn on this PC in one step (see [Updating](#updating)) |
+| `npm run worker:task` | Keep the worker running without a window: `-- -Install` creates a Windows scheduled task, for your account only, that starts it a minute after you sign in and again if it crashes; `-- -Stop`, `-- -Start` and `-- -Remove` control it, and starting it waits until the worker is up and stays up. With no option it shows what it would set up and the current state. No admin, no stored password; logs go to `logs/worker.log` next to the database |
 | `npm run worker` | Refresh market data on a schedule, back up nightly, check a backup weekly. It runs at below-normal priority and uses about 130 MB; `node --import tsx worker/index.ts` starts it without npm's extra process (about 60 MB) |
 | `npm run agent` | Request research suggestions; `-- --score` scores pending horizons without model calls |
 | `npm run screen` | Screen stored bars and persist both period backtests; `-- --as-of YYYY-MM-DD` creates a replay |
@@ -126,7 +127,22 @@ Apply the new migration after backing up: `node node_modules/prisma/build/index.
 Dawn is meant to run all day without getting in the way.
 
 - **Worker:** `node --import tsx worker/index.ts` (or `npm run worker`, which adds npm's own process). It runs at below-normal priority and holds about 130 MB. It refreshes quotes and the portfolio together every 15 minutes while the market is open and hourly otherwise, one short Claude CLI run each time, and backs off up to an hour while Robinhood is unreachable. It doesn't refresh from Friday 8 PM to Sunday 8 PM ET, when Robinhood is closed; `npm.cmd run refresh` refreshes once by hand. To keep it running without a PowerShell window, stop it (Ctrl+C) and run `npm.cmd run worker:task -- -Install` once: it then starts a minute after you sign in and again after a crash. Today's health panel starts with a Worker line, and a red alert shows if the worker stops responding without being stopped.
-- **Dashboard:** for daily use, run `npm run build` once after pulling, then `npm start`. Measured on the demo database: about 140 MB and no idle CPU, against about 800 MB for `npm run dev`. Use `npm run dev` only while changing code.
+- **Dashboard:** for daily use, run `npm start` (`npm run update` builds it). Measured on the demo database: about 140 MB and no idle CPU, against about 800 MB for `npm run dev`. Use `npm run dev` only while changing code.
+
+## Updating
+
+```powershell
+npm.cmd run update
+```
+
+It checks that updating is safe, stops the worker and the dashboard, backs up the database and checks the backup, gets the newest `main`, installs packages if they changed, builds, updates the database, and starts both again, the dashboard in a window of its own. It ends with "Done" only once the worker has stayed up and the dashboard answers. The worker needs its scheduled task first (`npm.cmd run worker:task -- -Install`).
+
+- **If it stops before the new code arrives,** your old version starts again.
+- **If it stops after that,** it says what failed, whether the database was changed, and where the backup is. Running it again picks up from there. It never restores a backup by itself.
+- **Ctrl+C** finishes the current step, then stops the same way.
+- Everything the steps printed is in `data/update.log`.
+
+It does every step that the sections below ask for after pulling a change, except one-time commands such as `npm run earnings -- --backfill`.
 
 ## If something looks wrong
 

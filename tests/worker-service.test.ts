@@ -103,7 +103,7 @@ describe("the startup script's options", () => {
     expect(required).toEqual(passed);
   });
 
-  it.each(["scripts/worker-service.ps1", "scripts/worker-task.ps1", "scripts/notify.ps1"])("%s has no default that uses $PSScriptRoot", (file) => {
+  it.each(["scripts/worker-service.ps1", "scripts/worker-task.ps1", "scripts/notify.ps1", "scripts/dashboard.ps1"])("%s has no default that uses $PSScriptRoot", (file) => {
     const parts = readFileSync(file, "utf8").split("$ErrorActionPreference = "); // the first line after the options
     expect(parts).toHaveLength(2);
     expect(parts[0]).not.toContain("$PSScriptRoot");

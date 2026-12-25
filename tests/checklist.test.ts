@@ -772,7 +772,8 @@ describe("checkExit (properties)", () => {
           }
         },
       ),
-      { numRuns: 3_000 },
+      // Enough that the few same-day sales never come up zero by luck (3,000 did, about 1 run in 170).
+      { numRuns: 9_000 },
     );
     expect(approved).toBeGreaterThan(50);
     expect(sameDaySales).toBeGreaterThan(0);
