@@ -12,26 +12,27 @@ export const symbolSchema = z
 
 const price = z.number().finite().positive();
 
+const candleShape = { symbol: symbolSchema, ts: z.date(), open: price, high: price, low: price, close: price, volume: z.number().finite().nonnegative() };
+type Prices = { open: number; high: number; low: number; close: number };
+const highIsHighest = (b: Prices) => b.high >= Math.max(b.open, b.close, b.low);
+const HIGH = { message: "high is below open, close, or low" };
+const lowIsLowest = (b: Prices) => b.low <= Math.min(b.open, b.close);
+const LOW = { message: "low is above open or close" };
+
 export const barSchema = z
-  .object({
-    symbol: symbolSchema,
-    interval: z.literal("day"),
-    ts: z.date(),
-    open: price,
-    high: price,
-    low: price,
-    close: price,
-    volume: z.number().finite().nonnegative(),
-  })
-  .refine((b) => b.high >= Math.max(b.open, b.close, b.low), {
-    message: "high is below open, close, or low",
-  })
-  .refine((b) => b.low <= Math.min(b.open, b.close), {
-    message: "low is above open or close",
-  })
+  .object({ ...candleShape, interval: z.literal("day") })
+  .refine(highIsHighest, HIGH)
+  .refine(lowIsLowest, LOW)
   .refine((b) => b.ts.getUTCHours() === 0 && b.ts.getUTCMinutes() === 0, {
     message: "daily bar must start at 00:00 UTC",
   });
+
+/** A 15-minute candle for the 1D chart. */
+export const quarterHourSchema = z
+  .object(candleShape)
+  .refine(highIsHighest, HIGH)
+  .refine(lowIsLowest, LOW)
+  .refine((b) => b.ts.getTime() % (15 * 60_000) === 0, { message: "candle doesn't start on a quarter hour" });
 
 export const quoteSchema = z
   .object({
@@ -117,6 +118,7 @@ export interface EarningsCalendar {
 }
 
 export type BarInput = z.infer<typeof barSchema>;
+export type QuarterHourInput = z.infer<typeof quarterHourSchema>;
 export type EarningsEventInput = z.infer<typeof earningsEventSchema>;
 export type QuoteInput = z.infer<typeof quoteSchema>;
 export type PositionInput = z.infer<typeof positionSchema>;
@@ -126,6 +128,13 @@ export type PortfolioInput = z.infer<typeof portfolioSchema>;
 export interface DateRange {
   from: Date;
   to: Date;
+}
+
+/** What came back for the 15-minute candles that went along with a quotes run. */
+export interface CandleAnswer {
+  candles: QuarterHourInput[];
+  /** Why some or all are missing, in plain words; empty when nothing went wrong. */
+  problems: string[];
 }
 
 /**
@@ -153,4 +162,12 @@ export interface MarketDataProvider {
    * without a per-call cost can leave this out.
    */
   combineNextQuotesWithPortfolio?(): void;
+  /**
+   * The next getQuotes call also asks for these symbols' 15-minute candles
+   * between two moments, in the same CLI run; null asks for none. It can't
+   * fail the quotes: whatever came back is in takeCandles.
+   */
+  candlesWithNextQuotes?(symbols: string[], window: DateRange | null): void;
+  /** What the last getQuotes call got for its candles, once; null when it asked for none or failed itself. */
+  takeCandles?(): CandleAnswer | null;
 }

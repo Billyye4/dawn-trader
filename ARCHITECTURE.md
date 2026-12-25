@@ -101,7 +101,7 @@ Ingest and the executor don't let a model decide anything. They use the **CLI br
      - `agent/hooks/gate.mjs`, a `PreToolUse` hook on every tool, allows a call only if it matches an unused planned call exactly, and denies everything else, including every non-Robinhood tool. It fails closed: any error blocks the call. Parallel calls claim plan slots with exclusive file creation, so no planned call can run twice.
      - `agent/hooks/record.mjs`, a `PostToolUse` hook on Robinhood tools, saves each raw `tool_response` to its own file. When the CLI has saved a large result to a file (it deletes these when the run ends), the recorder reads that file straight away, but only if it is the CLI's own file for that tool inside the Claude config folder.
 3. Dawn reads those files, validates them with zod, and ignores the model's reply. A result is accepted only if the gate claimed its call. A result the gate never saw means the hooks didn't load, and the whole run is discarded.
-4. If the model skipped a planned call, the missing calls get one more run on their own; anything still missing is an error.
+4. If the model skipped a planned call, the missing calls get one more run on their own; anything still missing is an error. A call marked `optional` is the exception: it goes last, is asked for once, and can't fail the run. If it hangs until the time limit, the run still counts when every required answer was already saved. Only the 15-minute candles use this.
 
 The bridge only accepts tools from the lists in `src/lib/broker/tools.ts`: read tools for ingest and the agent, and order tools for the phase 5 executor (still refused: today's executor only has a pretend broker, on a demo database).
 
@@ -325,6 +325,10 @@ On the day of purchase the exit checklist holds ordinary stop-outs and targets u
 - **Watchlist:** symbols, last price, day change, latest score.
 - **Chart:** candles with selectable interval, stop and target lines, markers where suggestions and fills happened. Daily and weekly candles are built (2026-12-23); weekly ones are joined from the stored daily bars (`weeklyCandles` in `src/lib/dashboard/markets.ts`), so they cost no extra fetch. A day's candle appears after the 8 AM ET fetch the next trading morning, when Robinhood has published it. The lines and markers aren't built.
 - **1D price line (built 2026-12-23, `src/lib/dashboard/day-line.ts`):** a stock's price through one trading day, from the quotes the worker already saves, so it adds no fetch: about one every 15 minutes in market hours and one an hour outside them. A trading day runs from 8 PM ET the evening before to 8 PM ET, as the broker's previous close does. The finished day stays on the chart until 4 AM ET, and a day without prices shows the last one that has some. The change is measured from the broker's previous close, like the figure under the price.
+- **1D candles (built 2026-12-24, `src/lib/ingest/candles.ts`, `src/lib/dashboard/day-candles.ts`):** 15-minute candles for regular market hours, shown by default on 1D, with the line one click away.
+  - **Fetching:** when quotes are due, the worker adds one optional history request to that run, covering every quoted stock from the open to the last finished quarter hour. It asks until the day's last candle is saved, so normally once after the close. A retry after a failed quotes run goes without it.
+  - **Saving:** a candle needs positive prices, a consistent high and low, a start on a quarter hour inside that day's market hours, and a stock Dawn asked for. Unfinished and gap-filling candles are skipped. Only new or changed ones are written, and a successful fetch removes those older than 7 days. The result gets its own `IngestRun` row (`candles`); the cost and tokens are in the quotes row, because it was the same run.
+  - **Reading:** only the 1D chart reads `IntradayBar`. `tests/candles-chart.test.ts` lists the files allowed to name it. A missing candle leaves a gap.
 - **Account chart (built 2026-12-23, `src/lib/dashboard/account-history.ts`):** the account value over 1D, 1W, 1M, YTD, 5Y or All, in market time, from the portfolio readings Dawn has stored. A span is measured from the last reading before it, so 1D matches the "today" figure. Up to a week shows every reading (at most 160 points), and longer spans show the last one of each day (at most 500).
   - The broker's tools give today's value only, so history starts with Dawn's first reading. Until a span is full it says "since" that date.
   - It shows dollars and no percentage. Dawn doesn't record deposits or withdrawals yet (`CashFlow` is planned), so a change isn't a return, and the text says so.
@@ -397,12 +401,13 @@ Prisma models, in `prisma/schema.prisma`.
 |---|---|
 | `Symbol` | `symbol`, `name`, `onWatchlist` |
 | `Bar` | `symbol`, `interval`, `ts`, `open`, `high`, `low`, `close`, `volume`, `fetchedAt` |
+| `IntradayBar` | `symbol`, `ts` (start of the 15 minutes), `open`, `high`, `low`, `close`, `volume`, `fetchedAt`. Regular market hours only, kept 7 days, read only by the 1D chart |
 | `Quote` | `symbol`, `ts`, `last`, `bid`, `ask`, `previousClose`, `fetchedAt` |
 | `PortfolioSnapshot` | `ts`, `accountValue`, `cash`, `buyingPower` |
 | `Position` | `snapshotId`, `symbol`, `quantity`, `avgCost` (empty while Robinhood is still reconciling), `marketValue` |
 | `ResearchEarnings` | `symbol`, `reportDate`, `timing`, `fiscalYear`, `fiscalQuarter`, `epsEstimate`, `epsActual`, `fetchedAt`. The research list's past results; nothing live reads them |
 | `ResearchEarningsWindow` | `group`, `fromDate`, `throughDate`, `rejected`, `fetchedAt`. Dates already fetched; the test refuses to run while any are missing |
-| `IngestRun` | `kind` (bars, quotes, portfolio, earnings, or a research or by-hand kind), `provider`, `startedAt`, `finishedAt`, `status`, `written`, `rejected`, `costUsd`, `inputTokens`, `cacheWriteTokens`, `cacheReadTokens`, `outputTokens` (empty when not reported), `detail` |
+| `IngestRun` | `kind` (bars, quotes, portfolio, candles, earnings, or a research or by-hand kind), `provider`, `startedAt`, `finishedAt`, `status`, `written`, `rejected`, `costUsd`, `inputTokens`, `cacheWriteTokens`, `cacheReadTokens`, `outputTokens` (empty when not reported), `detail` |
 | `PlanLimit` | `window` (five_hour or seven_day), `usedPct`, `resetsAt`, `readAt`. The newest reading of each limit on your Claude plan |
 | `MaintenanceRun` | `kind` (backup or verify), `startedAt`, `finishedAt`, `status`, `file`, `detail` |
 | `ScreenRun` | `id`, `ts`, `asOf`, `kind` (live or replay), `ruleSetVersion`, `validationVersion`, `config` (JSON), `cacheKey` (input fingerprint), `sourceIngestId`, `watchlistKey` |

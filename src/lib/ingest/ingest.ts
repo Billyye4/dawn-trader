@@ -22,10 +22,12 @@ import {
 
 // "research-bars" is history for the research list (src/lib/research/universe.ts).
 // It has its own kind so it never counts as the worker's scheduled bars run.
+// "candles" is the 1D chart's (candles.ts). It rides along with a quotes run,
+// so its cost is in that run's row.
 // "earnings-history" and "earnings-check" (npm run earnings) are apart from
 // "earnings" for the same reason: only that one refreshes the checklist's dates.
 // "research-earnings" is the research list's results (npm run research:earnings-fetch).
-export type IngestKind = "bars" | "quotes" | "portfolio" | "research-bars" | "earnings" | "earnings-history" | "earnings-check" | "research-earnings";
+export type IngestKind = "bars" | "quotes" | "portfolio" | "candles" | "research-bars" | "earnings" | "earnings-history" | "earnings-check" | "research-earnings";
 export type IngestStatus = "ok" | "partial" | "failed";
 
 export interface Rejection {

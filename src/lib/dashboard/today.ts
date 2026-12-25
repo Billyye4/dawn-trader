@@ -62,7 +62,7 @@ export async function accountSummary(db: PrismaClient, now: Date): Promise<Accou
 
 // ---- Activity ----
 
-export type ActivityKind = "bars" | "quotes" | "portfolio" | "research-bars" | "earnings" | "earnings-history" | "earnings-check" | "research-earnings" | "backup" | "verify";
+export type ActivityKind = "bars" | "quotes" | "portfolio" | "candles" | "research-bars" | "earnings" | "earnings-history" | "earnings-check" | "research-earnings" | "backup" | "verify";
 
 export interface ActivityItem {
   kind: ActivityKind;
@@ -89,6 +89,7 @@ const NOUN: Record<ActivityKind, string> = {
   quotes: "Quotes",
   portfolio: "Portfolio",
   bars: "Daily bars",
+  candles: "15-minute candles",
   "research-bars": "Research history",
   earnings: "Earnings calendar",
   "earnings-history": "Past earnings",
@@ -116,7 +117,7 @@ function describe(kind: ActivityKind, status: string, runs: RunRow[]): Pick<Acti
   if (status === "failed") return { title: `${NOUN[kind]} refresh failed`, detail: runs[0].detail };
   if (status === "running") return { title: `${NOUN[kind]} refreshing`, detail: null };
   if (kind === "earnings-check") return { title: `${NOUN[kind]} finished${times}`, detail: null };
-  const unit = kind === "bars" || kind === "research-bars" ? "bar" : kind === "quotes" ? "quote" : kind === "earnings" ? "report date" : kind === "earnings-history" || kind === "research-earnings" ? "report" : "snapshot";
+  const unit = kind === "bars" || kind === "research-bars" ? "bar" : kind === "quotes" ? "quote" : kind === "candles" ? "candle" : kind === "earnings" ? "report date" : kind === "earnings-history" || kind === "research-earnings" ? "report" : "snapshot";
   const parts = [`${written} ${unit}${written === 1 ? "" : "s"} saved`];
   if (rejected > 0) parts.push(`${rejected} rejected`);
   return { title: `${NOUN[kind]} refreshed${times}`, detail: parts.join(", ") };
@@ -151,8 +152,9 @@ export function groupActivity(runs: RunRow[], limit: number): ActivityItem[] {
 
 export async function recentActivity(db: PrismaClient, now: Date, limit = 10): Promise<ActivityItem[]> {
   const since = new Date(now.getTime() - 14 * DAY_MS);
+  // The chart's candles come with every quotes run, so they only get a row when something went wrong.
   const [ingest, maintenance] = await Promise.all([
-    db.ingestRun.findMany({ where: { startedAt: { gte: since, lte: now } }, orderBy: { startedAt: "desc" }, take: 400 }),
+    db.ingestRun.findMany({ where: { startedAt: { gte: since, lte: now }, NOT: { kind: "candles", status: "ok" } }, orderBy: { startedAt: "desc" }, take: 400 }),
     db.maintenanceRun.findMany({ where: { startedAt: { gte: since, lte: now } }, orderBy: { startedAt: "desc" }, take: 60 }),
   ]);
   return groupActivity([...ingest, ...maintenance], limit);
@@ -190,7 +192,8 @@ export async function health(db: PrismaClient, now: Date, worker?: WorkerState):
   const [quotes, quotesOk, any, backup, backupOk, verify, spend, orders, approvals] = await Promise.all([
     latest("quotes"),
     latestOk("quotes"),
-    db.ingestRun.findFirst({ where: { startedAt: { lte: now } }, orderBy: { startedAt: "desc" } }),
+    // Not the chart's candles: the quotes run they came with did get through.
+    db.ingestRun.findFirst({ where: { startedAt: { lte: now }, kind: { not: "candles" } }, orderBy: { startedAt: "desc" } }),
     latestMaint("backup"),
     latestMaint("backup", "ok"),
     latestMaint("verify"),
