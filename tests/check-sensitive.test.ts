@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -104,6 +104,157 @@ describe("real account data", () => {
   });
 });
 
+describe("a dollar figure in an old commit", () => {
+  // Made-up readings, one a day at noon. The figure appears on day 5.
+  const day = (d: number, h = 12) => Date.UTC(2030, 0, d, h);
+  const reading = (at: number, ...amounts: number[]): check.Reading => ({ source: "live.db", at, amounts });
+  const readings = [reading(day(1), 100.11), reading(day(3), 100.11), reading(day(5), 987.65), reading(day(6), 100.11)];
+  const after = (at: number | undefined, list = readings) => check.firstShownAfter("987.65", at, list);
+
+  it("came first when the account was read on both sides of the commit without it", () => {
+    expect(after(day(2))).toBe(true);
+  });
+
+  it("counts when the account showed it at or before the commit, even if it has changed since", () => {
+    expect(after(day(5))).toBe(false);
+    expect(after(day(5, 13))).toBe(false);
+    expect(after(day(9))).toBe(false);
+  });
+
+  it("counts when Dawn hadn't read the account before the commit", () => {
+    expect(after(day(1, 11))).toBe(false);
+    expect(after(day(1))).toBe(true); // read at that very moment, without it
+  });
+
+  it("counts when no reading falls between the commit and the figure", () => {
+    expect(after(day(4))).toBe(false);
+    expect(after(day(3))).toBe(false); // the reading at the commit's own moment isn't after it
+  });
+
+  it("doesn't call a reading in the commit's own second 'after', because git drops the fraction", () => {
+    const second = (ms: number) => [reading(day(1), 100.11), reading(day(2) + ms, 100.11), reading(day(5), 987.65)];
+    expect(after(day(2), second(999))).toBe(false);
+    expect(after(day(2), second(1000))).toBe(true);
+  });
+
+  it("counts when a date is missing or unreadable, on the commit or on a reading", () => {
+    expect(after(undefined)).toBe(false);
+    expect(after(NaN)).toBe(false);
+    expect(after(day(2), [...readings, reading(NaN, 987.65)])).toBe(false);
+    expect(after(day(2), [reading(NaN, 100.11), reading(day(3), 100.11), reading(day(5), 987.65)])).toBe(false);
+    expect(after(day(2), [reading(day(1), 100.11), reading(NaN, 100.11), reading(day(5), 987.65)])).toBe(false);
+    expect(after(day(2), [])).toBe(false);
+  });
+
+  it("doesn't depend on the order of the readings", () => {
+    expect(after(day(2), readings.toReversed())).toBe(true);
+    expect(after(day(5, 13), readings.toReversed())).toBe(false);
+  });
+
+  it("needs each database that holds the figure to show it by itself", () => {
+    const other = (at: number, amount: number): check.Reading => ({ source: "old.db", at, amounts: [amount] });
+    expect(after(day(2), [...readings, other(day(1), 987.65)])).toBe(false);
+    // Its own readings can't be borrowed from the other database.
+    expect(after(day(2), [...readings, other(day(6), 987.65)])).toBe(false);
+    expect(after(day(2), [...readings, other(day(1), 55.55)])).toBe(true);
+  });
+
+  const old = { ...line("costs $987.65 today", "tests/a.test.ts"), commit: "abc1234", at: day(2) };
+  const run = (input: Partial<Parameters<typeof check.findProblems>[0]>) => {
+    const skipped: { file: string; line: number; commit?: string }[] = [];
+    return { found: problems({ amounts: [100.11, 987.65], ...input, skipped }), skipped };
+  };
+
+  it("is reported as skipped with its commit, and never with the value", () => {
+    const { found, skipped } = run({ lines: [old], readings });
+    expect(found).toEqual([]);
+    expect(skipped).toEqual([{ file: "tests/a.test.ts", line: 1, commit: "abc1234" }]);
+  });
+
+  it("is still a problem without readings, which is how every other mode calls it", () => {
+    const { found, skipped } = run({ lines: [old] });
+    expect(found).toEqual([{ file: "tests/a.test.ts", line: 1, commit: "abc1234", why: "a dollar figure from your real portfolio (value hidden)" }]);
+    expect(skipped).toEqual([]);
+  });
+
+  it("is still a problem when the same line has a figure the account did show", () => {
+    const { found, skipped } = run({ lines: [{ ...old, text: "987.65 and 100.11" }], readings });
+    expect(found).toHaveLength(1);
+    expect(skipped).toEqual([]);
+  });
+
+  it("never excuses an account number, a credential or a personal detail on the same line", () => {
+    const text = `987.65 5QX19A7 ${fake.github} me@example.com`;
+    const { found } = run({ lines: [{ ...old, text }], readings, identifiers: ["5QX19A7"], personal: [{ term: "me@example.com", why: "your git email" }] });
+    expect(found.map((p) => p.why)).toEqual(["GitHub token", "your git email", "an identifier from your real Robinhood account (value hidden)"]);
+  });
+
+  it("adds the skipped count to the audit's last line, and nothing when there is none", () => {
+    expect(check.skippedNote("check-sensitive: OK (x).\n  Skipped 2 dollar figure(s) your account")).toContain("Skipped 2 old figure(s)");
+    expect(check.skippedNote("check-sensitive: OK (x).")).toBe("");
+  });
+
+  // The whole command, in a throwaway repository with made-up readings.
+  it("is skipped by --all only, and a figure the account had already shown still fails", { timeout: 60_000 }, () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "dawn-history-"));
+    const repo = path.join(dir, "repo");
+    const live = path.join(dir, "live.db");
+    const db = new DatabaseSync(live);
+    db.exec("CREATE TABLE PortfolioSnapshot (id INTEGER, ts TEXT, accountValue REAL, cash REAL, buyingPower REAL); CREATE TABLE Position (snapshotId INTEGER, avgCost REAL, marketValue REAL);");
+    [day(1), day(3), day(5)].forEach((at, i) => db.prepare("INSERT INTO PortfolioSnapshot VALUES (?, ?, ?, 20.02, 20.02)").run(i, new Date(at).toISOString(), i === 2 ? 987.65 : 100.11));
+    db.prepare("INSERT INTO Position VALUES (0, 33.33, 444.44)").run();
+    db.close();
+    const git = (args: string[], at = day(2)) =>
+      execFileSync("git", args, { cwd: repo, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_DATE: new Date(at).toISOString(), GIT_COMMITTER_DATE: new Date(at).toISOString() } }).trim();
+    const commit = (file: string, text: string, at: number) => {
+      writeFileSync(path.join(repo, file), text);
+      git(["add", file]);
+      git(["commit", "-q", "-m", file], at);
+      return git(["rev-parse", "--short", "HEAD"]);
+    };
+    const command = (args: string[], input = "") => {
+      const r = spawnSync(process.execPath, [path.resolve("scripts/check-sensitive.mjs"), ...args], { cwd: repo, encoding: "utf8", input, env: { ...process.env, DATABASE_URL: `file:${live}` } });
+      expect(r.stdout + r.stderr).not.toMatch(/987\.65|444\.44/);
+      return { code: r.status, out: r.stdout + r.stderr };
+    };
+    try {
+      mkdirSync(repo);
+      git(["init", "-q"]);
+      git(["config", "user.email", "test@example.invalid"]);
+      git(["config", "user.name", "Test"]);
+      commit("a.txt", "hello\n", day(1));
+      const early = commit("early.txt", "one\ncosts $987.65\n", day(2));
+
+      const clean = command(["--all"]);
+      expect(clean.code).toBe(0);
+      expect(clean.out).toContain("Skipped 1 dollar figure(s)");
+      expect(clean.out).toContain(`early.txt:2 (commit ${early})`);
+
+      // The same commit isn't excused on its way out.
+      expect(command(["--range", "HEAD~1..HEAD"]).code).toBe(1);
+      expect(command(["--pre-push"], `refs/heads/x ${git(["rev-parse", "HEAD"])} refs/heads/x ${git(["rev-parse", "HEAD~1"])}\n`).code).toBe(1);
+
+      // A position's figure from day 1, and the skipped figure written again on day 6.
+      const held = commit("held.txt", "worth 444.44\n", day(2));
+      const late = commit("late.txt", "costs $987.65\n", day(6));
+      const dirty = command(["--all"]);
+      expect(dirty.code).toBe(1);
+      expect(dirty.out).toContain("found 2 problem(s)");
+      expect(dirty.out).toContain(`held.txt:1 (commit ${held})  a dollar figure`);
+      expect(dirty.out).toContain(`late.txt:1 (commit ${late})  a dollar figure`);
+      expect(dirty.out).toContain(`early.txt:2 (commit ${early})`);
+
+      // Not committed yet: every figure counts.
+      writeFileSync(path.join(repo, "new.txt"), "costs $987.65\n");
+      expect(command(["--worktree"]).code).toBe(1);
+      git(["add", "new.txt"]);
+      expect(command([]).code).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+});
+
 describe("the live database, wherever DATABASE_URL puts it", () => {
   const dirs: string[] = [];
   afterAll(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -157,6 +308,30 @@ describe("the live database, wherever DATABASE_URL puts it", () => {
     expect(problems({ lines: [line("total: 9,876.54")], amounts }).length).toBe(1);
   });
 
+  it("gives each reading its time, with the figures of its own positions", () => {
+    const root = temp();
+    const file = path.join(root, "dawn.db");
+    const db = new DatabaseSync(file);
+    db.exec("CREATE TABLE PortfolioSnapshot (id TEXT, ts TEXT, accountValue REAL, cash REAL, buyingPower REAL); CREATE TABLE Position (snapshotId TEXT, avgCost REAL, marketValue REAL);");
+    db.exec("INSERT INTO PortfolioSnapshot VALUES ('a', '2030-01-01T12:00:00.500+00:00', 10.01, 20.02, 30.03), ('b', NULL, 40.04, 50.05, 60.06);");
+    db.exec("INSERT INTO Position VALUES ('a', 70.07, 80.08), ('gone', NULL, 90.09);");
+    db.close();
+    const { readings } = check.readLocalData(root, {});
+    expect(readings).toEqual([
+      { source: file, at: Date.UTC(2030, 0, 1, 12) + 500, amounts: [10.01, 20.02, 30.03, 70.07, 80.08] },
+      { source: file, at: NaN, amounts: [40.04, 50.05, 60.06] },
+      { source: file, at: NaN, amounts: [0, 90.09] }, // a position whose snapshot is missing has no date
+    ]);
+  });
+
+  it("still compares every figure when the database has no dates, and then skips nothing", () => {
+    const root = temp();
+    makeDb(path.join(root, "dawn.db"), 1234.56);
+    const { amounts, readings } = check.readLocalData(root, {});
+    expect(amounts).toEqual(expect.arrayContaining([1234.56, 444.44]));
+    expect(readings).toEqual([]);
+  });
+
   it("doesn't read the same database twice, and skips a demo database", () => {
     const root = temp();
     makeDb(path.join(root, "dawn.db"), 1234.56);
@@ -189,6 +364,15 @@ describe("git plumbing", () => {
     expect(check.addedLines(patch)).toEqual([
       { file: "src/a.ts", line: 10, text: "one" },
       { file: "src/a.ts", line: 11, text: "two" },
+    ]);
+  });
+
+  it("gives each line from history its commit and the later of the commit's two times", () => {
+    const patch = ["commit abc1234 100 90", "", "+++ b/a.txt", "@@ -0,0 +1,2 @@", "+one", "+commit def5678 1 1", "commit def5678 200 300", "+++ b/b.txt", "@@ -0,0 +1 @@", "+two"].join("\n");
+    expect(check.addedLines(patch)).toEqual([
+      { file: "a.txt", line: 1, text: "one", commit: "abc1234", at: 100_000 },
+      { file: "a.txt", line: 2, text: "commit def5678 1 1", commit: "abc1234", at: 100_000 }, // a file's text can't pose as a commit
+      { file: "b.txt", line: 1, text: "two", commit: "def5678", at: 300_000 },
     ]);
   });
 
