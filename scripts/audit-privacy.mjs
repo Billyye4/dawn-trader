@@ -110,7 +110,7 @@ try {
 report(!wiki, "wiki", wiki ? "exists; review its pages" : "none");
 
 // 4. Tracked files that must never be committed.
-const tracked = run("git", ["ls-files"]).split("\n").filter(Boolean);
+const tracked = run("git", ["ls-files", "-z"]).split("\u0000").filter(Boolean);
 const forbidden = findProblems({ files: tracked, lines: [] });
 report(forbidden.length === 0, "tracked files", forbidden.map((p) => `\n      ${p.file}  ${p.why}`).join("") || `${tracked.length} checked`);
 

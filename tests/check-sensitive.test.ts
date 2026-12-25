@@ -359,12 +359,109 @@ describe("git plumbing", () => {
       "+two",
       "+++ b/package-lock.json",
       "@@ -1 +1 @@",
+      "-old lock",
       "+lock",
     ].join("\n");
     expect(check.addedLines(patch)).toEqual([
       { file: "src/a.ts", line: 10, text: "one" },
       { file: "src/a.ts", line: 11, text: "two" },
     ]);
+  });
+
+  it("reads a file's own text as text, even when it looks like git's format", () => {
+    const own = ["++ b/package-lock.json", "++ /dev/null", "++ x", "@@ -9 +9 @@", "commit abc1234 1 1", "\\ odd", "-- a/x", "last"];
+    const patch = ["--- a/a.txt", "+++ b/a.txt", `@@ -3,2 +5,${own.length} @@ -1 +1 @@`, "--- a/old.txt", "-+++ b/old.txt", ...own.map((t) => `+${t}`), "@@ -20 +30 @@", "-x", "+y"].join("\n");
+    expect(check.addedLines(patch)).toEqual([...own.map((text, i) => ({ file: "a.txt", line: 5 + i, text })), { file: "a.txt", line: 30, text: "y" }]);
+  });
+
+  it("follows removals, unchanged lines and a missing final newline without losing its place", () => {
+    const gone = ["--- a/gone.txt", "+++ /dev/null", "@@ -1,2 +0,0 @@", "-a", "-b", "\\ No newline at end of file"];
+    const next = ["--- a/b.txt", "+++ b/b.txt", "@@ -1,2 +1,3 @@", "-one", "\\ No newline at end of file", "+uno", " same", "+dos", "\\ No newline at end of file"];
+    expect(check.addedLines([...gone, ...next].join("\n"))).toEqual([
+      { file: "b.txt", line: 1, text: "uno" },
+      { file: "b.txt", line: 3, text: "dos" },
+    ]);
+  });
+
+  it("stops, instead of passing, when git's output isn't what it says it is", () => {
+    const head = ["+++ b/a.txt", "@@ -0,0 +1,2 @@", "+one"];
+    expect(() => check.addedLines(head.join("\n"))).toThrow("nothing was checked");
+    expect(() => check.addedLines([...head, "odd", "+two"].join("\n"))).toThrow("nothing was checked");
+    expect(() => check.addedLines(["+++ b/a.txt", "@@ -5 +4,0 @@"].join("\n"))).toThrow("nothing was checked");
+    expect(() => check.addedLines(["+++ /dev/null", "@@ -0,0 +1 @@", "+one"].join("\n"))).toThrow("nothing was checked");
+    expect(check.addedLines(["+++ b/a.txt", "@@ -5 +4,0 @@", "-gone"].join("\n"))).toEqual([]);
+  });
+
+  it("reads UTF-16 text in a patch", () => {
+    const text = Buffer.from("secret\r\n", "utf16le").toString("utf8");
+    expect(check.addedLines(`+++ b/a.txt\n@@ -0,0 +1 @@\n+${text.split("\n")[0]}\n`)).toEqual([{ file: "a.txt", line: 1, text: "secret\r" }]);
+  });
+
+  // The whole command, in throwaway repositories.
+  const utf16 = (text: string, big = false) => (big ? Buffer.from(text, "utf16le").swap16() : Buffer.from(text, "utf16le"));
+  it.each<[string, string, Buffer | string, string]>([
+    ["UTF-16 text, as PowerShell writes it", "out.txt", utf16(`\ufeffhello\r\ntoken ${fake.github}\r\n`), "out.txt:2  GitHub token"],
+    ["UTF-16 text without a mark, the other way round", "out.txt", utf16(`token ${fake.github}`, true), "out.txt:1  GitHub token"],
+    ["a secret inside a binary file", "photo.bin", Buffer.concat([Buffer.from([0, 255, 0, 1, 10]), Buffer.from(` ${fake.github} `), Buffer.from([0, 200])]), "photo.bin:2  GitHub token"],
+    ["a database whose name has an accent", "caf\u00e9.db", "x\n", "caf\u00e9.db  database file"],
+    ["a key whose name has a space and an accent", "ma cl\u00e9.pem", "x\n", "ma cl\u00e9.pem  key or certificate"],
+  ])("blocks %s, before and after it's committed", { timeout: 60_000 }, (_, name, content, expected) => {
+    const repo = mkdtempSync(path.join(tmpdir(), "dawn-odd-"));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8", stdio: "pipe" }).trim();
+    const blocks = (args: string[], input = "") => {
+      const r = spawnSync(process.execPath, [path.resolve("scripts/check-sensitive.mjs"), ...args], { cwd: repo, encoding: "utf8", input, env: { ...process.env, DATABASE_URL: "" } });
+      expect(r.stderr.replace(/ \(commit \w+\)/, "")).toContain(expected);
+      expect(r.stdout + r.stderr).not.toContain(fake.github);
+      expect(r.status).toBe(1);
+    };
+    try {
+      git("init", "-q");
+      git("config", "user.email", "test@example.invalid");
+      git("config", "user.name", "Test");
+      git("commit", "-q", "--allow-empty", "-m", "first");
+      // Local settings that ask git to hide or rewrite the file must not work.
+      writeFileSync(path.join(repo, ".git", "info", "attributes"), "* -diff diff=hide\n");
+      git("config", "diff.hide.textconv", "echo hidden");
+      writeFileSync(path.join(repo, name), content);
+      blocks(["--worktree"]); // not added yet
+      git("add", "-A");
+      blocks(["--worktree"]);
+      blocks([]);
+      git("commit", "-q", "-m", "second");
+      blocks(["--pre-push"], `refs/heads/x ${git("rev-parse", "HEAD")} refs/heads/x ${git("rev-parse", "HEAD~1")}\n`);
+      blocks(["--all"]);
+    } finally {
+      rmSync(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it.each(["++ %s", "++ b/package-lock.json\n%s", "++ /dev/null\n%s"])("blocks a secret written as %j, at commit, push and in history", { timeout: 60_000 }, (text) => {
+    const repo = mkdtempSync(path.join(tmpdir(), "dawn-plus-"));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8", stdio: "pipe" }).trim();
+    const code = (args: string[], input = "") => {
+      const r = spawnSync(process.execPath, [path.resolve("scripts/check-sensitive.mjs"), ...args], { cwd: repo, encoding: "utf8", input, env: { ...process.env, DATABASE_URL: "" } });
+      expect(r.stdout + r.stderr).not.toContain(fake.github);
+      if (r.status === 1) expect(r.stderr).toContain("GitHub token");
+      return r.status;
+    };
+    try {
+      git("init", "-q");
+      git("config", "user.email", "test@example.invalid");
+      git("config", "user.name", "Test");
+      writeFileSync(path.join(repo, "a.txt"), "hello\n");
+      git("add", "a.txt");
+      git("commit", "-q", "-m", "first");
+      expect(code(["--all"])).toBe(0);
+      writeFileSync(path.join(repo, "a.txt"), `hello\n${text.replace("%s", fake.github)}\n`);
+      expect(code(["--worktree"])).toBe(1);
+      git("add", "a.txt");
+      expect(code([])).toBe(1);
+      git("commit", "-q", "-m", "second");
+      expect(code(["--pre-push"], `refs/heads/x ${git("rev-parse", "HEAD")} refs/heads/x ${git("rev-parse", "HEAD~1")}\n`)).toBe(1);
+      expect(code(["--all"])).toBe(1);
+    } finally {
+      rmSync(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   });
 
   it("gives each line from history its commit and the later of the commit's two times", () => {
@@ -376,14 +473,16 @@ describe("git plumbing", () => {
     ]);
   });
 
-  it("reads every line of a new file, skipping binaries and the lockfile", () => {
+  it("reads every line of a new file, binary or not, skipping the lockfile", () => {
     expect(check.fileLines("notes.md", "one\r\ntwo")).toEqual([
       { file: "notes.md", line: 1, text: "one" },
       { file: "notes.md", line: 2, text: "two" },
     ]);
     expect(check.fileLines("x.txt", "a\n")).toHaveLength(1);
     expect(check.fileLines("empty.txt", "")).toEqual([]);
-    expect(check.fileLines("image.png", "PNG\u0000data")).toEqual([]);
+    expect(check.fileLines("image.png", "PNG\u0000data")).toEqual([{ file: "image.png", line: 1, text: "PNGdata" }]);
+    const utf16 = Buffer.from("\ufeffone\r\ntwo\r\n", "utf16le").toString("utf8");
+    expect(check.fileLines("notes.txt", utf16).slice(0, 2).map((l: Line) => l.text.replace(/[^a-z]/g, ""))).toEqual(["one", "two"]);
     expect(check.fileLines("package-lock.json", "{}")).toEqual([]);
   });
 

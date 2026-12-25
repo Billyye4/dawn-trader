@@ -218,31 +218,65 @@ function git(args, input) {
   return execFileSync("git", args, { encoding: "utf8", maxBuffer: 1 << 30, input });
 }
 
-/** Every line of a new file, as added lines (binary files and the lockfile are skipped). */
+/**
+ * How every patch is asked for. `--text` because git calls a UTF-16 file (what
+ * PowerShell's > can write) binary, and would leave its lines out.
+ */
+const PATCH = ["-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text"];
+
+/** UTF-16 puts a zero byte beside every plain letter. Without them it reads like any text. */
+const plain = (text) => text.replaceAll("\u0000", "");
+
+/** File names from a git command run with -z, exactly as they are. Without it, git writes "caf\303\251.db", quotes included. */
+const names = (args) => git(args).split("\u0000").filter(Boolean);
+
+/** Every line of a new file, as added lines (the lockfile is skipped). */
 export function fileLines(file, text) {
-  if (file === "package-lock.json" || text.includes("\u0000")) return [];
-  const lines = text.split(/\r?\n/);
+  if (file === "package-lock.json") return [];
+  const lines = plain(text).split(/\r?\n/);
   if (lines.at(-1) === "") lines.pop(); // the final newline ends a line, it doesn't start one
   return lines.map((line, i) => ({ file, line: i + 1, text: line }));
 }
 
 /**
- * `git log --format` for `addedLines`: the commit, and when it was committed and
- * written. In a patch, every line of a file starts with + or -, never "commit ".
+ * `git log --format` for `addedLines`: the commit, and when it was committed and written.
  */
 export const COMMIT_LINE = "commit %h %ct %at";
+
+const UNREADABLE = "check-sensitive: can't read git's output, so nothing was checked";
 
 /**
  * Parses `git diff`/`git log -p` output (with -U0) into added lines, skipping the
  * lockfile. With COMMIT_LINE in the log, each line also carries its commit and
  * the later of the commit's two times.
+ *
+ * Each "@@" header says how many lines follow it. Those are always a file's own
+ * text, even when they look like git's: an added "++ b/x" shows as "+++ b/x".
  */
 export function addedLines(patch) {
   const lines = [];
   let file = null;
   let lineNo = 0;
+  let removed = 0; // lines still to come in this hunk
+  let added = 0;
   let from = {};
   for (const raw of patch.split("\n")) {
+    if (removed > 0 || added > 0) {
+      if (raw.startsWith("+")) {
+        if (file === null) throw new Error(UNREADABLE);
+        if (file !== "package-lock.json") lines.push({ file, line: lineNo, text: plain(raw.slice(1)), ...from });
+        lineNo++;
+        added--;
+      } else if (raw.startsWith("-")) removed--;
+      else if (raw.startsWith(" ")) {
+        // An unchanged line, which some git settings show even with -U0.
+        lineNo++;
+        added--;
+        removed--;
+      }
+      else if (!raw.startsWith("\\")) throw new Error(UNREADABLE); // "\ No newline at end of file"
+      continue;
+    }
     const commit = raw.match(/^commit ([0-9a-f]+) (\d+) (\d+)$/);
     if (commit) {
       from = { commit: commit[1], at: Math.max(Number(commit[2]), Number(commit[3])) * 1000 };
@@ -253,16 +287,14 @@ export function addedLines(patch) {
       file = raw === "+++ /dev/null" ? null : raw.slice(4).replace(/^b\//, "");
       continue;
     }
-    const hunk = raw.match(/^@@ -\S+ \+(\d+)/);
+    const hunk = raw.match(/^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
     if (hunk) {
-      lineNo = Number(hunk[1]);
-      continue;
-    }
-    if (raw.startsWith("+") && file && file !== "package-lock.json") {
-      lines.push({ file, line: lineNo, text: raw.slice(1), ...from });
-      lineNo++;
+      removed = Number(hunk[1] ?? 1);
+      lineNo = Number(hunk[2]);
+      added = Number(hunk[3] ?? 1);
     }
   }
+  if (removed > 0 || added > 0) throw new Error(UNREADABLE);
   return lines;
 }
 
@@ -387,9 +419,9 @@ export function pushRanges(stdin) {
 function collect(mode, arg, root) {
   if (mode === "worktree") {
     // Read-only: compares the working tree with HEAD and never touches the index.
-    const changed = git(["diff", "HEAD", "--name-only", "--diff-filter=ACMR"]).split("\n").filter(Boolean);
-    const untracked = git(["ls-files", "--others", "--exclude-standard"]).split("\n").filter(Boolean);
-    const lines = addedLines(git(["diff", "HEAD", "-U0", "--no-color", "--no-ext-diff"]));
+    const changed = names(["diff", "HEAD", "-z", "--name-only", "--diff-filter=ACMR"]);
+    const untracked = names(["ls-files", "-z", "--others", "--exclude-standard"]);
+    const lines = addedLines(git(["diff", "HEAD", ...PATCH]));
     for (const file of untracked) {
       const full = path.join(root, file);
       if (statSync(full).isFile()) lines.push(...fileLines(file, readFileSync(full, "utf8")));
@@ -398,8 +430,8 @@ function collect(mode, arg, root) {
   }
   if (mode === "staged") {
     return {
-      files: git(["diff", "--cached", "--name-only", "--diff-filter=ACMR"]).split("\n").filter(Boolean),
-      lines: addedLines(git(["diff", "--cached", "-U0", "--no-color", "--no-ext-diff"])),
+      files: names(["diff", "--cached", "-z", "--name-only", "--diff-filter=ACMR"]),
+      lines: addedLines(git(["diff", "--cached", ...PATCH])),
       what: "the staged changes",
     };
   }
@@ -407,9 +439,9 @@ function collect(mode, arg, root) {
   const files = new Set();
   const lines = [];
   for (const rev of revs) {
-    for (const f of git(["log", "--format=", "--name-only", "--diff-filter=ACMR", ...rev]).split("\n")) if (f) files.add(f);
+    for (const f of names(["log", "-z", "--format=", "--name-only", "--diff-filter=ACMR", ...rev])) files.add(f);
     // One at a time: spreading a whole history into one call can overflow the stack.
-    for (const l of addedLines(git(["log", "-p", "-U0", "--no-color", "--no-ext-diff", `--format=${COMMIT_LINE}`, ...rev]))) lines.push(l);
+    for (const l of addedLines(git(["log", "-p", ...PATCH, `--format=${COMMIT_LINE}`, ...rev]))) lines.push(l);
   }
   return { files: [...files], lines, what: mode === "all" ? "every commit in history" : "the commits being pushed" };
 }
