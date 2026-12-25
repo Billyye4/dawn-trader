@@ -47,7 +47,7 @@ Decided 2026-12-04, matching the original build.
 | Background jobs | Separate Node worker process (`worker/`) sharing the Prisma client |
 | UI components | shadcn/ui on Radix primitives (component source copied into `src/components/ui`), colored by the Dawn theme tokens |
 | Tables | Semantic HTML table for the phase 3 Screener; TanStack Table deferred until interactive sorting/filtering needs it |
-| Charts | TradingView Lightweight Charts; Recharts only if the stats page needs chart types it lacks |
+| Charts | TradingView Lightweight Charts, credited with a link under every chart and a notice in the README, as its license asks; Recharts only if the stats page needs chart types it lacks |
 | Validation | zod (agent output, API inputs) |
 | Tests | Vitest |
 | Agent engine | Claude CLI, headless |

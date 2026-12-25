@@ -231,6 +231,13 @@ Agent and Today show what the agent's picks would have made with a pretend $100 
 
 Settings > Cash reserve sets the cash kept back for your Claude subscription ($20 by default), its billing day, and how early Today reminds you to withdraw it. Dawn never moves money. Today also shows this billing cycle's earnings goal. After pulling this change, back up (`npm run backup`) and apply the new migration with `node node_modules/prisma/build/index.js migrate deploy`; until then, Today and Settings fail to load. The unknown-order check adds one more migration (`broker_orders`): after pulling it, back up and run the same command, or Today and the worker fail.
 
+## Credits
+
+The charts are drawn by TradingView Lightweight Charts™, used under the [Apache License 2.0](https://github.com/tradingview/lightweight-charts/blob/master/LICENSE). Its notice:
+
+> TradingView Lightweight Charts™
+> Copyright (c) 2025 TradingView, Inc. https://www.tradingview.com/
+
 ## Secrets
 
 Secrets go in `.env`, which Git ignores. `.env.example` lists every variable with no real values, and `src/lib/env.ts` validates them at startup.

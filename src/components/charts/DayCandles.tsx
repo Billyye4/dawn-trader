@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import type { Time } from "lightweight-charts";
 import type { DaySlot } from "@/lib/dashboard/spans";
 import { addCandles, type CandleRow } from "./candles";
+import { ChartCredit } from "./ChartCredit";
 import { dashedAt, keepInView, MARKET_CLOCK } from "./market-clock";
 import { dawnChart, followTheme } from "./theme";
 
@@ -36,6 +37,7 @@ export function DayCandles({ slots, label, base = null, clock = MARKET_CLOCK, cl
     <>
       <span ref={probe} aria-hidden="true" className="hidden" />
       <div ref={box} role="img" aria-label={label} className={`w-full ${className}`} />
+      <ChartCredit />
     </>
   );
 }
