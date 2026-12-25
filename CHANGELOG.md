@@ -68,6 +68,7 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ### Fixed
 
+- **Closing a window could stop the worker without a word.** The worker was meant to run hidden, but with Windows Terminal as the default it sat in an ordinary window titled "claude", and closing it ended the worker with nothing in the log and no alert. It now runs with no window at all. `npm run update` moves an existing scheduled task over by itself: `npm run worker:task -- -Start` updates a task from an older version before starting it.
 - Dropdown arrows sat against the edge of their rounded boxes. Picks and Screener now share one dropdown with an arrow that lines up with its text.
 - **`npm run backup` could skip the backup you asked for.** It made one copy a day, so if the nightly one already existed it saved nothing, and the backup before a migration could be most of a day old. It now always makes a fresh copy, `dawn-manual-<date>-<time>.db`. The newest 10 are kept, apart from the 30 nightly ones, and a copy made by hand never replaces or stands in for a nightly one.
 - **A stock held back for research could be added to the watchlist.** Nothing stopped you from adding one of the 75 test stocks (`TEST_V2`), which would have shown its prices and picks before a rule was ready to be checked on it. Markets and `npm run watchlist` now refuse them and say why; the other symbols in the same request still go in.
