@@ -175,9 +175,9 @@ export async function tick(
   const ready = due.filter(retryOk);
   // Quotes and the portfolio due together share one Claude CLI run.
   if (ready.includes("quotes") && ready.includes("portfolio")) provider.combineNextQuotesWithPortfolio?.();
-  // The 1D chart's candles go along with the quotes. After a failed quotes run
+  // The 1D and 1W charts' candles go along with the quotes. After a failed quotes run
   // the next try goes without them, in case they had something to do with it.
-  const candles = ready.includes("quotes") && !attempts.get("quotes")?.failures ? await candlesToAsk(db, now) : null;
+  const candles = ready.includes("quotes") && !attempts.get("quotes")?.failures ? await candlesToAsk(db, symbols, now) : null;
   if (ready.includes("quotes")) provider.candlesWithNextQuotes?.(symbols, candles);
   for (const kind of ready) {
     if (notConnected) {

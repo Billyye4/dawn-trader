@@ -11,7 +11,7 @@ export const DAY_KINDS = ["Candles", "Line"] as const;
 export type DayKind = (typeof DAY_KINDS)[number];
 
 const weekday = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
-const weekdayText = (time: string) => weekday.format(new Date(`${time}T00:00:00Z`));
+export const weekdayText = (time: string) => weekday.format(new Date(`${time}T00:00:00Z`));
 
 /** The day's change, or why there's nothing to show. */
 export function DayText({ day, slots }: { day: DayLine | null; slots: readonly DaySlot[] }) {

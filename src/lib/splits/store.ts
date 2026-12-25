@@ -60,6 +60,8 @@ export async function saveSplit(db: PrismaClient, symbol: string, ratio: Ratio, 
       if (same.length !== stored.length || same.some((p) => p.before !== p.after)) throw new NotNow();
       const price = { multiply: den / num };
       await tx.bar.updateMany({ where: { symbol }, data: { open: price, high: price, low: price, close: price, volume: { multiply: num / den } } });
+      // The charts' 15-minute candles are simply fetched again, on the new scale.
+      await tx.intradayBar.deleteMany({ where: { symbol } });
       // The last look compared a price with levels that no longer apply.
       await tx.exitCheck.updateMany({ where: { entry: { symbol } }, data: { lastCents: null, dueSince: null, rule: null, detail: null, updatedAt: now } });
     });

@@ -111,6 +111,21 @@ describe("saving a split", () => {
     expect(await loadSplits(db, ["TEST"])).toMatchObject([{ num: 2, den: 1, foundAt: NOW, proof: "prices" }]);
     expect((await storedCloses(db, "TEST")).every((b) => b.close === 10)).toBe(true);
   });
+  it("clears that stock's 15-minute candles, which are fetched again on the new scale, but only if the split is saved", async () => {
+    await addHistory(db, "TEST"); await addHistory(db, "OTHER");
+    for (const symbol of ["TEST", "OTHER"]) await db.intradayBar.create({ data: { symbol, ts: NOW, open: 20, high: 20, low: 20, close: 20, volume: 1, fetchedAt: NOW } });
+    const stored = await storedCloses(db, "TEST");
+    expect(await saveSplit(db, "TEST", TWO, "prices", stored.map((b) => ({ ...b, close: 21 })), NOW)).toBe(false);
+    expect(await db.intradayBar.count()).toBe(2);
+    // The database gives out right after the candles are cleared: everything is put back.
+    const failing = new Proxy(db, { get: (t, k) => k !== "$transaction" ? Reflect.get(t, k) : (work: (tx: unknown) => Promise<unknown>) => t.$transaction((tx) =>
+      work(new Proxy(tx, { get: (x, p) => (p === "exitCheck" ? { updateMany: () => Promise.reject(new Error("disk full")) } : Reflect.get(x, p)) }))) });
+    await expect(saveSplit(failing, "TEST", TWO, "prices", stored, NOW)).rejects.toThrow("disk full");
+    expect([await db.intradayBar.count(), await db.stockSplit.count()]).toEqual([2, 0]);
+    expect(await saveSplit(db, "TEST", TWO, "prices", stored, NOW)).toBe(true);
+    expect((await db.intradayBar.findMany()).map((c) => c.symbol)).toEqual(["OTHER"]);
+    await db.intradayBar.deleteMany();
+  });
   it("two processes at once save it once", async () => {
     await addHistory(db, "TEST");
     const stored = await storedCloses(db, "TEST");

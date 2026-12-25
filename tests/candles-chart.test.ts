@@ -10,11 +10,12 @@ import { afterAll, describe, expect, it } from "vitest";
 import { SymbolChart } from "@/app/markets/SymbolChart";
 import { addCandles } from "@/components/charts/candles";
 import { DayChart, type DayKind, DayText } from "@/components/charts/DayChart";
-import { keepInView } from "@/components/charts/market-clock";
+import { keepInView, WEEK_CLOCK } from "@/components/charts/market-clock";
+import { WeekChart, WeekText } from "@/components/charts/WeekChart";
 import type { ThemeColors } from "@/components/charts/theme";
-import { dayCandles } from "@/lib/dashboard/day-candles";
+import { dayCandles, weekCandles } from "@/lib/dashboard/day-candles";
 import { dayLine } from "@/lib/dashboard/day-line";
-import type { DayLine, DaySlot } from "@/lib/dashboard/spans";
+import type { DayLine, DaySlot, WeekCandles } from "@/lib/dashboard/spans";
 import { DEMO_SYMBOLS, seedDemo } from "@/lib/demo/seed";
 import { etToUtc } from "@/lib/worker/schedule";
 import { testDb } from "./helpers/db";
@@ -69,10 +70,41 @@ describe("the 1D chart", () => {
   });
 
   it("the page still opens on daily candles, with 1D one click away", () => {
-    const out = renderToStaticMarkup(createElement(SymbolChart, { symbol: "TESTA", day: line(), daySlots: slots, daily: [], weekly: [], weekUnfinished: false }));
+    const out = renderToStaticMarkup(createElement(SymbolChart, { symbol: "TESTA", day: line(), daySlots: slots, week: null, daily: [], weekly: [], weekUnfinished: false }));
     expect(out).toMatch(/aria-pressed="true"[^>]*>Daily</);
     expect(out).toMatch(/aria-pressed="false"[^>]*>1D</);
+    expect([...out.matchAll(/>(1D|1W|1M|3M|6M|1Y|All)</g)].map((m) => m[1])).toEqual(["1D", "1W", "1M", "3M", "6M", "1Y", "All"]);
     expect(out).not.toContain(">Line<");
+  });
+});
+
+describe("the 1W chart", () => {
+  const week = (over: Partial<WeekCandles> = {}): WeekCandles => ({
+    days: ["2026-12-18", "2026-12-21", "2026-12-22"], slots, previousClose: { day: "2026-12-17", value: 98 }, change: { amount: 4.5, fraction: 4.5 / 98 }, ...over,
+  });
+  const chart = (w: WeekCandles) => renderToStaticMarkup(createElement(WeekChart, { symbol: "TESTA", week: w }));
+  const text = (w: WeekCandles | null) => renderToStaticMarkup(createElement(WeekText, { week: w }));
+
+  it("says which days it shows, and where the change is measured from", () => {
+    expect(chart(week())).toContain('aria-label="TESTA 15-minute candles from Fri, Dec 18 to Tue, Dec 22, last close $102.50"');
+    expect(chart(week())).toContain("market hours, from Fri, Dec 18 to Tue, Dec 22.");
+    expect(chart(week())).toContain("The dashed line is the close on Thu, Dec 17, $98.00.");
+    expect(text(week())).toContain("+$4.50 · +4.59%");
+    expect(text(week())).toContain("since the close on Thu, Dec 17");
+  });
+
+  it("copes with no earlier close, a single day, and nothing saved yet", () => {
+    const alone = week({ days: ["2026-12-22"], previousClose: null });
+    expect(chart(alone)).toContain("market hours, on Tue, Dec 22.");
+    expect(chart(alone)).not.toContain("dashed line");
+    expect(text(alone)).toContain("since the open on Tue, Dec 22");
+    expect(text(null)).toContain("No 15-minute candles saved for the past week yet.");
+  });
+
+  it("names each day on the axis and leaves out the hours", () => {
+    const mark = WEEK_CLOCK.timeScale!.tickMarkFormatter! as (time: unknown, type: number, locale: string) => string | null;
+    const monday = Date.parse("2026-12-21T09:30:00Z") / 1000;
+    expect([mark(monday, 2, "en"), mark(monday, 3, "en"), mark("2026-12-21", 2, "en")]).toEqual(["Mon 21", "", null]);
   });
 });
 
@@ -117,7 +149,21 @@ describe("the demo", () => {
       }
       expect(new Set(drawn.map((c) => c.close)).size).toBeGreaterThan(5);
     }
-    expect(await demo.db.ingestRun.findMany({ where: { kind: "candles" } })).toMatchObject([{ status: "ok", provider: "demo", written: 18 * DEMO_SYMBOLS.length }]);
+    // And the four days before it, inside each day's made-up range.
+    for (const { symbol } of DEMO_SYMBOLS) {
+      const w = (await weekCandles(demo.db, symbol, now))!;
+      expect(w.days).toEqual(["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"]);
+      expect(w.slots.filter((s) => "open" in s)).toHaveLength(4 * 26 + 18);
+      expect(w.previousClose?.day).toBe("2026-11-27");
+      for (const [i, day] of w.days.slice(0, 4).entries()) {
+        const bar = (await demo.db.bar.findFirst({ where: { symbol, interval: "day", ts: new Date(day) } }))!;
+        const mine = w.slots.slice(i * 26, i * 26 + 26).flatMap((s) => ("open" in s ? [s] : []));
+        expect([mine[0].open, mine[25].close]).toEqual([bar.open, bar.close]);
+        expect(Math.max(...mine.map((c) => c.high))).toBeLessThan(bar.high * 1.003);
+        expect(Math.min(...mine.map((c) => c.low))).toBeGreaterThan(bar.low * 0.997);
+      }
+    }
+    expect(await demo.db.ingestRun.findMany({ where: { kind: "candles" } })).toMatchObject([{ status: "ok", provider: "demo", written: (4 * 26 + 18) * DEMO_SYMBOLS.length }]);
   });
 });
 
@@ -147,8 +193,8 @@ describe("the intraday_candles migration", () => {
 
 describe("who may read the 15-minute candles", () => {
   // Nothing that screens, scores, approves, orders or prompts the agent: 15 minutes must never pass for a day.
-  const ALLOWED = ["src/app/markets/page.tsx", "src/lib/dashboard/day-candles.ts", "src/lib/demo/seed.ts", "src/lib/ingest/candles.ts", "src/lib/worker/tick.ts"];
-  it("only the fetch that saves them, the 1D chart and the demo", () => {
+  const ALLOWED = ["src/app/markets/page.tsx", "src/lib/dashboard/day-candles.ts", "src/lib/demo/seed.ts", "src/lib/ingest/candles.ts", "src/lib/splits/store.ts", "src/lib/worker/tick.ts"];
+  it("only the fetch that saves them, the two charts, a split that clears them, and the demo", () => {
     const files = ["src", "worker", "scripts", "agent"].flatMap((root) => readdirSync(root, { recursive: true, encoding: "utf8" }).map((f) => path.posix.join(root, f.replaceAll("\\", "/"))))
       .filter((f) => /\.(ts|tsx|mjs|js)$/.test(f) && !f.startsWith("src/generated/"));
     expect(files.length).toBeGreaterThan(100);
@@ -156,7 +202,12 @@ describe("who may read the 15-minute candles", () => {
     expect(touching.sort()).toEqual(ALLOWED);
   });
 
+  it("the split code only ever deletes them", () => {
+    const uses = [...readFileSync("src/lib/splits/store.ts", "utf8").matchAll(/intradayBar\.(\w+)/g)].map((m) => m[1]);
+    expect(uses).toEqual(["deleteMany"]);
+  });
+
   it("the daily table still takes only daily candles", () => {
-    for (const f of ALLOWED) expect(readFileSync(f, "utf8"), f).not.toMatch(/\.bar\.(create|upsert|update)/);
+    for (const f of ALLOWED) if (f !== "src/lib/splits/store.ts") expect(readFileSync(f, "utf8"), f).not.toMatch(/\.bar\.(create|upsert|update)/); // that one rescales them
   });
 });

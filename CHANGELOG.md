@@ -54,9 +54,13 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 - **One command to update Dawn.** `npm run update` replaces the ten steps done by hand after each merge: it checks that updating is safe, stops the worker and dashboard, backs up the database and checks the backup, gets the new code, installs packages if they changed, builds, updates the database, starts both, and confirms they're running. If something fails before the new code arrives, it starts the old version again. After that it stops and says what failed and what state Dawn is in, and running it again picks up from there. It never restores a backup by itself, and only runs when you type it. `npm run worker:task -- -Start` and `-Install` now wait until the worker is up and stays up, and say so if it isn't: on 2026-12-24 a start that never took effect left the worker off for about 17 hours.
 - **15-minute candles on 1D.** A stock's 1D chart now shows real candles with volume for regular market hours: 26 on a full day, 14 when the market closes early. A Candles / Line switch keeps the old line, which also covers pre-market and after-hours. When a day has no candles saved, 1D shows the line and says so. The newest candle can be up to about 30 minutes behind.
   - The candles come with the price run the worker already makes in market hours, and once after the close, so there are no extra Claude runs. The request does add some tokens to those runs; how many hasn't been measured on a market day yet.
-  - Each request asks for the whole day so far, so candles missed while the PC slept fill in by themselves.
+  - Each request asks for the past week, so candles missed while the PC slept or the worker was stopped fill in by themselves.
   - The request is optional. If it's refused, skipped, garbled or times out, the prices, the account reading and the check for unknown orders still go through, and it isn't tried again until the next price run.
-  - Candles live in their own table, `IntradayBar`, for 7 days. A test checks that no screening, scoring, approval, order or agent code names it, so 15 minutes can't pass for a day. One migration, which adds that table and changes no existing row.
+  - Candles live in their own table, `IntradayBar`, for 14 days. A test checks that no screening, scoring, approval, order or agent code names it, so 15 minutes can't pass for a day. One migration, which adds that table and changes no existing row.
+- **A 1W button on a stock's chart.** It shows the past 5 trading days close up, in 15-minute candles with volume, with the change since the close before them. It isn't Weekly, which draws one candle for each week.
+  - It uses the same single request as 1D, so there are no extra Claude runs. While the market is closed, Dawn asks again only if a day or a stock is missing its candles, as when you've just added a stock.
+  - After a stock split, that stock's 15-minute candles are cleared and fetched again on the new scale.
+  - No migration and no new package.
 
 ### Changed
 
