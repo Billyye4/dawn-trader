@@ -7,7 +7,8 @@ import { checkPin } from "@/lib/security/pin";
 // is sent, and Dawn's own unfilled buys are cancelled (src/lib/execution/).
 // Refreshes, the unknown-order check and backups carry on, and so does selling
 // at a stop, at a target or on trading day 20, because that lowers risk. "Halt
-// everything" stops the selling too.
+// everything" stops Dawn's selling too. A stop held at the broker stays there
+// either way: taking it away would only leave the shares unprotected.
 //
 // Turning it on is immediate and needs no PIN. Turning it off needs the PIN,
 // every order Dawn didn't place marked as seen, and your answer about any order
@@ -34,7 +35,7 @@ export const SOURCE_TEXT: Record<SwitchSource | "unreadable", string> = {
 
 /** Whether Dawn still sells while the switch is on. Empty when it can't place orders at all. */
 export const exitsText = (s: Pick<KillSwitch, "exitsHalted">, canSell: boolean): string =>
-  !canSell ? "" : s.exitsHalted ? "Dawn doesn't sell at a stop, at a target or on day 20 either, so your stocks aren't protected." : "Dawn still sells at a stop, at a target or on day 20.";
+  !canSell ? "" : s.exitsHalted ? "Dawn doesn't sell at a stop, at a target or on day 20 either. A stop already held at the broker stays there and can still sell; stocks without one aren't protected." : "Dawn still sells at a stop, at a target or on day 20.";
 
 type Client = PrismaClient | Prisma.TransactionClient;
 

@@ -28,6 +28,8 @@ describe("the demo's prices", () => {
       const quote = await db.quote.findFirstOrThrow({ where: { symbol: "GRANIT" }, orderBy: { ts: "desc" } });
       const c = Math.round(quote.last * 100);
       await db.order.create({ data: { suggestionId: pick.id, key: "today", symbol: "GRANIT", side: "buy", quantity: 3, limitCents: c + 1, stopCents: Math.round(c * 0.96), targetCents: Math.round(c * 1.06), switchId: 0, status: "filled", filledQty: 3, avgFillPrice: quote.last, startedAt: NOW, cancelAfter: NOW, finishedAt: NOW } });
+      const { id: snapshotId } = await db.portfolioSnapshot.findFirstOrThrow({ orderBy: { ts: "desc" } });
+      await db.position.create({ data: { snapshotId, symbol: "GRANIT", quantity: 3, avgCost: quote.last, marketValue: quote.last * 3 } });
       const broker = makeOrderBroker(db, demo, await demoBehaviour(db, demo))!;
       const move = demoMarket(db, demo, NOW, (symbol, ratio) => broker.split(symbol, ratio));
       const timer = { at: null };
@@ -35,13 +37,17 @@ describe("the demo's prices", () => {
         const now = new Date(NOW.getTime() + s * 1000);
         vi.setSystemTime(now);
         await move(now);
-        await orderPass(db, broker, { clock: () => new Date(), ceilings: null, anyTime: true }, new Map(), timer);
+        await orderPass(db, broker, { clock: () => new Date(), ceilings: null, anyTime: true, heldEveryMs: 60_000 }, new Map(), timer);
         // The kill switch is on in the demo, which doesn't stop a sale.
         expect((await readKillSwitch(db)).on).toBe(true);
       }
       const sales = await db.order.findMany({ where: { side: "sell" }, orderBy: [{ symbol: "asc" }, { id: "asc" }] });
       expect(sales.map((o) => `${o.symbol} ${o.reason} ${o.attempt} ${o.status} ${o.filledQty}`)).toEqual([
-        "AURORA stop 1 cancelled 0", "AURORA stop 2 filled 12", "LANTRN target 1 cancelled 0", "LANTRN target 2 filled 6", "MERIDN time 1 cancelled 0", "MERIDN time 2 filled 2",
+        "AURORA stop 1 filled 12", // by the broker, without Dawn
+        "GRANIT stop 1 open 0", // at the severe level, because it was bought today
+        "HALCYN stop 1 cancelled 0", "HALCYN stop 2 open 0", // ended by the split, and placed again on the new scale
+        "LANTRN stop 1 cancelled 0", "LANTRN target 1 cancelled 0", "LANTRN target 2 filled 6", // cancelled before the shares were sold at the target
+        "MERIDN time 1 cancelled 0", "MERIDN time 2 filled 2",
       ]);
       const [split, left] = await openEntries(db);
       expect(split).toMatchObject({ entry: { symbol: "HALCYN", quantity: 3 }, remaining: 6, check: { rule: "crossed", dueSince: null }, splits: [{ num: 2, den: 1, proof: "prices" }] });
@@ -49,7 +55,9 @@ describe("the demo's prices", () => {
       expect(split.check!.lastCents!).toBeLessThan(split.entry.stopCents); // the price that would have sold it
       expect(left).toMatchObject({ entry: { symbol: "GRANIT" }, check: { rule: "sameDay", dueSince: null } });
       expect(left.check!.lastCents!).toBeLessThan(left.entry.stopCents);
-      expect((await latestPositions(db, new Date()))?.positions.map((p) => p.symbol)).toEqual(["ZENITH", "HALCYN"]); // ZENITH isn't Dawn's, so it stays
+      expect(left.stop!.limitCents).toBeLessThan(left.check!.lastCents!);
+      expect(split.stop).toMatchObject({ quantity: 6, limitCents: split.stopCents });
+      expect((await latestPositions(db, new Date()))?.positions.map((p) => p.symbol)).toEqual(["ZENITH", "HALCYN", "GRANIT"]); // ZENITH isn't Dawn's, so it stays
     } finally {
       vi.useRealTimers();
     }

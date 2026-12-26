@@ -16,6 +16,9 @@ type Client = PrismaClient | Prisma.TransactionClient;
 const DAY_MS = 24 * 60 * 60_000;
 const TEN_MINUTES_MS = 10 * 60_000;
 
+/** A stop the broker holds isn't an order under way: it only sells if the price falls. */
+export const NOT_A_HELD_STOP = { NOT: { type: "stop", status: "open" } } satisfies Prisma.OrderWhereInput;
+
 export interface OwnOrders {
   /** Orders started in the last 24 hours, whatever became of them, and any unfinished one. */
   last24h: number;
@@ -32,7 +35,7 @@ export interface OwnOrders {
 
 /** `readingAt` is when the account was read; `except` leaves out one suggestion's own order. */
 export async function ownOrders(db: Client, now: Date, readingAt: Date, dayStart: Date, except?: number): Promise<OwnOrders> {
-  const selling = await db.order.findMany({ where: { side: "sell", finishedAt: null }, select: { symbol: true } });
+  const selling = await db.order.findMany({ where: { side: "sell", finishedAt: null, ...NOT_A_HELD_STOP }, select: { symbol: true } });
   const rows = await db.order.findMany({
     where: {
       side: "buy",
@@ -70,7 +73,8 @@ export interface OwnSales {
 /** What Dawn's sales mean for the next buy. */
 export async function ownSales(db: Client, now: Date, dayStart: Date): Promise<OwnSales> {
   const rows = await db.order.findMany({
-    where: { side: "sell", filledQty: { gt: 0 }, startedAt: { gte: new Date(now.getTime() - 31 * DAY_MS) } }, include: { entry: true }, orderBy: { id: "asc" },
+    // By when it finished: a stop can be weeks old when it sells.
+    where: { side: "sell", filledQty: { gt: 0 }, OR: [{ finishedAt: null }, { finishedAt: { gte: new Date(now.getTime() - 31 * DAY_MS) } }] }, include: { entry: true }, orderBy: { id: "asc" },
   });
   const splits = rows.length === 0 ? [] : await loadSplits(db, rows.map((r) => r.symbol));
   // What a share cost, on the sale's scale: a split between them isn't a loss.
@@ -78,7 +82,8 @@ export async function ownSales(db: Client, now: Date, dayStart: Date): Promise<O
   const sales = rows.map((sale) => ({
     symbol: sale.symbol,
     at: sale.finishedAt ?? now,
-    // The broker's own price once it's known, else the least the sale can have got.
+    // The broker's own price once it's known, else the least a limit sale can have got. A stop has no least price:
+    // its trigger is the best guess there is.
     lossCents: sale.entry ? (cost(sale.entry, sale) - entryCents(sale)) * sale.filledQty : 0, // below zero for a gain
   }));
   const within = (days: number) => sales.filter((s) => s.lossCents > 0 && now.getTime() - s.at.getTime() < days * DAY_MS);

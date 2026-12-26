@@ -15,7 +15,10 @@ type Client = PrismaClient | Prisma.TransactionClient;
 export interface OpenEntry {
   /** The buy, as you approved it. Its prices and share count may be from before a split: use the ones below. */
   entry: Order;
+  /** Every order that sold or could sell its shares, stops at the broker included. */
   sales: Order[];
+  /** Its stop at the broker, from when it's written down until it's finished. Null when there's none. */
+  stop: Order | null;
   /** Whole shares bought and not sold yet, today. */
   remaining: number;
   /** The stop and target you approved, on today's scale. */
@@ -58,7 +61,7 @@ export async function openEntries(db: Client): Promise<OpenEntry[]> {
     if (remaining < 1) return [];
     const by = ratioSince(splits, entry.symbol, entry.startedAt);
     return [{
-      entry, sales, remaining, check: exitCheck, stopCents: priceAfter(entry.stopCents, by), targetCents: priceAfter(entry.targetCents, by), limitCents: priceAfter(entry.limitCents, by),
+      entry, sales, stop: sales.find((s) => s.type === "stop" && s.finishedAt === null) ?? null, remaining, check: exitCheck, stopCents: priceAfter(entry.stopCents, by), targetCents: priceAfter(entry.targetCents, by), limitCents: priceAfter(entry.limitCents, by),
       splits: splits.filter((s) => s.symbol === entry.symbol && s.foundAt > entry.startedAt),
     }];
   });

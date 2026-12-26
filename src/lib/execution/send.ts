@@ -7,6 +7,7 @@ import { recordOrders } from "@/lib/ingest/ingest";
 import { stopOnUnknownOrders, turnOn } from "@/lib/kill-switch";
 import { sessionLabel } from "@/lib/market-session";
 import { OLD_SCALE, readPast, splitAfter, storedCloses } from "@/lib/splits/store";
+import { NOT_A_HELD_STOP } from "./activity";
 import { freshSchema, type Fresh, type OrderBroker, type OrderToSend } from "./broker";
 import { checkPreview, Gone, MAX_READING_AGE_MS, MAX_SEND_MS, placeOnce, retryWaitMs, writeDown } from "./submit";
 
@@ -29,6 +30,8 @@ export interface SendOptions {
   ceilings: Ceilings | null;
   /** Send outside regular hours too. For the demo only. */
   anyTime?: boolean;
+  /** How often prices are read while the broker holds every stop (exits.ts). For the demo only. */
+  heldEveryMs?: number;
 }
 
 /** When each approval was last tried. In memory: a restart just tries again. */
@@ -77,6 +80,7 @@ async function sendOne(db: PrismaClient, broker: OrderBroker, { clock, ceilings 
   const readAt = clock();
   if (Math.abs(readAt.getTime() - portfolio.ts.getTime()) > MAX_READING_AGE_MS) return wait("stale", "The broker's account reading isn't current.");
   if (portfolio.tradeApprovals === undefined) return wait("tradeApprovals", "The broker's trade approvals setting couldn't be read.");
+  if (broker.holdsStops && portfolio.tradeApprovals) return wait("tradeApprovals", "Robinhood holds Dawn's orders until you approve them in its app. A stop would wait too, so the shares wouldn't be protected. Turn trade approvals off there first.");
   // The same reading may show an order Dawn didn't place. That stops everything.
   await recordOrders(db, portfolio.orders, readAt);
   await stopOnUnknownOrders(db, readAt);
@@ -121,7 +125,7 @@ async function sendOne(db: PrismaClient, broker: OrderBroker, { clock, ceilings 
   }, async (tx, created) => {
     const live = await liveApproval(tx, id, started, true);
     if (!live || live.switchId !== approval.switchId || live.quantity !== quantity || live.limitCents !== limitCents) throw new Gone();
-    if ((await tx.order.count({ where: { symbol, finishedAt: null, id: { not: created.id } } })) > 0) throw new Gone();
+    if ((await tx.order.count({ where: { symbol, finishedAt: null, id: { not: created.id }, ...NOT_A_HELD_STOP } })) > 0) throw new Gone();
     if (await splitAfter(tx, symbol, pick.createdAt)) throw new Gone();
   });
   // Ended or already sent in the meantime: either way there's nothing to do.

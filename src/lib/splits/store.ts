@@ -45,16 +45,20 @@ class NotNow extends Error {}
  * Saves a split and moves the stock's stored bars to the new scale, or does
  * neither. `stored` are the closes that proved it: if they aren't what's stored
  * any more, the other process saved this split first. Returns false then, and
- * while an order in this stock is unfinished, since nobody knows its scale.
+ * while an order in this stock is unfinished, since nobody knows its scale. A
+ * stop the broker still holds is marked to be cancelled, so the next try works
+ * and a new one takes its place on the new scale.
  */
 export async function saveSplit(db: PrismaClient, symbol: string, ratio: Ratio, proof: Proof, stored: readonly DayClose[], now: Date): Promise<boolean> {
   if (stored.length === 0) return false;
   const { num, den } = ratio;
+  let inTheWay = false;
   try {
     await db.$transaction(async (tx) => {
       // The write comes first, so it holds the database's write lock while the rest is read.
       await tx.stockSplit.create({ data: { symbol, num, den, foundAt: now, proof } });
-      if ((await tx.order.count({ where: { symbol, finishedAt: null } })) > 0) throw new NotNow();
+      inTheWay = (await tx.order.count({ where: { symbol, finishedAt: null } })) > 0;
+      if (inTheWay) throw new NotNow();
       const current = await tx.bar.findMany({ where: { symbol, interval: "day", ts: { in: stored.map((b) => b.ts) } }, select: { ts: true, close: true } });
       const same = pairUp(stored, current);
       if (same.length !== stored.length || same.some((p) => p.before !== p.after)) throw new NotNow();
@@ -66,10 +70,18 @@ export async function saveSplit(db: PrismaClient, symbol: string, ratio: Ratio, 
       await tx.exitCheck.updateMany({ where: { entry: { symbol } }, data: { lastCents: null, dueSince: null, rule: null, detail: null, updatedAt: now } });
     });
   } catch (error) {
-    if (error instanceof NotNow) return false;
-    throw error;
+    if (!(error instanceof NotNow)) throw error;
+    if (inTheWay) await endStops(db, symbol, now);
+    return false;
   }
   return true;
+}
+
+/** Marks a stock's stops to be cancelled by the order process, unless another order has to finish first. */
+async function endStops(db: PrismaClient, symbol: string, now: Date): Promise<void> {
+  const stops = { type: "stop", status: "open" };
+  if ((await db.order.count({ where: { symbol, finishedAt: null, NOT: stops } })) > 0) return;
+  await db.order.updateMany({ where: { symbol, ...stops, cancelReason: null }, data: { cancelReason: "This stock split.", cancelAt: now } });
 }
 
 /**
@@ -102,7 +114,7 @@ export interface AccountReading {
   last: number;
   closes: readonly DayClose[];
   positions: readonly { symbol: string; quantity: number }[];
-  orders: readonly { symbol: string; side: string; createdAt: Date; filledQuantity: number }[];
+  orders: readonly { brokerId?: string; symbol: string; side: string; createdAt: Date; filledQuantity: number }[];
 }
 
 /** A price this many times yesterday's close, with no split to explain it, might be a reverse split. The smallest is 1-for-2. */
@@ -125,7 +137,11 @@ export async function lookForSplit(db: Client, symbol: string, reading: AccountR
   const close = stored.at(-1)?.close;
   if (before && had > 0) {
     const scaled = sharesAfter(had, ratioSince(await loadSplits(db, [symbol]), symbol, before.ts));
-    const traded = reading.orders.filter((o) => o.symbol === symbol && o.createdAt >= before.ts && o.filledQuantity > 0);
+    // A stop can be placed days before it sells.
+    const soldSince = new Set((await db.order.findMany({
+      where: { symbol, type: "stop", startedAt: { lt: before.ts }, OR: [{ finishedAt: null }, { finishedAt: { gte: before.ts } }] }, select: { brokerId: true },
+    })).map((o) => o.brokerId));
+    const traded = reading.orders.filter((o) => o.symbol === symbol && o.filledQuantity > 0 && (o.createdAt >= before.ts || (o.brokerId !== undefined && soldSince.has(o.brokerId))));
     const expected = traded.reduce((sum, o) => sum + (o.side === "buy" ? 1 : -1) * o.filledQuantity, scaled);
     const has = reading.positions.filter((p) => p.symbol === symbol).reduce((sum, p) => sum + p.quantity, 0);
     if (Math.abs(has - expected) > 1e-6 * Math.max(1, expected)) {

@@ -7,7 +7,7 @@ import type { OrderInput } from "@/lib/ingest/types";
 // neither, so the unknown-order check stops everything instead of guessing.
 
 type Client = PrismaClient | Prisma.TransactionClient;
-export type AccountOrder = OrderInput & { limitCents?: number | null };
+export type AccountOrder = OrderInput & { limitCents?: number | null; stopCents?: number | null };
 
 /** The broker's clock may be a little behind this PC's. */
 export const CLOCK_SLACK_MS = 60_000;
@@ -20,13 +20,19 @@ export function brokerOrderRow(o: AccountOrder, now: Date, placedByDawn = false)
   };
 }
 
-type Sent = Pick<Order, "symbol" | "side" | "quantity" | "limitCents" | "startedAt">;
+type Sent = Pick<Order, "symbol" | "side" | "type" | "quantity" | "limitCents" | "startedAt">;
+
+/** Whether an order's prices, as read, could be this order's. A price that wasn't read rules nothing out. */
+export function samePrices(sent: Pick<Order, "type" | "limitCents">, seen: { limitCents?: number | null; stopCents?: number | null }): boolean {
+  // A stop has only a stop price, and a limit order only a limit, so the other one gives away a different order.
+  const [own, other] = sent.type === "stop" ? [seen.stopCents, seen.limitCents] : [seen.limitCents, seen.stopCents];
+  return (own ?? sent.limitCents) === sent.limitCents && (other ?? null) === null;
+}
 
 /** Whether an order in the account could be this one of Dawn's. */
 export function couldBe(sent: Sent, seen: AccountOrder): boolean {
   return seen.symbol === sent.symbol && seen.side === sent.side && seen.quantity === sent.quantity
-    // A price that wasn't read rules nothing out.
-    && (seen.limitCents === undefined || seen.limitCents === null || seen.limitCents === sent.limitCents)
+    && samePrices(sent, seen)
     // You don't trade by hand in this account, so an order marked as yours alone isn't Dawn's.
     && seen.agentInitiated !== false
     && seen.createdAt.getTime() >= sent.startedAt.getTime() - CLOCK_SLACK_MS;

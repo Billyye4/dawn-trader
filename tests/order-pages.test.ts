@@ -213,8 +213,16 @@ describe("the words for a sale", () => {
   });
 
   const state = { canSell: true, halted: false, marketOpen: true };
+  const stop = (over: Partial<Order> = {}) => sale({ type: "stop", limitCents: 1900, ...over });
+  it("name a stop and say how it's doing", () => {
+    expect(orderTitle(stop({ quantity: 4, symbol: "TEST", attempt: 2 }))).toBe("Stop: sell 4 TEST if the price falls to $19.00");
+    expect(orderStatus(stop(), NOW)).toBe("Held at the broker");
+    expect(orderStatus(stop({ cancelReason: "Moving the stop." }), NOW)).toBe("Cancelling");
+    expect(orderStatus(stop({ filledQty: 1, quantity: 4 }), NOW)).toBe("Selling, 1 of 4 filled");
+    expect(orderStatus(stop({ status: "filled", filledQty: 4, quantity: 4 }), NOW)).toBe("Filled");
+  });
   const open = (check: object | null = {}, sales: Order[] = [], startedAt = new Date("2026-12-30T17:30:00Z")) => ({
-    entry: { stopCents: 1, targetCents: 2, startedAt }, sales, remaining: 4, stopCents: 1900, targetCents: 2150, splits: [],
+    entry: { stopCents: 1, targetCents: 2, startedAt }, sales, stop: sales.find((s) => s.type === "stop" && !s.finishedAt) ?? null, remaining: 4, stopCents: 1900, targetCents: 2150, splits: [],
     check: check && { checkedAt: NOW, lastCents: 2000, dueSince: null, rule: "crossed", detail: null, ...check },
   }) as unknown as OpenEntry;
   it.each([
@@ -230,6 +238,17 @@ describe("the words for a sale", () => {
     ["halted", open({ dueSince: NOW }), { ...state, halted: true }, "Not protected: you halted everything.", true],
     ["closed", open(), { ...state, marketOpen: false }, "Checked again when the market opens.", false],
     ["overdue at the close", open({ dueSince: NOW }), { ...state, marketOpen: false }, "Should be sold. Dawn tries again when the market opens.", true],
+    ["a stop at the broker", open({}, [stop()]), state, "A stop at $19.00 is held at the broker, so it works even while Dawn is off. Dawn sells at $21.50 or above, or near the close on Jan 28 (day 20).", false],
+    ["a stop on the day it was bought", open({ rule: "sameDay", detail: "It waits." }, [stop({ limitCents: 1800 })]), state, "It waits. A stop at $18.00 is held at the broker, so it works even while Dawn is off.", false],
+    ["a stop while the market is closed", open({}, [stop()]), { ...state, marketOpen: false }, "A stop at $19.00 is held at the broker. It sells only while the market is open.", false],
+    ["a stop while halted", open({}, [stop()]), { ...state, halted: true }, "You halted everything, so Dawn sells nothing. A stop at $19.00 is held at the broker, so it works even while Dawn is off.", true],
+    ["a stop and a price nobody could read", open({ rule: "quote", detail: "The price is old." }, [stop()]), state, "The price is old. A stop at $19.00 is held at the broker, so it works even while Dawn is off.", true],
+    ["no stop where there should be one", open({ rule: "no-stop", detail: "No stop is held." }), state, "No stop is held.", true],
+    ["a stop the broker should be selling", open({ rule: "broker-sells", dueSince: NOW, detail: "The broker should be selling." }, [stop()]), state, "Should be sold. The broker should be selling.", true],
+    ["a stop being cancelled isn't held", open({ rule: "no-stop", detail: "The old one goes first." }, [stop({ cancelReason: "Moving the stop." })]), state, "The old one goes first.", true],
+    ["a lost stop", open({}, [stop({ status: "unknown", looks: 3, startedAt: later(-5 * MINUTE) })]), state, "Not protected: Dawn lost track of its stop and needs your answer below.", true],
+    ["a stop that isn't in the account", open({}, [stop({ problem: "It's gone.", looks: 3 })]), state, "Maybe not protected. It's gone.", true],
+    ["selling after its stop was cancelled", open({ dueSince: NOW }, [stop({ status: "cancelled", finishedAt: NOW }), sale()]), state, "Selling now.", false],
     ["no broker", open(), { ...state, canSell: false }, "Dawn can't place orders here, so it won't sell.", true],
   ] as const)("%s", (_, entry, s, text, warn) => {
     expect(exitStatus(entry, NOW, s)).toEqual({ text, warn });

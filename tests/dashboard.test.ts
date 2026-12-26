@@ -261,14 +261,14 @@ describe("demo seed", () => {
     expect(h.checks.find((c) => c.name === "Broker")?.text).toMatch(/^Generated prices/);
     expect(await db.ingestRun.count({ where: { status: { not: "ok" } } })).toBe(0);
     // One made-up order Dawn didn't place, so the demo shows the alert, and the
-    // approvals setting reads as on.
+    // approvals setting reads as off.
     const orders = await unexpectedOrders(db);
     expect(orders.total).toBe(1);
     expect(orders.orders[0]).toMatchObject({ symbol: "KESTRL", side: "buy", quantity: 4 });
     // It turned the kill switch on, as a real one would.
     expect(await readKillSwitch(db)).toMatchObject({ on: true, source: "unknown-order" });
     expect(DEMO_SYMBOLS.map((s) => s.symbol)).toContain(orders.orders[0].symbol);
-    expect(h.checks.find((c) => c.name === "Orders")).toMatchObject({ ok: false, text: expect.stringContaining("trade approvals are on") });
+    expect(h.checks.find((c) => c.name === "Orders")).toMatchObject({ ok: false, text: expect.stringContaining("trade approvals are off") });
     // One research pick waits for a practice answer; the two gated samples wait behind the kill switch,
     // and can be approved once that's off.
     const ceilings = { maxOrderCents: 10_000, maxDailyOrderCents: 30_000 };

@@ -3,7 +3,7 @@
 
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { orderReadingSchema, placedSchema, previewDifference, type OrderToSend } from "@/lib/execution/broker";
+import { orderReadingSchema, placedSchema, previewDifference, previewSchema, type OrderToSend } from "@/lib/execution/broker";
 import { brokerMeaning, canFollow, isFinished, isOrderStatus, ORDER_STATUSES, step, type OrderStatus, type Progress } from "@/lib/execution/state";
 import { canSendOrders, makeOrderBroker } from "@/lib/execution/make-broker";
 import { retryWaitMs } from "@/lib/execution/submit";
@@ -83,9 +83,21 @@ describe("a new reading", () => {
 describe("the broker's answers", () => {
   const order: OrderToSend = { key: "k", symbol: "TEST", side: "buy", type: "limit", quantity: 4, limitCents: 2001 };
   it.each([["symbol", "OTHR", "stock"], ["side", "sell", "side"], ["type", "market", "order type"], ["quantity", 5, "number of shares"], ["limitCents", 2002, "price"]])("a preview with a different %s is noticed", (field, value, named) => {
-    const same = { symbol: "TEST", side: "buy", type: "limit", quantity: 4, limitCents: 2001 };
+    const same = { symbol: "TEST", side: "buy", type: "limit", quantity: 4, limitCents: 2001, stopCents: null };
     expect(previewDifference(order, same)).toBeNull();
     expect(previewDifference(order, { ...same, [field]: value })).toBe(named);
+  });
+  it("a stop and a limit order are never taken for each other", () => {
+    const stop: OrderToSend = { key: "k", symbol: "TEST", side: "sell", type: "stop", quantity: 4, stopCents: 1900 };
+    const same = { symbol: "TEST", side: "sell", type: "stop", quantity: 4, limitCents: null, stopCents: 1900 };
+    expect(previewDifference(stop, same)).toBeNull();
+    expect(previewDifference(stop, { ...same, stopCents: 1901 })).toBe("stop price");
+    expect(previewDifference(stop, { ...same, stopCents: null })).toBe("stop price");
+    expect(previewDifference(stop, { ...same, limitCents: 1880 })).toBe("price"); // a stop limit order, which may never sell
+    expect(previewDifference(stop, { ...same, type: "limit" })).toBe("order type");
+    expect(previewDifference(order, { ...same, side: "buy", type: "limit", limitCents: 2001 })).toBe("stop price");
+    // An answer that leaves the stop price out reads as having none.
+    expect(previewDifference(stop, previewSchema.parse({ symbol: "TEST", side: "sell", type: "stop", quantity: 4, limitCents: null }))).toBe("stop price");
   });
   it.each([[{ kind: "accepted" }], [{ kind: "accepted", brokerId: "" }], [{ kind: "maybe" }], [null], ["ok"], [{}]])("%j isn't an answer", (raw) => {
     expect(placedSchema.safeParse(raw).success).toBe(false);

@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
+import { etDate } from "@/lib/et-date";
 import { getReserve } from "@/lib/reserve";
 import { checkEntry, dollars, ENTRY_RULES, type EarningsKnowledge, type EntryResult, type EntryRule, type EntryState } from "./checklist";
 import { DAY_TRADE_WEEKDAYS, dayTradeActivity, type OrderRow } from "./day-trades";
@@ -204,13 +205,28 @@ export async function loadEarnings(db: Client, symbols: readonly string[]): Prom
 /**
  * The order history the day-trade rule needs: from the window before the
  * earliest suggestion on. Seven weekdays never span more than 11 calendar days.
+ *
+ * A stop Dawn left at the broker is a sale only once it sells, which can be
+ * weeks after it was placed. It then counts on both days: Dawn may only have
+ * noticed the next morning, and counting too many day trades is the safe side.
  */
 export async function loadOrders(db: Client, suggestions: readonly { priceObservedAt: Date }[]): Promise<OrderRow[]> {
   if (suggestions.length === 0) return [];
   const earliest = Math.min(...suggestions.map((s) => s.priceObservedAt.getTime()));
   const lookbackDays = Math.ceil((DAY_TRADE_WEEKDAYS * 7) / 5) + 2;
-  return db.brokerOrder.findMany({
-    where: { createdAt: { gte: new Date(earliest - lookbackDays * 24 * 60 * 60_000) } },
-    select: { symbol: true, side: true, state: true, createdAt: true },
-  });
+  const from = new Date(earliest - lookbackDays * 24 * 60 * 60_000);
+  const [orders, stops] = await Promise.all([
+    db.brokerOrder.findMany({ where: { createdAt: { gte: from } }, select: { brokerId: true, symbol: true, side: true, state: true, createdAt: true } }),
+    db.order.findMany({
+      where: { type: "stop", brokerId: { not: null }, OR: [{ startedAt: { gte: from } }, { finishedAt: { gte: from } }, { finishedAt: null }] },
+      select: { brokerId: true, symbol: true, filledQty: true, finishedAt: true, lastLookAt: true, startedAt: true },
+    }),
+  ]);
+  const unsold = new Set(stops.filter((s) => s.filledQty === 0).map((s) => s.brokerId));
+  const rows = orders.filter((o) => !unsold.has(o.brokerId)).map(({ symbol, side, state, createdAt }) => ({ symbol, side, state, createdAt }));
+  for (const s of stops) {
+    const soldAt = s.finishedAt ?? s.lastLookAt ?? s.startedAt;
+    if (s.filledQty > 0 && soldAt >= from && etDate(soldAt) !== etDate(s.startedAt)) rows.push({ symbol: s.symbol, side: "sell", state: "filled", createdAt: soldAt });
+  }
+  return rows;
 }

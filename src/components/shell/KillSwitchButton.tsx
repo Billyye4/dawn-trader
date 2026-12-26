@@ -86,8 +86,8 @@ export function KillSwitchButton({ on, halted, canSell, detail, exits }: { on: b
           <details className="mt-4 border-t border-muted-foreground/15 pt-3">
             <summary className="cursor-pointer text-muted-foreground">Halt everything</summary>
             <p className="mt-2 leading-relaxed">
-              This also stops selling at a stop, at a target or on day 20, and cancels a sale that&apos;s still open. <strong className="font-medium text-loss">Your stocks aren&apos;t protected until
-              you turn it off with your PIN.</strong>
+              This also stops selling at a stop, at a target or on day 20, and cancels a sale that&apos;s still open. A stop already held at the broker stays there and can still sell.{" "}
+              <strong className="font-medium text-loss">Stocks without one aren&apos;t protected until you turn this off with your PIN.</strong>
             </p>
             <form action={haltAction} className="mt-3">
               <button

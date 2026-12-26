@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@/generated/prisma/client";
 import { approve } from "@/lib/approvals/store";
-import type { OrderBroker } from "@/lib/execution/broker";
+import type { OrderBroker, OrderToSend } from "@/lib/execution/broker";
 import type { ExitTimer } from "@/lib/execution/exits";
 import { orderPass } from "@/lib/execution/loop";
 import { PretendBroker, type Behaviour } from "@/lib/execution/pretend-broker";
@@ -10,12 +10,12 @@ import { addHistory, CEILINGS, HISTORY, NOW, ORDER, PIN } from "./picks";
 export const SECOND = 1000;
 export const MINUTE = 60 * SECOND;
 
-/** A clock, a price and an account the test can change, with a pretend broker on them. */
-export function market(behave: (order: { symbol: string }) => Behaviour = () => ({})) {
+/** A clock, a price and an account the test can change, with a pretend broker on them. With `stops`, it holds stops for Dawn. */
+export function market(behave: (order: OrderToSend) => Behaviour = () => ({}), { stops = false } = {}) {
   const m = {
     now: NOW,
     quote: { last: 20, bid: 19.99 as number | null, ask: 20.01 as number | null, previousClose: 20 as number | null },
-    account: { accountValue: 1000, cash: 500, buyingPower: 500, positions: [] as { symbol: string; quantity: number; avgCost: number | null; marketValue: number }[], tradeApprovals: true as boolean | undefined },
+    account: { accountValue: 1000, cash: 500, buyingPower: 500, positions: [] as { symbol: string; quantity: number; avgCost: number | null; marketValue: number }[], tradeApprovals: !stops as boolean | undefined },
     /** Daily closes as the broker gives them, before any split it's told about. */
     closes: HISTORY,
     /** Prices for single stocks; the rest get `quote`. */
@@ -25,7 +25,7 @@ export function market(behave: (order: { symbol: string }) => Behaviour = () => 
     timer: { at: null } as ExitTimer,
     pass: (_ms?: number) => { m.now = new Date(m.now.getTime() + (_ms ?? 0)); },
   };
-  const broker = new PretendBroker({ clock: () => m.now, quote: async (symbol) => m.quotes[symbol] ?? m.quote, account: async () => m.account, closes: async () => m.closes, behave: (o) => m.behave(o) });
+  const broker = new PretendBroker({ clock: () => m.now, quote: async (symbol) => m.quotes[symbol] ?? m.quote, account: async () => m.account, closes: async () => m.closes, behave: (o) => m.behave(o), holdsStops: stops });
   const options = { clock: () => m.now, ceilings: CEILINGS as typeof CEILINGS | null, anyTime: false };
   return { ...m, m, broker, options, run: (db: PrismaClient, using: OrderBroker = broker) => orderPass(db, using, options, m.tries, m.timer) };
 }

@@ -111,8 +111,9 @@ export class DemoProvider extends FakeProvider {
       return { symbol, quantity, avgCost: basis.close, marketValue: round2(last.close * quantity) };
     });
     const invested = positions.reduce((n, p) => n + p.marketValue, 0);
-    // Robinhood's trade approvals stay on until phase 5 (docs/research/unattended-orders.md).
-    return { ts: now, accountValue: round2(CASH + invested), cash: CASH, buyingPower: CASH, positions, orders: [], tradeApprovals: true };
+    // Off, or a stop would wait for a tap and Dawn wouldn't buy (send.ts). On your real account it stays on until
+    // Dawn can place real orders (docs/research/unattended-orders.md).
+    return { ts: now, accountValue: round2(CASH + invested), cash: CASH, buyingPower: CASH, positions, orders: [], tradeApprovals: false };
   }
 }
 

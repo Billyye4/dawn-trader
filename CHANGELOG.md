@@ -61,6 +61,13 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
   - It uses the same single request as 1D, so there are no extra Claude runs. While the market is closed, Dawn asks again only if a day or a stock is missing its candles, as when you've just added a stock.
   - After a stock split, that stock's 15-minute candles are cleared and fetched again on the new scale.
   - No migration and no new package.
+- **Stops held at the broker, with a pretend broker only.** Until now a stop worked only while your PC was on, because Dawn watched the price itself. Now each buy gets a stop at the broker as soon as it finishes: at the severe level on the day of purchase, so an ordinary dip isn't a day trade, and at the stop you approved from the next open. When the price reaches it, the broker sells at the best price there is.
+  - The same shares are never offered twice. Before Dawn sells at a target or on day 20, it cancels the stop, waits until the broker shows it's gone, and checks the price and account again. The database refuses a second unfinished sale of the same buy.
+  - If the broker refuses or ends a stop, Positions says so, a Windows alert follows after 5 minutes, and Dawn checks the price every minute and sells by itself. A stop with no clear answer is looked for and never sent again. If one can't be found, the kill switch turns on and Dawn doesn't sell those shares, since the stop may still sell them.
+  - Prices are read every 15 minutes while every stop is held, and every minute near a target or without a stop.
+  - The kill switch and "Halt everything" leave these stops in place, and the menu now says so.
+  - A stop counts as a sale only once it sells. The loss and wash-sale rules count from the day Dawn sees it. The day-trade rule counts that day and the day the stop was placed, which can only count too many.
+  - In the demo, AURORA is now sold by its stop, and the demo account has Robinhood's trade approvals off. **Nothing can place a real order.** Needs migration `broker_stops`: one new column on orders, and no other change to them.
 
 ### Changed
 

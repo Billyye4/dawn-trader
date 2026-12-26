@@ -513,13 +513,14 @@ model Order {
   id           Int       @id @default(autoincrement())
   suggestionId Int?      @unique // the suggestion a buy came from; null for a sale
   entryId      Int? // the buy whose shares a sale sells; null for a buy
-  attempt      Int? // 1 for the first try at selling them, 2 for the next; null for a buy
+  attempt      Int? // 1 for the first try at selling them, 2 for the next, stops counted apart; null for a buy
   reason       String? // why Dawn sells: "stop", "target" or "time" (day 20); null for a buy
   key          String    @unique // the same for every try at this order, for brokers that refuse a repeated key
   symbol       String
   side         String // "buy" or "sell"
+  type         String    @default("limit") // "limit", or "stop" for a stop held at the broker (src/lib/execution/stops.ts)
   quantity     Int
-  limitCents   Int
+  limitCents   Int // the price limit; for a stop, the price that triggers it
   stopCents    Int
   targetCents  Int
   switchId     Int // a buy's approval's switchId: any later kill switch change cancels what's unfilled. A sale ignores it
@@ -542,7 +543,8 @@ model Order {
   exitCheck    ExitCheck?
   events       OrderEvent[]
 
-  @@unique([entryId, attempt])
+  // The migration "broker_stops" adds one more rule Prisma can't describe: at most one unfinished sale per buy.
+  @@unique([entryId, type, attempt])
   @@index([finishedAt])
   @@index([startedAt])
 }
