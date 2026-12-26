@@ -88,6 +88,7 @@ Released in 0.4.0: a native run picker, three-stage screen/gate funnel, semantic
 ### Positions
 
 - Open positions: shares, average cost, last price, unrealized P/L, stop, target, and a bar showing where the price sits between stop and target.
+- Whether the broker holds a stop for the stock and at what price, or "No stop is held for this stock" and why. (Built 2026-12-25, with the pretend broker.)
 - Orders: entries and exits with status (sending, open with the time left, filled, cancelled, refused), what happened to each, and a PIN form for one Dawn lost track of. (Built 2026-12-22, with the demo's pretend broker.)
 - Exit monitor status: last check time, and for each stock what it's waiting for, including the date of its 20-day sale, or why a sale is held up. (Built 2026-12-22, the date 2026-12-23.)
 - Stock splits: a line under the stock for each one since it was bought ("Split 2-for-1 on Dec 23: 2 shares became 4, and the stop moved from $19.00 to $9.50."), and a note for any part of a share left over, which is yours to sell in Robinhood. (Built 2026-12-23.)
@@ -152,7 +153,7 @@ Two tabs.
 
 1. Kill switch in the header. One confirm, no PIN.
 2. Agent runs, new entries, and auto-trading stop at once; exits keep running. The header reads "Stopped" everywhere.
-3. "Halt everything" in the same menu also stops exits, with a warning that open positions are then unprotected. (Built 2026-12-22; shown only where Dawn can sell, which is the demo for now.)
+3. "Halt everything" in the same menu also stops exits, with a warning that only a stop already held at the broker still protects a stock. (Built 2026-12-22, stops 2026-12-25; shown only where Dawn can sell, which is the demo for now.)
 4. Turning the kill switch off needs the PIN.
 
 ### Raise a limit

@@ -257,7 +257,7 @@ describe("no clear answer", () => {
     for (let i = 0; i < 6; i++) { await m.run(db); m.m.pass(30 * SECOND); }
     await settleNotSent(db, (await only()).id, PIN, m.m.now);
     await turnOff(db, PIN, m.m.now);
-    m.broker.foreign.push({ brokerId: "late", symbol: "TEST", side: "buy", quantity: 4, state: "filled", createdAt: NOW, placedAgent: "x", agentInitiated: true, limitCents: 2001, filledQuantity: 4, avgFillPrice: 20 });
+    m.broker.foreign.push({ brokerId: "late", symbol: "TEST", side: "buy", quantity: 4, state: "filled", createdAt: NOW, placedAgent: "x", agentInitiated: true, limitCents: 2001, stopCents: null, filledQuantity: 4, avgFillPrice: 20 });
     await ingestPortfolio(db, { now: m.m.now, provider: { name: "t", getDailyBars: async () => [], getQuotes: async () => [], getPortfolio: async () => (await m.broker.fresh("TEST")).portfolio } });
     expect(await readKillSwitch(db)).toMatchObject({ on: true, source: "unknown-order" });
   });
@@ -285,7 +285,7 @@ describe("no clear answer", () => {
 });
 
 describe("matching an order in the account", () => {
-  const seen = (over: object = {}) => ({ brokerId: "b-1", symbol: "TEST", side: "buy" as const, quantity: 4, state: "queued", createdAt: NOW, placedAgent: "agentic", agentInitiated: true, limitCents: 2001 as number | null, filledQuantity: 0, avgFillPrice: null, ...over });
+  const seen = (over: object = {}) => ({ brokerId: "b-1", symbol: "TEST", side: "buy" as const, quantity: 4, state: "queued", createdAt: NOW, placedAgent: "agentic", agentInitiated: true, limitCents: 2001 as number | null, stopCents: null, filledQuantity: 0, avgFillPrice: null, ...over });
   const lose = async () => {
     const m = market(() => ({ accept: "no", answer: "lost" }));
     await approveIt(db, id);

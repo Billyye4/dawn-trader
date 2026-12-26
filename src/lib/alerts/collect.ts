@@ -5,6 +5,7 @@ import { BLOCKED_DETAIL, STOPPED_MID_RUN_DETAIL } from "@/lib/agent/run";
 import { UNSEEN_ORDER } from "@/lib/dashboard/orders";
 import { etDate } from "@/lib/et-date";
 import { openEntries } from "@/lib/execution/entries";
+import { HELD_EVERY_MS, isHeld, NO_STOP, unprotectedSince } from "@/lib/execution/stops";
 import { readKillSwitch } from "@/lib/kill-switch";
 import { sessionLabel } from "@/lib/market-session";
 import { OPEN_MINUTES } from "@/lib/market-calendar";
@@ -134,7 +135,7 @@ export async function dueAlerts(db: PrismaClient, now: Date, ceilings: Ceilings 
   return events;
 }
 
-/** A key for each stock whose sale is overdue, and one for the day when the stops aren't being checked. */
+/** A key for each stock whose sale is overdue or that has no stop at the broker, and one for the day when prices aren't being checked. */
 async function unprotected(db: PrismaClient, now: Date): Promise<string[]> {
   const open = await openEntries(db);
   // After "Halt everything", nothing being sold is what you asked for.
@@ -144,7 +145,13 @@ async function unprotected(db: PrismaClient, now: Date): Promise<string[]> {
   if (sessionLabel(now).open) {
     const opened = etToUtc(etDate(now), OPEN_MINUTES);
     const latest = (...times: (Date | null | undefined)[]) => new Date(Math.max(...times.map((t) => t?.getTime() ?? 0)));
-    if (open.some(({ entry, check }) => late(latest(opened, entry.finishedAt ?? entry.startedAt, check?.checkedAt)))) keys.push(`exit-unchecked:${etDate(now)}`);
+    for (const e of open) {
+      const since = unprotectedSince(e);
+      if (e.check?.rule === NO_STOP && late(latest(opened, since))) keys.push(`no-stop:${e.entry.id}:${since.toISOString()}`);
+    }
+    // While the broker holds the stop, Dawn looks less often on purpose.
+    const quiet = (e: (typeof open)[number]) => (isHeld(e.stop) ? HELD_EVERY_MS : 0);
+    if (open.some((e) => late(new Date(latest(opened, e.entry.finishedAt ?? e.entry.startedAt, e.check?.checkedAt).getTime() + quiet(e))))) keys.push(`exit-unchecked:${etDate(now)}`);
   }
   return keys;
 }

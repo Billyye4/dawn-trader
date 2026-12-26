@@ -17,6 +17,8 @@ import type { Tries } from "@/lib/execution/send";
 
 /** Faster than the real 30 seconds, so the demo shows something soon. */
 const DEMO_EVERY_MS = 5_000;
+/** Faster than the real 15 minutes, because the demo's prices reach their levels in a minute or two. */
+const DEMO_HELD_EVERY_MS = 60_000;
 
 const log = (line: string) => console.log(`${new Date().toISOString()}  ${line}`);
 
@@ -31,7 +33,7 @@ async function main() {
   const tries: Tries = new Map();
   const timer: ExitTimer = { at: null };
   // Every database that gets this far is a demo, which ignores market hours.
-  const options = { clock: () => new Date(), ceilings: approvalCeilings(env), anyTime: true };
+  const options = { clock: () => new Date(), ceilings: approvalCeilings(env), anyTime: true, heldEveryMs: DEMO_HELD_EVERY_MS };
   const move = demoMarket(db, env, new Date(), (symbol, ratio) => broker.split(symbol, ratio));
   const loop = startLoop(async () => {
     await move(new Date());

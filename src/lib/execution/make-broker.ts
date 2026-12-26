@@ -8,9 +8,9 @@ import { PretendBroker, type Behaviour } from "./pretend-broker";
 // database gets a broker, and it's a pretend one. On any other database there
 // is none, so the order loop never starts and nothing is ever sent.
 //
-// A real broker needs its own plan first: automatic exits, the real order
-// tools (which the Claude bridge refuses and your settings deny), and one very
-// small first trade. See docs/research/unattended-orders.md.
+// A real broker needs its own plan first: the real order tools (which the
+// Claude bridge refuses and your settings deny), and one very small first
+// trade. See docs/research/unattended-orders.md.
 
 export const canSendOrders = (env: { DATABASE_URL: string }): boolean => isDemoDatabase(env.DATABASE_URL);
 
@@ -28,6 +28,7 @@ export function makeOrderBroker(db: PrismaClient, env: { DATABASE_URL: string },
   };
   return new PretendBroker({
     behave,
+    holdsStops: true,
     // Read once: the pretend broker adds its own fills on top, and saves them as new readings.
     account: () => (start ??= account()),
     // Read once as well, so a split in the pretend broker's prices stays different from what Dawn has stored.

@@ -109,7 +109,7 @@ async function Orders({ now }: { now: Date }) {
     <Panel title="Orders" labelledBy="orders">
       <p className="text-sm leading-relaxed text-muted-foreground">
         {canSend
-          ? "These go to a pretend broker, because this is the demo. Dawn buys what you approve, and sells by itself at each stop or target, or on trading day 20."
+          ? "These go to a pretend broker, because this is the demo. Dawn buys what you approve and leaves a stop at the broker for it. It sells by itself at each target, or on trading day 20."
           : "Dawn can't place orders yet. Once it can, every buy and sale shows here with its status."}
       </p>
       {orders.length > 0 && (
@@ -160,8 +160,8 @@ function MonitorLine({ open, state, now }: { open: OpenEntry[]; state: MonitorSt
   return (
     <p className="text-sm text-muted-foreground" data-testid="monitor">
       {!state.canSell ? "Stops and targets aren't checked: Dawn can't place orders here."
-        : state.halted ? "Stops and targets aren't checked: you halted everything."
-        : `Stops and targets ${oldest === 0 ? "haven't been checked yet" : `last checked ${ago(new Date(oldest), now)}`}.${state.marketOpen ? "" : " Checking starts again when the market opens."}`}
+        : state.halted ? "Dawn doesn't check prices: you halted everything."
+        : `Prices ${oldest === 0 ? "haven't been checked yet" : `last checked ${ago(new Date(oldest), now)}`}.${state.marketOpen ? "" : " Checking starts again when the market opens."}`}
     </p>
   );
 }

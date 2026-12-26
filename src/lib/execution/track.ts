@@ -5,6 +5,7 @@ import { readKillSwitch, stopOnUnknownOrders } from "@/lib/kill-switch";
 import { checkPin } from "@/lib/security/pin";
 import { freshSchema, lookSchema, type Look, type OrderBroker, type OrderReading } from "./broker";
 import { symbolsToSell } from "./entries";
+import { samePrices } from "./link";
 import { advance, note, stopForProblem } from "./record";
 import { step } from "./state";
 
@@ -25,10 +26,17 @@ const TEXT = {
   different: "The order in the account isn't the one Dawn sent.",
   boughtAbove: "The order filled above its price limit.",
   soldBelow: "The sale filled below its price limit.",
+  missing: "Dawn can't find this stop in the account any more, so it can't tell whether it still protects the shares.",
 } as const;
+
+/** A stop the broker is holding. It can wait for weeks, so nothing has to be looked up for it until it's being cancelled. */
+export const isWaitingStop = (order: Pick<Order, "type" | "status" | "cancelReason">): boolean =>
+  order.type === "stop" && order.status === "open" && order.cancelReason === null;
 
 /** Why an open order should be cancelled now, or null. */
 async function reasonToCancel(db: PrismaClient, order: Order, quotes: Look["quotes"], now: Date): Promise<string | null> {
+  // Only stops.ts, or a stock split, ends a stop.
+  if (order.type === "stop") return null;
   if (order.side === "sell") {
     // The kill switch doesn't stop sales. "Halt everything" does.
     if ((await readKillSwitch(db)).exitsHalted) return "You halted everything.";
@@ -67,10 +75,12 @@ export async function followOrders(db: PrismaClient, broker: OrderBroker, clock:
   }
   const changed = new Map<number, string>();
   let traded = false;
+  // "Halt everything" sends nothing, not even for a stop that was on its way out: it stays, and still protects.
+  const halted = (await readKillSwitch(db)).exitsHalted;
   // A second look right after a cancel, so it usually shows at once.
   for (let pass = 0; pass < 2; pass++) {
     const waiting = await db.order.findMany({ where: { finishedAt: null }, orderBy: { id: "asc" } });
-    if (waiting.length === 0) break;
+    if (waiting.every((o) => isWaitingStop(o) || (halted && o.type === "stop" && o.status === "open"))) break;
     const look = await readLook(broker, waiting);
     const now = clock();
     if (look) {
@@ -86,8 +96,13 @@ export async function followOrders(db: PrismaClient, broker: OrderBroker, clock:
       if (order.status === "unknown") {
         // Only a look at the account counts, and only the first of a pass.
         if (look && pass === 0) await stillLost(db, order, now);
+      } else if (look && !reading && isWaitingStop(order)) {
+        if (pass === 0) await missing(db, order, now);
+      } else if (!look && isWaitingStop(order)) {
+        continue; // the exit monitor says when prices and stops can't be read
       } else if (!look || !reading) {
-        if (now.getTime() - (order.lastLookAt ?? order.startedAt).getTime() >= STUCK_AFTER_MS) await stopForProblem(db, id, TEXT.unread, now);
+        const since = Math.max((order.lastLookAt ?? order.startedAt).getTime(), order.type === "stop" ? (order.cancelAt?.getTime() ?? 0) : 0);
+        if (now.getTime() - since >= STUCK_AFTER_MS) await stopForProblem(db, id, TEXT.unread, now);
         // Cancelling needs no reading, so an account that can't be read doesn't hold it up.
         if (pass === 0) cancelled = (await cancelIfNeeded(db, broker, order, look?.quotes ?? [], now)) || cancelled;
       } else {
@@ -101,6 +116,40 @@ export async function followOrders(db: PrismaClient, broker: OrderBroker, clock:
   }
   if (traded) await saveAccount(db, broker, clock);
   return [...changed].map(([orderId, status]) => ({ orderId, status }));
+}
+
+/**
+ * What the exit monitor's own look says about the stops, so following them
+ * costs no extra one. Returns the ones that changed.
+ */
+export async function followStops(db: PrismaClient, broker: OrderBroker, look: Look, clock: () => Date): Promise<Followed[]> {
+  const changed: Followed[] = [];
+  let traded = false;
+  const now = clock();
+  for (const order of await db.order.findMany({ where: { type: "stop", status: "open" }, orderBy: { id: "asc" } })) {
+    const reading = look.orders.find((o) => o.brokerId === order.brokerId);
+    if (!reading) {
+      if (isWaitingStop(order)) await missing(db, order, now);
+      continue;
+    }
+    const result = await apply(db, order, reading, now);
+    if (result.changed) changed.push({ orderId: order.id, status: result.order.status });
+    traded ||= result.order.filledQty > order.filledQty;
+  }
+  if (traded) await saveAccount(db, broker, clock);
+  return changed;
+}
+
+/**
+ * Asks the broker to end a stop, so its shares can be sold or a new stop can
+ * take its place, and looks at once. It may have sold in the meantime, and it
+ * may still be there: only a finished one has let go of its shares.
+ */
+export async function releaseStop(db: PrismaClient, broker: OrderBroker, stop: Order, reason: string, clock: () => Date): Promise<Followed[]> {
+  const now = clock();
+  const { count } = await db.order.updateMany({ where: { id: stop.id, status: "open", cancelReason: null }, data: { cancelReason: reason, cancelAt: now } });
+  if (count === 1) await note(db, stop.id, `Cancelling: ${reason}`, now);
+  return followOrders(db, broker, clock);
 }
 
 async function readLook(broker: OrderBroker, waiting: readonly Order[]): Promise<Look | null> {
@@ -117,16 +166,23 @@ async function stillLost(db: PrismaClient, order: Order, now: Date): Promise<voi
   if (looks >= LOST_LOOKS && now.getTime() - order.startedAt.getTime() >= LOST_AFTER_MS) await stopForProblem(db, order.id, TEXT.lost, now);
 }
 
+/** Counts a look that didn't show a stop the broker accepted. It may still be there, so its shares are never sold another way. */
+async function missing(db: PrismaClient, order: Order, now: Date): Promise<void> {
+  const { looks } = await db.order.update({ where: { id: order.id }, data: { looks: { increment: 1 }, lastLookAt: now } });
+  if (looks >= LOST_LOOKS) await stopForProblem(db, order.id, TEXT.missing, now);
+}
+
 async function apply(db: PrismaClient, order: Order, reading: OrderReading, now: Date): Promise<{ order: Order; changed: boolean }> {
-  await db.order.update({ where: { id: order.id }, data: { lastLookAt: now } });
+  await db.order.update({ where: { id: order.id }, data: { lastLookAt: now, ...(order.type === "stop" ? { looks: 0 } : {}) } });
   const problem = async (detail: string) => {
     await stopForProblem(db, order.id, detail, now);
     return { order, changed: false };
   };
-  if (reading.symbol !== order.symbol || reading.side !== order.side || reading.quantity !== order.quantity || (reading.limitCents !== null && reading.limitCents !== order.limitCents)) {
+  if (reading.symbol !== order.symbol || reading.side !== order.side || reading.quantity !== order.quantity || !samePrices(order, reading)) {
     return problem(TEXT.different);
   }
-  if (reading.filledQuantity > 0 && reading.avgFillPrice !== null) {
+  // A stop sells at any price once it's reached, so there's no limit to compare.
+  if (order.type !== "stop" && reading.filledQuantity > 0 && reading.avgFillPrice !== null) {
     const got = reading.avgFillPrice * 100;
     if (order.side === "sell" ? got < order.limitCents - 0.5 : got > order.limitCents + 0.5) {
       await stopForProblem(db, order.id, order.side === "sell" ? TEXT.soldBelow : TEXT.boughtAbove, now);
@@ -144,6 +200,7 @@ async function cancelIfNeeded(db: PrismaClient, broker: OrderBroker, order: Orde
   // Once decided, it stands, even if the price recovers.
   const reason = order.cancelReason ?? (await reasonToCancel(db, order, quotes, now));
   if (!reason || !order.brokerId) return false;
+  if (order.type === "stop" && (await readKillSwitch(db)).exitsHalted) return false;
   if (!order.cancelReason) {
     await db.order.update({ where: { id: order.id }, data: { cancelReason: reason, cancelAt: now } });
     await note(db, order.id, `Cancelling: ${reason}`, now);

@@ -6,6 +6,7 @@ import { ThemeSwitcher } from "@/components/ThemeSwitcher";
 import { ALERT_KINDS, ALERT_LABEL, isAlertKind, OPTIONAL_KINDS } from "@/lib/alerts/kinds";
 import { loadPreferences } from "@/lib/alerts/preferences";
 import { dayTradeActivity } from "@/lib/checklist/day-trades";
+import { loadOrders } from "@/lib/checklist/dry-run";
 import {
   currentValues, effectiveOverrides, formatEt, formatLimit, LIMIT_KEYS, LIMIT_META, pendingChanges, toDisplay, isLimitKey, type LimitKey, type Unit,
 } from "@/lib/checklist/limit-edits";
@@ -206,7 +207,7 @@ async function RiskLimits() {
     loadLimitChanges(db),
     pinStatus(db, now),
     db.portfolioSnapshot.findFirst({ orderBy: { ts: "desc" }, include: { positions: true } }),
-    db.brokerOrder.findMany({ where: { createdAt: { gte: new Date(now.getTime() - 12 * 86_400_000) } }, select: { symbol: true, side: true, state: true, createdAt: true } }),
+    loadOrders(db, [{ priceObservedAt: now }]),
     ownSales(db, now, now),
   ]);
   const current = currentValues(changes, now);

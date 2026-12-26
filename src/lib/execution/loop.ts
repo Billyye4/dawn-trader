@@ -18,11 +18,11 @@ export const ORDER_EVERY_MS = 30_000;
  */
 export async function orderPass(db: PrismaClient, broker: OrderBroker, options: SendOptions, tries: Tries, timer: ExitTimer): Promise<string[]> {
   const followed = await followOrders(db, broker, options.clock);
-  const exited = await sellAtLevels(db, broker, options, timer);
+  const { exited, followed: stops } = await sellAtLevels(db, broker, options, timer);
   const sent = await sendApproved(db, broker, options, tries);
   return [
-    ...followed.map((f) => `order ${f.orderId}: ${f.status}`),
-    ...exited.filter((e) => e.outcome !== "gone" && e.rule !== "duplicate").map((e) => `sale for order ${e.entryId}: ${e.outcome}${e.rule ? ` (${e.rule})` : ""}`),
+    ...[...followed, ...stops].map((f) => `order ${f.orderId}: ${f.status}`),
+    ...exited.filter((e) => e.outcome !== "gone" && e.rule !== "duplicate").map((e) => `${e.stop ? "stop" : "sale"} for order ${e.entryId}: ${e.outcome}${e.rule ? ` (${e.rule})` : ""}`),
     ...sent.filter((s) => s.outcome !== "gone").map((s) => `approved order for suggestion ${s.suggestionId}: ${s.outcome}${s.rule ? ` (${s.rule})` : ""}`),
   ];
 }

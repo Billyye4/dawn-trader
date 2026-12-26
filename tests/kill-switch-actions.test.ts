@@ -114,7 +114,7 @@ describe("alert settings", () => {
 describe("Halt everything", () => {
   it("needs no PIN, works with the switch already on, and never looks as if it worked when it didn't", async () => {
     await turnOn(db, "you", NOW);
-    expect(await haltNow()).toEqual({ ok: true, message: "Everything is halted. Your stocks aren't protected." });
+    expect(await haltNow()).toEqual({ ok: true, message: "Everything is halted. Only a stop already held at the broker still protects your stocks." });
     expect(await readKillSwitch(db)).toMatchObject({ on: true, exitsHalted: true });
     expect(mocks.refresh).toHaveBeenCalled();
     mocks.holder.db = { killSwitchChange: { findFirst: async () => { throw new Error("locked"); } } };

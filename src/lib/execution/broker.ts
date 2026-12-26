@@ -8,16 +8,34 @@ import { orderSchema, portfolioSchema, quoteSchema, symbolSchema } from "@/lib/i
 
 const wholeCents = z.number().int().positive();
 
-/** The exact order. Always a limit order, in whole shares, for the day. */
-export interface OrderToSend {
+interface AnyOrder {
   /** The same for every try at this order. */
   key: string;
   symbol: string;
+  /** Whole shares. */
+  quantity: number;
+}
+/** Buys or sells at this price or better, today only. */
+export interface LimitOrder extends AnyOrder {
   side: "buy" | "sell";
   type: "limit";
-  quantity: number;
   limitCents: number;
 }
+/**
+ * Waits at the broker until the price falls to `stopCents`, then sells at the
+ * best price there is, however low. It stays until it sells or is cancelled.
+ */
+export interface StopOrder extends AnyOrder {
+  side: "sell";
+  type: "stop";
+  stopCents: number;
+}
+/** The exact order. Everything Dawn decides to do now is a limit order; only the stop it leaves behind isn't. */
+export type OrderToSend = LimitOrder | StopOrder;
+
+/** Both prices of an order, null for the one it doesn't have. */
+export const pricesOf = (order: OrderToSend): { limitCents: number | null; stopCents: number | null } =>
+  order.type === "stop" ? { limitCents: null, stopCents: order.stopCents } : { limitCents: order.limitCents, stopCents: null };
 
 /** What the broker says it would do with an order, before anything is sent. */
 export const previewSchema = z.object({
@@ -25,13 +43,17 @@ export const previewSchema = z.object({
   side: z.string(),
   type: z.string(),
   quantity: z.number().finite(),
-  limitCents: z.number().finite(),
+  limitCents: z.number().finite().nullable(),
+  /** The price that triggers a stop; null when it isn't one. */
+  stopCents: z.number().finite().nullable().default(null),
 });
 export type Preview = z.infer<typeof previewSchema>;
 
 /** One order in the account, with what Dawn needs to recognize and follow it. */
 export const orderReadingSchema = orderSchema.extend({
   limitCents: wholeCents.nullable(),
+  /** The price that triggers a stop; null when it isn't one, or wasn't given. */
+  stopCents: wholeCents.nullable().default(null),
   filledQuantity: z.number().finite().nonnegative(),
   /** Dollars per share; null until something fills. */
   avgFillPrice: z.number().finite().positive().nullable(),
@@ -65,6 +87,8 @@ export type Placed = z.infer<typeof placedSchema>;
 
 export interface OrderBroker {
   readonly name: string;
+  /** Whether it can hold a stop for Dawn. Without that, Dawn watches every price itself. */
+  readonly holdsStops: boolean;
   /** The price, recent closes, account, orders and trade approvals setting, all read now. */
   fresh(symbol: string): Promise<Fresh>;
   preview(order: OrderToSend): Promise<Preview>;
@@ -77,8 +101,9 @@ export interface OrderBroker {
 
 /** The first way a preview differs from the order, or null when it's the same order. */
 export function previewDifference(order: OrderToSend, preview: Preview): string | null {
-  for (const field of ["symbol", "side", "type", "quantity", "limitCents"] as const) {
-    if (order[field] !== preview[field]) return { symbol: "stock", side: "side", type: "order type", quantity: "number of shares", limitCents: "price" }[field];
+  const wanted = { ...order, ...pricesOf(order) };
+  for (const field of ["symbol", "side", "type", "quantity", "limitCents", "stopCents"] as const) {
+    if (wanted[field] !== preview[field]) return { symbol: "stock", side: "side", type: "order type", quantity: "number of shares", limitCents: "price", stopCents: "stop price" }[field];
   }
   return null;
 }

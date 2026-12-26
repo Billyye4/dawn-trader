@@ -651,7 +651,7 @@ describe("buys of the same stock", () => {
     await db.approval.updateMany({ data: { stopCents: 1000 } }); // its own stop isn't reached
     await db.order.create({ data: { suggestionId: id, key: "open", symbol: "TEST", side: "buy", quantity: 4, limitCents: 2001, stopCents: 1000, targetCents: 2301, switchId: 0, status: "open", brokerId: "b-open", startedAt: NOW, cancelAfter: new Date(NOW.getTime() + 10 * MINUTE) } });
     const m = at(17, () => ({}));
-    m.broker.book.push({ key: "open", behaviour: { fills: [0] }, looks: 0, brokerId: "b-open", symbol: "TEST", side: "buy", quantity: 4, limitCents: 2001, state: "queued", createdAt: NOW, placedAgent: "agentic", agentInitiated: true, filledQuantity: 0, avgFillPrice: null });
+    m.broker.book.push({ key: "open", behaviour: { fills: [0] }, looks: 0, brokerId: "b-open", symbol: "TEST", side: "buy", quantity: 4, limitCents: 2001, stopCents: null, state: "queued", createdAt: NOW, placedAgent: "agentic", agentInitiated: true, filledQuantity: 0, avgFillPrice: null });
     await db.brokerOrder.create({ data: { brokerId: "b-open", symbol: "TEST", side: "buy", quantity: 4, state: "queued", createdAt: NOW, firstSeenAt: NOW, lastSeenAt: NOW, placedByDawn: true } });
     await m.run(db);
     expect(await sales()).toEqual([]);

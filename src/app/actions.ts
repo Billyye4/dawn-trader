@@ -48,7 +48,7 @@ export async function haltNow(): Promise<StopState> {
     return { ok: false, message: "It couldn't be saved, so Dawn may still sell. Stop the worker instead: npm run worker:task -- -Stop" };
   }
   refresh();
-  return { ok: true, message: "Everything is halted. Your stocks aren't protected." };
+  return { ok: true, message: "Everything is halted. Only a stop already held at the broker still protects your stocks." };
 }
 
 const acknowledgeInput = z.array(z.coerce.number().int().positive()).min(1).max(50);

@@ -12,7 +12,7 @@ export interface AlertText {
 export const ALERT_TEXT: Record<AlertKind | "test", AlertText> = {
   "unknown-order": { title: "Dawn stopped itself", body: "An order Dawn didn't place showed up in your account. Open Today to check it." },
   "order-problem": { title: "Dawn stopped itself", body: "Something unexpected happened with an order. Open Positions to check it." },
-  "exit-problem": { title: "Dawn: a stock may not be protected", body: "A sale hasn't gone through, or prices can't be checked. Open Positions now." },
+  "exit-problem": { title: "Dawn: a stock may not be protected", body: "A sale hasn't gone through, no stop is held, or prices can't be checked. Open Positions now." },
   exit: { title: "Dawn: exit filled", body: "Dawn sold at a stop, at a target or after its time limit. Open Positions to see it." },
   split: { title: "Dawn: a stock split", body: "A stock Dawn follows split, so Dawn updated its prices and any stop and target. Open Positions to check." },
   "order-update": { title: "Dawn: order update", body: "An order you approved is finished. Open Positions to see it." },
@@ -31,7 +31,7 @@ export type OptionalKind = (typeof OPTIONAL_KINDS)[number];
 export const ALERT_LABEL: Record<AlertKind, { label: string; when: string }> = {
   "unknown-order": { label: "Dawn stopped itself", when: "An order Dawn didn't place showed up." },
   "order-problem": { label: "Order problem", when: "Something unexpected happened with one of Dawn's orders, so it stopped itself." },
-  "exit-problem": { label: "Stock not protected", when: "A sale at a stop, at a target or on day 20 hasn't gone through after 5 minutes, or the stops couldn't be checked for 5 minutes while the market is open." },
+  "exit-problem": { label: "Stock not protected", when: "A sale at a stop, at a target or on day 20 hasn't gone through after 5 minutes, or for 5 minutes while the market is open a stock had no stop at the broker or prices couldn't be checked." },
   approval: { label: "Waiting for your approval", when: "A pick passed every check and needs your yes or no." },
   "order-update": { label: "Order update", when: "An order you approved filled, was cancelled or was refused." },
   exit: { label: "Exit filled", when: "Dawn sold shares at a stop, at a target or on day 20." },

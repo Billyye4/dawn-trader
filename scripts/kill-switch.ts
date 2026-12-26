@@ -19,7 +19,7 @@ export async function main(db: PrismaClient, args: readonly string[], log: (line
     return 0;
   }
   if (args[0] === "--halt") {
-    log((await haltEverything(db, "terminal", now)) ? "Everything is halted. Nothing is bought or sold until you turn it off in Settings, so stocks Dawn bought aren't protected." : "Everything was already halted.");
+    log((await haltEverything(db, "terminal", now)) ? "Everything is halted. Dawn buys and sells nothing until you turn it off in Settings. Only a stop already held at the broker still protects a stock." : "Everything was already halted.");
     return 0;
   }
   const s = await readKillSwitch(db);

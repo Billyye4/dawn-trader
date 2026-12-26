@@ -1,21 +1,22 @@
-import type { Order, Prisma, PrismaClient } from "@/generated/prisma/client";
+import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { latestSwitchId } from "@/lib/approvals/store";
-import { checkExit, type ExitProposal, type ExitReason } from "@/lib/checklist/checklist";
-import { dayTradeActivity } from "@/lib/checklist/day-trades";
-import { cents, loadOrders } from "@/lib/checklist/dry-run";
-import { timeIsUp } from "@/lib/checklist/hold-limit";
+import type { ExitReason } from "@/lib/checklist/checklist";
+import { cents } from "@/lib/checklist/dry-run";
 import { loadLimits } from "@/lib/checklist/limit-store";
 import type { ResolvedLimits } from "@/lib/checklist/limits";
 import { etDate } from "@/lib/et-date";
-import { ingestPortfolio, recordOrders } from "@/lib/ingest/ingest";
+import { recordOrders } from "@/lib/ingest/ingest";
 import { readKillSwitch, stopOnUnknownOrders, turnOn } from "@/lib/kill-switch";
 import { sessionLabel } from "@/lib/market-session";
-import { ratioText } from "@/lib/splits/ratio";
-import { lookForSplit, saveSplit } from "@/lib/splits/store";
 import { etToUtc } from "@/lib/worker/schedule";
-import { freshSchema, lookSchema, type Fresh, type Look, type OrderBroker, type OrderToSend } from "./broker";
+import { lookSchema, type LimitOrder, type Look, type OrderBroker } from "./broker";
 import { openEntries, type OpenEntry } from "./entries";
-import { checkPreview, Gone, MAX_READING_AGE_MS, MAX_SEND_MS, placeOnce, retryWaitMs, writeDown, type PlaceOutcome } from "./submit";
+import { boughtToday, judge, readForSale, type Quote, type Verdict } from "./judge";
+import { BROKER_SELLS, canWait, HELD_EVERY_MS, isReached, keepStop, lastClose, NO_STOP, openedSince, type StopTries } from "./stops";
+import { checkPreview, Gone, MAX_SEND_MS, placeOnce, retryWaitMs, writeDown, type PlaceOutcome } from "./submit";
+import { followStops, releaseStop, type Followed } from "./track";
+
+export { exitLimitCents, UNDER_BID_BPS } from "./judge";
 
 // The exit monitor (ARCHITECTURE.md, "8. Exit monitor"). For every stock Dawn
 // bought, it compares the price with the stop and target you approved and sells
@@ -30,14 +31,15 @@ import { checkPreview, Gone, MAX_READING_AGE_MS, MAX_SEND_MS, placeOnce, retryWa
 // A stock split looks like a crash or a jump, so right before a sale Dawn looks
 // for one (src/lib/splits/). If it finds one it saves it instead of selling, and
 // the next pass judges the price with the stop and target on the new scale.
+//
+// A broker that can hold stops gets one for each buy (stops.ts). Then Dawn only
+// has to watch for the target and day 20, so it looks far less often, and it
+// has the stop cancelled before it sells the same shares itself.
 
-/** How often prices are read while nothing has to be sold. */
+/** How often prices are read while nothing has to be sold, and some stock has no stop at the broker or is near its target. */
 export const EXIT_EVERY_MS = 60_000;
 /** How long one sale may stay open before it's cancelled and priced again. */
 export const EXIT_ORDER_MS = 60_000;
-/** How far under the bid a sale's limit goes, in hundredths of a percent, so a falling price still fills it. */
-export const UNDER_BID_BPS = 10;
-
 /** How long Dawn waits before asking again about shares the account didn't show, or a price that may be a split. */
 export const NOT_HELD_WAIT_MS = 5 * 60_000;
 
@@ -48,75 +50,42 @@ export interface ExitOptions {
   clock: () => Date;
   /** Sell outside regular hours too. For the demo only. */
   anyTime?: boolean;
+  /** How often to look while the broker holds every stop. For the demo, whose prices move in minutes. */
+  heldEveryMs?: number;
 }
 
 /** When prices were last read for this. In memory: a restart just reads them again. */
 export interface ExitTimer {
   at: number | null;
+  /** The last tries at placing a stop at the broker. */
+  stops?: StopTries;
 }
 
-export type Exited = { entryId: number; outcome: PlaceOutcome | "waiting" | "gone" | "split"; rule?: string };
-
-type Quote = { last: number; bid: number | null; ask: number | null; ts: Date };
-
-/**
- * The lowest price a sale accepts: just under the bid, but never further from
- * the last trade than the price collar allows, and never under the target when
- * it sells at the target. Without a bid it's the collar's low end.
- */
-export function exitLimitCents(reason: ExitReason, quote: { lastCents: number; bidCents: number }, targetCents: number, collarBps: number): number {
-  const low = Math.ceil((quote.lastCents * (10_000 - collarBps)) / 10_000);
-  const high = Math.floor((quote.lastCents * (10_000 + collarBps)) / 10_000);
-  const under = quote.bidCents > 0 ? quote.bidCents - Math.max(1, Math.round((quote.bidCents * UNDER_BID_BPS) / 10_000)) : low;
-  const limit = Math.max(1, Math.min(Math.max(under, low), high));
-  return reason === "target" ? Math.max(limit, targetCents) : limit;
+/** A sale, or with `stop` a stop left at the broker. */
+export type Exited = { entryId: number; outcome: PlaceOutcome | "waiting" | "gone" | "split"; rule?: string; stop?: true };
+export interface ExitPass {
+  exited: Exited[];
+  /** Stops at the broker that changed. */
+  followed: Followed[];
 }
 
-type Verdict =
-  | { kind: "sell"; quantity: number; limitCents: number; reason: ExitReason }
-  /** Neither level is reached, and there's time left. */
-  | { kind: "watching" }
-  /** It should be sold, but it waits on purpose: the day-of-purchase rule. */
-  | { kind: "held"; rule: string; detail: string }
-  /** The price or the position can't be used, so nobody knows. */
-  | { kind: "stuck"; rule: string; detail: string };
-
-/** What the exit checklist says about one position at this price. */
-function judge(open: OpenEntry, quote: Quote, held: number, tradable: boolean, boughtToday: boolean, limits: ResolvedLimits, now: Date): Verdict {
-  const { entry, remaining, stopCents, targetCents } = open;
-  const q = { lastCents: cents(quote.last), bidCents: cents(quote.bid ?? 0), askCents: cents(quote.ask ?? 0), at: quote.ts };
-  // A level comes before the time limit, and checkExit confirms whichever it is.
-  const reason = q.lastCents <= stopCents ? "stop" : q.lastCents < targetCents && timeIsUp(entry.startedAt, now) ? "time" : "target";
-  const proposal: ExitProposal = {
-    symbol: entry.symbol, quantity: Math.min(remaining, held), reason, stopCents, targetCents,
-    limitCents: limits.ok ? exitLimitCents(reason, q, targetCents, limits.limits.collarBps) : 0,
-  };
-  // A severe loss is measured from the price you approved, not from the fill: a buy that filled cheaply on a falling
-  // price can sit right at its stop, where any move would look severe and become a day trade.
-  const state = { now, symbolTradable: tradable, heldQuantity: held, quote: q, exitOrderOpen: false, boughtAt: entry.startedAt, boughtToday, entryCents: open.limitCents };
-  const result = checkExit(proposal, state, limits);
-  if (result.ok) return { kind: "sell", quantity: result.order.quantity, limitCents: result.order.limitCents, reason };
-  if (result.rule === "crossed") return { kind: "watching" };
-  return { kind: result.rule === "sameDay" ? "held" : "stuck", rule: result.rule, detail: result.detail };
-}
-
-/** Whether selling this stock today would undo a purchase made today, by Dawn or by you. */
-async function boughtToday(db: PrismaClient, entry: Order, now: Date): Promise<boolean> {
-  if (etDate(entry.startedAt) === etDate(now)) return true;
-  return dayTradeActivity(await loadOrders(db, [{ priceObservedAt: now }]), now).boughtToday.includes(entry.symbol);
-}
-
-/** One look at every position, and a sale for each one that needs it. */
-export async function sellAtLevels(db: PrismaClient, broker: OrderBroker, options: ExitOptions, timer: ExitTimer): Promise<Exited[]> {
+/** One look at every position: a sale for each one that needs it, and the right stop at the broker for the rest. */
+export async function sellAtLevels(db: PrismaClient, broker: OrderBroker, options: ExitOptions, timer: ExitTimer): Promise<ExitPass> {
   const now = options.clock();
-  if (!options.anyTime && !sessionLabel(now).open) return [];
-  if ((await readKillSwitch(db)).exitsHalted) return [];
-  const open = await openEntries(db);
-  if (open.length === 0) return [];
-  // While something has to be sold, every pass counts.
+  const none: ExitPass = { exited: [], followed: [] };
+  let open = await openEntries(db);
+  if (open.length === 0) return none;
+  const inHours = options.anyTime === true || sessionLabel(now).open;
+  if (!inHours || (await readKillSwitch(db)).exitsHalted) return { ...none, followed: await watchStops(db, broker, options, open, inHours, timer) };
+  const tries = (timer.stops ??= new Map());
+  // While something has to be sold, every pass counts. So does a buy that just finished: it has no stop yet.
   const askedLately = (e: OpenEntry, rule: string) => e.check?.rule === rule && now.getTime() - e.check.updatedAt.getTime() < NOT_HELD_WAIT_MS;
-  const urgent = open.some((e) => e.check?.dueSince && !askedLately(e, "held") && !askedLately(e, "split"));
-  if (!urgent && timer.at !== null && now.getTime() - timer.at < EXIT_EVERY_MS) return [];
+  const isDue = (e: OpenEntry) => e.check?.dueSince && e.check.rule !== BROKER_SELLS && !askedLately(e, "held") && !askedLately(e, "split");
+  const isNew = (e: OpenEntry) => broker.holdsStops && e.entry.finishedAt !== null && !tries.has(e.entry.id) && !e.sales.some((s) => s.type === "stop");
+  const every = open.every((e) => canWait(e, now)) ? (options.heldEveryMs ?? HELD_EVERY_MS) : EXIT_EVERY_MS;
+  // The first look of a day never waits: a stop from the day of purchase moves then.
+  const opened = timer.at !== null && options.anyTime !== true && openedSince(new Date(timer.at), now);
+  if (!opened && !open.some((e) => isDue(e) || isNew(e)) && timer.at !== null && now.getTime() - timer.at < every) return none;
   timer.at = now.getTime();
 
   let look: Look;
@@ -124,15 +93,19 @@ export async function sellAtLevels(db: PrismaClient, broker: OrderBroker, option
     look = lookSchema.parse(await broker.look([...new Set(open.map((e) => e.entry.symbol))]));
   } catch {
     for (const e of open) await save(db, e, { rule: "broker", detail: "The broker couldn't be read, so the stop and target weren't checked." }, options.clock());
-    return [];
+    return none;
   }
   const readAt = options.clock();
   // The same reading may show an order Dawn didn't place.
   await recordOrders(db, look.orders, readAt);
   await stopOnUnknownOrders(db, readAt);
+  // A stop at the broker may have sold by itself.
+  const followed = await followStops(db, broker, look, options.clock);
+  if (followed.length > 0) open = await openEntries(db);
   const limits = await loadLimits(db, readAt);
-  const out: Exited[] = [];
+  const exited: Exited[] = [];
   const due: { open: OpenEntry; reason: ExitReason }[] = [];
+  const rest: OpenEntry[] = [];
   for (const e of open) {
     const quote = look.quotes.find((q) => q.symbol === e.entry.symbol);
     // The account is read right before a sale. Until then the shares count as held.
@@ -142,87 +115,116 @@ export async function sellAtLevels(db: PrismaClient, broker: OrderBroker, option
     if (verdict.kind === "sell" && (askedLately(e, "held") || (verdict.reason !== "stop" && askedLately(e, "split")))) continue;
     await saveVerdict(db, e, verdict, quote, readAt);
     if (verdict.kind === "sell") due.push({ open: e, reason: verdict.reason });
+    else if (verdict.kind !== "stuck") rest.push(e);
   }
   // Stops first: a falling price can't wait. Then the ones that have to go before the close.
   due.sort((a, b) => URGENCY.indexOf(a.reason) - URGENCY.indexOf(b.reason));
   const split = new Set<string>();
+  let again = false;
   for (const { open: e } of due) {
     // Its other buys were read on the old scale, so they wait for the next pass too.
     if (split.has(e.entry.symbol)) continue;
     const result = await sellOne(db, broker, options, e, limits);
-    out.push({ entryId: e.entry.id, ...result });
+    exited.push({ entryId: e.entry.id, ...result });
     if (result.outcome === "split") split.add(e.entry.symbol);
+    // The price slipped back after its stop was cancelled, so a new one is due.
+    if (result.rule === "crossed" && broker.holdsStops) again = true;
   }
-  if (split.size > 0) timer.at = null; // the next pass looks again at once
-  return out;
+  again ||= split.size > 0;
+  if (broker.holdsStops) {
+    for (const e of rest) {
+      if (split.has(e.entry.symbol)) continue;
+      const kept = await keepStop(db, broker, options.clock, e, limits, tries);
+      if (kept.kind === "again") again = true;
+      if (kept.kind === "tried") exited.push({ entryId: e.entry.id, outcome: kept.outcome, stop: true });
+      if ((kept.kind === "none" || kept.kind === "tried") && kept.detail) await save(db, e, { rule: NO_STOP, detail: kept.detail }, options.clock());
+    }
+  }
+  if (again) timer.at = null; // the next pass looks again at once
+  return { exited, followed };
+}
+
+/**
+ * The broker's stops sell without Dawn, so they're followed when Dawn itself
+ * doesn't sell too: after "Halt everything", and once after each close.
+ */
+async function watchStops(db: PrismaClient, broker: OrderBroker, { clock, heldEveryMs }: ExitOptions, open: readonly OpenEntry[], inHours: boolean, timer: ExitTimer): Promise<Followed[]> {
+  const now = clock();
+  const since = inHours ? new Date(now.getTime() - (heldEveryMs ?? HELD_EVERY_MS)) : lastClose(now);
+  const old = open.filter((e) => e.stop?.status === "open" && (e.stop.lastLookAt ?? e.stop.startedAt) <= since);
+  if (old.length === 0 || (timer.at !== null && now.getTime() - timer.at < EXIT_EVERY_MS)) return [];
+  timer.at = now.getTime();
+  try {
+    const look = lookSchema.parse(await broker.look([...new Set(old.map((e) => e.entry.symbol))]));
+    await recordOrders(db, look.orders, clock());
+    await stopOnUnknownOrders(db, clock());
+    return await followStops(db, broker, look, clock);
+  } catch {
+    return []; // asked again in a minute
+  }
 }
 
 type Outcome = Omit<Exited, "entryId">;
 
 /** Orders a sale has to wait for. Not a buy with no clear answer: it may never have gone out, and these shares are held either way. */
-const IN_THE_WAY = { finishedAt: null, OR: [{ side: "sell" }, { status: { not: "unknown" } }] };
+const IN_THE_WAY = { finishedAt: null, OR: [{ side: "sell" }, { status: { not: "unknown" } }] } satisfies Prisma.OrderWhereInput;
+/** A stop for another buy's shares never is. Those shares are left out of what can be sold (judge.ts). */
+const inTheWay = (symbol: string, entryId: number) => ({ symbol, ...IN_THE_WAY, NOT: { type: "stop", entryId: { not: entryId } } }) satisfies Prisma.OrderWhereInput;
 
 /** How many shares of a stock Dawn has ever sold. */
 const soldShares = async (db: PrismaClient | Prisma.TransactionClient, symbol: string): Promise<number> =>
   (await db.order.aggregate({ where: { symbol, side: "sell" }, _sum: { filledQty: true } }))._sum.filledQty ?? 0;
 
 /** Sells what's left of one buy: checks again on a new price and account, then previews, writes down and sends. */
-async function sellOne(db: PrismaClient, broker: OrderBroker, { clock }: ExitOptions, open: OpenEntry, limits: ResolvedLimits): Promise<Outcome> {
-  const { entry } = open;
+async function sellOne(db: PrismaClient, broker: OrderBroker, options: ExitOptions, open: OpenEntry, limits: ResolvedLimits): Promise<Outcome> {
+  const { clock } = options;
+  const { entry, stop } = open;
   const { id, symbol } = entry;
   const wait = async (rule: string, detail: string): Promise<Outcome> => {
     await save(db, open, { rule, detail }, clock());
     return { outcome: "waiting", rule };
   };
 
-  const blocker = await db.order.findFirst({ where: { symbol, ...IN_THE_WAY }, orderBy: { side: "desc" } });
+  // Its own stop is cancelled below, once everything else is ready. One with no clear answer may exist, so it blocks.
+  const blocker = await db.order.findFirst({ where: { ...inTheWay(symbol, id), ...(stop?.status === "open" ? { id: { not: stop.id } } : {}) }, orderBy: { side: "desc" } });
   if (blocker) {
-    return wait("duplicate", blocker.side === "sell" ? "A sale of this stock hasn't finished yet." : "A buy of this stock is being cancelled first.");
+    return wait("duplicate", blocker.type === "stop" ? "Dawn doesn't know yet whether its stop reached the broker, and the same shares can't be sold twice."
+      : blocker.side === "sell" ? "A sale of this stock hasn't finished yet." : "A buy of this stock is being cancelled first.");
   }
   // A broker that keeps saying no isn't asked every few seconds.
-  const refused = open.sales.length - 1 - open.sales.findLastIndex((s) => s.status !== "rejected");
-  const last = open.sales.at(-1);
+  const tried = open.sales.filter((s) => s.type !== "stop");
+  const refused = tried.length - 1 - tried.findLastIndex((s) => s.status !== "rejected");
+  const last = tried.at(-1);
   if (refused > 0 && last?.finishedAt && clock().getTime() - last.finishedAt.getTime() < retryWaitMs(refused)) return wait("refused", "The broker refused the sale. Dawn tries again in a few minutes.");
 
   // 1. The exit checklist, on a price and account read now.
   const askedAt = clock();
   const soldBefore = await soldShares(db, symbol);
-  let fresh: Fresh;
-  try {
-    fresh = freshSchema.parse(await broker.fresh(symbol));
-  } catch {
-    return wait("broker", "The broker couldn't be read, so the sale can't be checked.");
-  }
-  const { quote, portfolio } = fresh;
-  if (quote.symbol !== symbol) return wait("broker", "The broker answered with a different stock's price.");
-  const readAt = clock();
-  if (Math.abs(readAt.getTime() - portfolio.ts.getTime()) > MAX_READING_AGE_MS) return wait("stale", "The broker's account reading isn't current.");
-  await recordOrders(db, portfolio.orders, readAt);
-  await stopOnUnknownOrders(db, readAt);
-  // A split looks like a crash or a jump, so it's ruled out first.
-  const sign = await lookForSplit(db, symbol, { last: quote.last, closes: fresh.closes, positions: portfolio.positions, orders: portfolio.orders }, readAt);
-  if (sign.kind === "split") {
-    if (await saveSplit(db, symbol, sign.ratio, sign.proof, sign.stored, readAt)) {
-      // So Positions shows the new share count at once. A failure is recorded there, and the next refresh reads the account anyway.
-      const none = async () => [];
-      await ingestPortfolio(db, { now: readAt, provider: { name: broker.name, getDailyBars: none, getQuotes: none, drainCost: () => 0, getPortfolio: async () => ({ ...portfolio, ts: readAt }) } });
-      return { outcome: "split" };
-    }
-    return wait("split", `This stock split ${ratioText(sign.ratio)}, and Dawn couldn't update its numbers yet.`);
-  }
-  // Whole shares only, rounded down: never more than the account holds.
-  const held = Math.floor(portfolio.positions.filter((p) => p.symbol === symbol).reduce((sum, p) => sum + p.quantity, 0));
-  const verdict = judge(open, quote, held, fresh.tradable, await boughtToday(db, entry, readAt), limits, readAt);
+  const reading = await readForSale(db, broker, open, clock);
+  if (reading.kind === "split") return { outcome: "split" };
+  if (reading.kind === "no") return wait(reading.rule, reading.detail);
+  const { quote, held, tradable, sign, readAt } = reading;
+  const verdict = judge(open, quote, held, tradable, await boughtToday(db, entry, readAt), limits, readAt);
   await saveVerdict(db, open, verdict, quote, readAt);
   if (verdict.kind !== "sell") return { outcome: "waiting", rule: verdict.kind === "watching" ? "crossed" : verdict.rule };
   const { quantity, limitCents, reason } = verdict;
   // Without proof of a split, a price at the stop is a real fall, and sells. Anything else can wait: after a
   // reverse split, the share count could be wrong.
   if (sign.kind === "unclear" && reason !== "stop") return wait("split", sign.detail);
+  if (stop) {
+    if (reason === "stop" && isReached(stop, cents(quote.last))) return wait(BROKER_SELLS, "The price reached the stop, and the broker should be selling.");
+    // The broker keeps the shares for its stop, and could sell them at any moment. Only once it's confirmed gone does
+    // everything start over, on a new reading of what's left.
+    await releaseStop(db, broker, stop, "Dawn is selling the shares itself.", clock);
+    const now = (await openEntries(db)).find((e) => e.entry.id === id);
+    if (!now) return { outcome: "gone" };
+    if (now.stop) return wait("stop", "Its stop at the broker is being cancelled first, so the shares can't be sold twice.");
+    return sellOne(db, broker, options, now, limits);
+  }
 
   // 2. The broker has to read the sale the way Dawn wrote it.
-  const attempt = open.sales.length + 1;
-  const order: OrderToSend = { key: `dawn-sell-${id}-${attempt}`, symbol, side: "sell", type: "limit", quantity, limitCents };
+  const attempt = tried.length + 1;
+  const order: LimitOrder = { key: `dawn-sell-${id}-${attempt}`, symbol, side: "sell", type: "limit", quantity, limitCents };
   const preview = await checkPreview(broker, order);
   if (preview.kind === "unread") return wait("broker", "The broker couldn't preview the sale.");
   if (preview.kind === "different") {
@@ -240,8 +242,7 @@ async function sellOne(db: PrismaClient, broker: OrderBroker, { clock }: ExitOpt
     if ((await readKillSwitch(tx)).exitsHalted) throw new Gone();
     const now = (await openEntries(tx)).find((e) => e.entry.id === id);
     if (!now || now.remaining < quantity || now.splits.length !== open.splits.length) throw new Gone();
-    const others = { symbol, id: { not: created.id } };
-    if ((await tx.order.count({ where: { ...others, ...IN_THE_WAY } })) > 0) throw new Gone();
+    if ((await tx.order.count({ where: { ...inTheWay(symbol, id), id: { not: created.id } } })) > 0) throw new Gone();
     // Shares sold since the account was read may be the ones that reading showed.
     if ((await soldShares(tx, symbol)) !== soldBefore) throw new Gone();
   });

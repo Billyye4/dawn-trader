@@ -329,6 +329,14 @@ export type ExitResult =
   | { ok: false; rule: ExitRule; detail: string };
 
 /**
+ * On the day of purchase only a severe loss sells: `sameDayStopPct` of the
+ * planned stop distance, below the approved price. A stop at or above that
+ * price leaves no distance, so any loss counts as severe.
+ */
+export const severeStopCents = (entryCents: number, stopCents: number, sameDayStopPct: number): number =>
+  entryCents - Math.floor((Math.max(0, entryCents - stopCents) * sameDayStopPct) / 100);
+
+/**
  * Exits stay automatic and aren't stopped by the kill switch: they reduce
  * risk. They still need a held position, a fresh quote, and a limit price
  * inside the collar. The quote has to confirm the stop or target, and the date
@@ -354,11 +362,7 @@ export function checkExit(p: ExitProposal, s: ExitState, resolved: ResolvedLimit
   if (!crossed) return no("crossed", `The fresh quote doesn't confirm the ${p.reason} was crossed.`);
   if (s.boughtToday) {
     if (p.reason !== "stop") return no("sameDay", `${p.symbol} was bought today, so the ${p.reason === "target" ? "target" : `day ${HOLD_DAYS}`} sale waits for the next trading day to avoid a day trade.`);
-    // Severe: the loss from the approved price reaches sameDayStopPct of the
-    // planned stop distance. A stop at or above that price leaves no
-    // distance, so any loss counts as severe and the sale goes ahead.
-    const distance = Math.max(0, s.entryCents - p.stopCents);
-    const severeCents = s.entryCents - Math.floor((distance * limits.sameDayStopPct) / 100);
+    const severeCents = severeStopCents(s.entryCents, p.stopCents, limits.sameDayStopPct);
     if (q.lastCents > severeCents) {
       return no("sameDay", `${p.symbol} was bought today. The stop sells today only at ${dollars(severeCents)} or below (${limits.sameDayStopPct / 100}× the stop distance); otherwise it waits for the next trading day to avoid a day trade.`);
     }

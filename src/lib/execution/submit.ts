@@ -1,5 +1,5 @@
 import type { Order, Prisma, PrismaClient } from "@/generated/prisma/client";
-import { placedSchema, previewDifference, previewSchema, type OrderBroker, type OrderToSend } from "./broker";
+import { placedSchema, previewDifference, pricesOf, previewSchema, type OrderBroker, type OrderToSend } from "./broker";
 import { link } from "./link";
 import { advance, stopForProblem } from "./record";
 
@@ -77,9 +77,9 @@ export async function placeOnce(db: PrismaClient, broker: OrderBroker, row: Orde
     await advance(db, row, { status: "rejected", detail: "The broker refused the order." }, at);
     return "rejected";
   }
-  const { symbol, side, quantity, limitCents } = order;
+  const { symbol, side, quantity } = order;
   const linked = await link(db, row.id, {
-    brokerId: placed.data.brokerId, symbol, side, quantity, limitCents, state: "new", createdAt: row.startedAt, placedAgent: null, agentInitiated: true,
+    brokerId: placed.data.brokerId, symbol, side, quantity, ...pricesOf(order), state: "new", createdAt: row.startedAt, placedAgent: null, agentInitiated: true,
   }, at, "Accepted by the broker.");
   if (!linked) {
     await stopForProblem(db, row.id, "The broker's answer names a different order from the one found in the account.", at);
