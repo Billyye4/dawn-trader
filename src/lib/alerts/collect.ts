@@ -55,7 +55,7 @@ export async function dueAlerts(db: PrismaClient, now: Date, ceilings: Ceilings 
 
   const updateFrom = from("order-update");
   if (updateFrom) {
-    const finished = await db.order.findMany({ where: { side: "buy", finishedAt: { gte: updateFrom }, status: { not: "not-sent" } }, select: { id: true }, orderBy: { id: "asc" } });
+    const finished = await db.order.findMany({ where: { side: "buy", finishedAt: { gte: updateFrom }, NOT: { status: "not-sent", looks: { gt: 0 } } }, select: { id: true }, orderBy: { id: "asc" } });
     for (const o of finished) events.push({ key: `order-update:${o.id}`, kind: "order-update" });
   }
 

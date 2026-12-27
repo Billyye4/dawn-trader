@@ -4,8 +4,10 @@
 // tool call in a scenario. No model, no network, no cost.
 //
 // Scenario (JSON file named by FAKE_CLAUDE_SCENARIO):
-//   { calls: [{ tool_name, tool_input, tool_response }], skipGate?: boolean, exitCode?: number, limits?, tokens?, output?, hangMs?: number }
-//   (hangMs: how long to hang after the calls, as the CLI does while a tool takes too long)
+//   { calls: [{ tool_name, tool_input, tool_response }], skipGate?: boolean, exitCode?: number, limits?, tokens?, output?, hangMs?: number, noRecord?, isError? }
+//   (hangMs: how long to hang after the calls, as the CLI does while a tool takes too long;
+//   noRecord: the calls run, but nothing is told about them afterwards; isError: the run ends with an error)
+//   A call with `error` instead of tool_response failed, with that text (and `interrupted` if it was cut off).
 //   or { runs: [scenario, …] } for one scenario per invocation.
 // Each decision is appended to FAKE_CLAUDE_LOG, if set.
 
@@ -61,20 +63,25 @@ for (const call of scenario.calls) {
   log({ tool_name: call.tool_name, allowed });
   if (!allowed) continue;
 
-  for (const hook of hooksFor("PostToolUse", call.tool_name)) {
-    runHook(hook.command, { ...base, hook_event_name: "PostToolUse", tool_response: call.tool_response });
-  }
+  if (scenario.noRecord) continue;
+  const event = call.error === undefined ? "PostToolUse" : "PostToolUseFailure";
+  const outcome = call.error === undefined ? { tool_response: call.tool_response } : { error: call.error, is_interrupt: call.interrupted ?? false };
+  for (const hook of hooksFor(event, call.tool_name)) runHook(hook.command, { ...base, hook_event_name: event, ...outcome });
 }
 
 if (scenario.hangMs) await new Promise((r) => setTimeout(r, scenario.hangMs));
 
-// The CLI's line-by-line output: the conversation, tool results included, then
-// the plan's limits and the result. `output` in the scenario replaces it all.
+// The CLI's line-by-line output, as recorded on 2026-12-25: the conversation, with every call
+// (blocked ones too) and its result, then the plan's limits and the result. `output` replaces it all.
 const lines = scenario.output ?? [
   { type: "system", subtype: "init" },
-  ...scenario.calls.map((/** @type {{ tool_response: unknown }} */ c) => ({ type: "user", message: { content: [{ type: "tool_result", content: JSON.stringify(c.tool_response) }] } })),
+  ...scenario.calls.flatMap((/** @type {{ tool_name: string, tool_input: unknown, tool_response?: unknown, error?: string }} */ c, /** @type {number} */ i) => [
+    { type: "assistant", message: { content: [{ type: "tool_use", id: `toolu_fake_${i + 1}`, name: c.tool_name, input: c.tool_input }] } },
+    { type: "user", message: { content: [{ type: "tool_result", content: c.error ?? JSON.stringify(c.tool_response) }] } },
+  ]),
+  { type: "assistant", message: { content: [{ type: "text", text: "DONE" }] } },
   ...(scenario.limits ? [{ type: "rate_limit_event", rate_limit_info: { unifiedWindows: scenario.limits } }] : []),
-  { type: "result", subtype: "success", is_error: false, total_cost_usd: 0.0012, result: "DONE", ...(scenario.tokens ? { modelUsage: { haiku: scenario.tokens } } : {}) },
+  { type: "result", subtype: "success", is_error: scenario.isError ?? false, total_cost_usd: 0.0012, result: "DONE", ...(scenario.tokens ? { modelUsage: { haiku: scenario.tokens } } : {}) },
 ];
 process.stdout.write(lines.map((/** @type {unknown} */ l) => (typeof l === "string" ? l : JSON.stringify(l)) + "\n").join(""));
 process.exit(scenario.exitCode ?? 0);

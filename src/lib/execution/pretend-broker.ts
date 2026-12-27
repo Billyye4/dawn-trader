@@ -21,6 +21,7 @@ export interface Behaviour {
 }
 
 export interface PretendOrder extends OrderReading {
+  stopCents: number | null;
   key: string;
   behaviour: Behaviour;
   looks: number;

@@ -1,3 +1,4 @@
+import { accountCalls, accountResponses, quoteCalls, valued, type AccountResponses } from "@/lib/broker/account";
 import { bridgeRead, type BridgeCall, type BridgeOptions } from "@/lib/broker/cli-bridge";
 import {
   agenticAccountNumber,
@@ -11,12 +12,10 @@ import {
   parsePositions,
   parseQuotes,
   parseTradeApprovals,
-  QUOTE_BATCH,
-  ResponseError,
   wasCutShort,
 } from "@/lib/broker/robinhood";
 import { parsedOrRaw } from "@/lib/broker/shape";
-import { dailyBarsCall, quarterHourCall, quotesCall } from "@/lib/broker/requests";
+import { dailyBarsCall, quarterHourCall } from "@/lib/broker/requests";
 import { addTokens, halveTokens, NO_TOKENS, type CliUsage, type PlanReading, type TokenCount } from "@/lib/claude-usage/read";
 import { addDays } from "@/lib/et-date";
 import type { BarInput, CandleAnswer, DateRange, EarningsCalendar, MarketDataProvider, PortfolioInput, QuoteInput } from "./types";
@@ -28,37 +27,10 @@ const COMBINED_FRESH_MS = 2 * 60 * 1000;
 type Cost = number | null;
 const addCost = (a: Cost, b: Cost): Cost => (a === null || b === null ? null : a + b);
 
-/** The raw account responses one portfolio read collects, in call order. */
-interface AccountResponses {
-  portfolio: unknown;
-  positions: unknown;
-  orders: unknown;
-  approvals: unknown;
-}
-
 /** What a combined quotes-and-portfolio run left for the getPortfolio call after it. */
 type Pending =
   | ({ at: number; quotes: QuoteInput[]; cost: Cost; tokens: TokenCount | null } & AccountResponses)
   | { at: number; error: unknown };
-
-/**
- * The account calls of every portfolio read: the portfolio, positions, recent
- * orders (for the unknown-order check) and the trade approvals setting. All four
- * go in the same CLI run, so the order check costs no extra run.
- */
-function accountCalls(account_number: string): BridgeCall[] {
-  return [
-    { tool: "get_portfolio", input: { account_number } },
-    { tool: "get_equity_positions", input: { account_number } },
-    { tool: "get_equity_orders", input: { account_number } },
-    { tool: "get_trade_approval_setting", input: { account_number } },
-  ];
-}
-
-function accountResponses(responses: unknown[]): AccountResponses {
-  const [portfolio, positions, orders, approvals] = responses;
-  return { portfolio, positions, orders, approvals };
-}
 
 /** Reads the candle responses one by one, so a bad one costs only its own symbols. */
 function candleAnswer(responses: unknown[]): CandleAnswer {
@@ -210,21 +182,13 @@ export class RobinhoodProvider implements MarketDataProvider {
     return { from: window.from, through, events: events.filter((e) => e.reportDate <= through) };
   }
 
-  private static quoteCalls(symbols: string[]): BridgeCall[] {
-    const calls: BridgeCall[] = [];
-    for (let i = 0; i < symbols.length; i += QUOTE_BATCH) {
-      calls.push(quotesCall(symbols.slice(i, i + QUOTE_BATCH)));
-    }
-    return calls;
-  }
-
   async getQuotes(symbols: string[]): Promise<QuoteInput[]> {
     if (this.combine) {
       this.combine = false;
       return this.quotesWithPortfolio(symbols);
     }
     if (symbols.length === 0) return [];
-    return (await this.callWithCandles(RobinhoodProvider.quoteCalls(symbols))).flatMap(parseQuotes);
+    return (await this.callWithCandles(quoteCalls(symbols))).flatMap(parseQuotes);
   }
 
   /**
@@ -238,13 +202,13 @@ export class RobinhoodProvider implements MarketDataProvider {
     try {
       const account_number = await this.accountNumber();
       const quoted = [...new Set([...symbols, ...this.held])];
-      const quoteCalls = RobinhoodProvider.quoteCalls(quoted);
+      const priceCalls = quoteCalls(quoted);
       const before = this.spent;
       const tokensBefore = this.tokens;
       this.tokens = NO_TOKENS;
       let responses;
       try {
-        responses = await this.callWithCandles([...quoteCalls, ...accountCalls(account_number)]);
+        responses = await this.callWithCandles([...priceCalls, ...accountCalls(account_number)]);
       } catch (error) {
         this.tokens = addTokens(tokensBefore, this.tokens); // the quotes job reports a failed run's tokens
         throw error;
@@ -254,8 +218,8 @@ export class RobinhoodProvider implements MarketDataProvider {
       const run = before === null || this.spent === null ? null : this.spent - before;
       const share = run === null ? null : run / 2;
       this.spent = run === null ? null : (before as number) + (run - (share as number));
-      const quotes = responses.slice(0, quoteCalls.length).flatMap(parseQuotes);
-      this.pending = { at, quotes, cost: share, tokens: portfolioTokens, ...accountResponses(responses.slice(quoteCalls.length)) };
+      const quotes = responses.slice(0, priceCalls.length).flatMap(parseQuotes);
+      this.pending = { at, quotes, cost: share, tokens: portfolioTokens, ...accountResponses(responses.slice(priceCalls.length)) };
       const asked = new Set(symbols);
       return quotes.filter((q) => asked.has(q.symbol));
     } catch (error) {
@@ -287,17 +251,8 @@ export class RobinhoodProvider implements MarketDataProvider {
     const tradeApprovals = parseTradeApprovals(account.approvals);
     this.held = held.map((p) => p.symbol);
 
-    // Positions carry no price, so value them at the latest quote.
-    const price = new Map(known.map((q) => [q.symbol, q.last]));
-    const missing = this.held.filter((symbol) => !price.has(symbol));
-    if (missing.length > 0) {
-      for (const q of (await this.call(RobinhoodProvider.quoteCalls(missing))).flatMap(parseQuotes)) price.set(q.symbol, q.last);
-    }
-    const positions = held.map((p) => {
-      const last = price.get(p.symbol);
-      if (last === undefined) throw new ResponseError("get_equity_quotes", `no quote for held symbol ${p.symbol}`);
-      return { ...p, marketValue: Math.round(p.quantity * last * 100) / 100 };
-    });
-    return { ts, ...portfolio, positions, orders, tradeApprovals };
+    const missing = this.held.filter((symbol) => !known.some((q) => q.symbol === symbol));
+    const more = missing.length > 0 ? (await this.call(quoteCalls(missing))).flatMap(parseQuotes) : [];
+    return { ts, ...portfolio, positions: valued(held, [...known, ...more]), orders, tradeApprovals };
   }
 }

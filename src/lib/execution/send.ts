@@ -8,8 +8,8 @@ import { stopOnUnknownOrders, turnOn } from "@/lib/kill-switch";
 import { sessionLabel } from "@/lib/market-session";
 import { OLD_SCALE, readPast, splitAfter, storedCloses } from "@/lib/splits/store";
 import { NOT_A_HELD_STOP } from "./activity";
-import { freshSchema, type Fresh, type OrderBroker, type OrderToSend } from "./broker";
-import { checkPreview, Gone, MAX_READING_AGE_MS, MAX_SEND_MS, placeOnce, retryWaitMs, writeDown } from "./submit";
+import { freshSchema, orderKey, type Fresh, type OrderBroker, type OrderToSend } from "./broker";
+import { checkPreview, Gone, MAX_READING_AGE_MS, MAX_SEND_MS, placeOnce, retryWaitMs, writeDown, type PlaceOutcome } from "./submit";
 
 // Sends an approved order, once (ARCHITECTURE.md, "7. Order executor").
 //
@@ -37,7 +37,7 @@ export interface SendOptions {
 /** When each approval was last tried. In memory: a restart just tries again. */
 export type Tries = Map<number, { count: number; at: number }>;
 
-export type Sent = { suggestionId: number; outcome: "sent" | "rejected" | "unknown" | "stopped" | "waiting" | "gone"; rule?: string };
+export type Sent = { suggestionId: number; outcome: PlaceOutcome | "waiting" | "gone"; rule?: string };
 
 /** Tries every approval that can still be sent, one after another. */
 export async function sendApproved(db: PrismaClient, broker: OrderBroker, options: SendOptions, tries: Tries): Promise<Sent[]> {
@@ -105,9 +105,10 @@ async function sendOne(db: PrismaClient, broker: OrderBroker, { clock, ceilings 
   if (!limits.ok) return wait("limits", "The stored risk limits aren't valid."); // checkEntry already refused; this tells the compiler
 
   // 2. The broker's own reading of the order has to be the one you approved.
-  const order: OrderToSend = { key: `dawn-buy-${id}`, symbol, side: "buy", type: "limit", quantity, limitCents };
+  const order: OrderToSend = { key: orderKey(), symbol, side: "buy", type: "limit", quantity, limitCents };
   const preview = await checkPreview(broker, order);
   if (preview.kind === "unread") return wait("broker", "The broker couldn't preview the order.");
+  if (preview.kind === "hold") return wait(preview.rule, preview.detail);
   if (preview.kind === "different") {
     await turnOn(db, "order-problem", clock());
     await db.riskEvent.create({ data: { ts: clock(), suggestionId: id, rule: "preview", detail: preview.what

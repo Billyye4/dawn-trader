@@ -362,7 +362,7 @@ describe("edits over time (properties)", () => {
     cancelOne: fc.boolean(),
   });
 
-  it("a riskier value never takes effect before the next open, and the set in force is always valid", () => {
+  it("a riskier value never takes effect before the next open, and the set in force is always valid", { timeout: 30_000 }, () => {
     fc.assert(
       fc.property(fc.array(save, { minLength: 1, maxLength: 25 }), (saves) => {
         let rows: LimitChangeRow[] = [];

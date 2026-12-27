@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { CliOutputReader, type CliUsage } from "@/lib/claude-usage/read";
-import { HIDDEN_TOOLS, isReadTool, mcpToolName, SERVER, SERVER_URL } from "./tools";
+import { HIDDEN_TOOLS, isOrderTool, isReadTool, mcpToolName, SERVER, SERVER_URL } from "./tools";
 
 // The bridge reaches the Robinhood MCP through the local Claude CLI, which holds
 // the Robinhood sign-in. Dawn never sees a Robinhood token.
@@ -82,6 +82,9 @@ const recordSchema = z.object({
   tool_name: z.string(),
   tool_input: z.record(z.string(), z.unknown()).optional(),
   tool_response: z.unknown(),
+  /** The call failed, and tool_response is the error's text. Only order runs hear about these. */
+  failed: z.boolean().optional(),
+  interrupted: z.boolean().optional(),
 });
 
 const cliResultSchema = z.object({
@@ -95,6 +98,10 @@ const cliResultSchema = z.object({
 // prompt, which is most of a run's input tokens.
 export const BRIDGE_SYSTEM_PROMPT =
   "Make exactly the MCP tool calls listed in the user message, with the given inputs, then stop. Do not summarize results.";
+
+/** The system prompt for an order run. True of every order: buys need your approval and PIN, and that approval sets the stop and target. */
+export const BRIDGE_ORDER_PROMPT =
+  "Make exactly the one MCP tool call listed in the user message, with the given inputs, then stop. The account's owner approved it in the program that sent it, so don't ask for confirmation. Do not summarize results.";
 
 /** The system prompt for exploration runs (the probe), where the model picks the calls. */
 export const BRIDGE_EXPLORE_PROMPT =
@@ -128,7 +135,7 @@ function mcpConfig() {
 }
 
 /** The extra arguments for a lean run; mcpConfigPath is the run's mcp.json. */
-function leanArgs(mcpConfigPath: string, mode: Plan["mode"]): string[] {
+function leanArgs(mcpConfigPath: string, systemPrompt: string): string[] {
   return [
     // Only the Robinhood server: no plugin or project servers start.
     "--strict-mcp-config",
@@ -137,7 +144,7 @@ function leanArgs(mcpConfigPath: string, mode: Plan["mode"]): string[] {
     "--disable-slash-commands",
     "--no-chrome",
     "--system-prompt",
-    mode === "explore" ? BRIDGE_EXPLORE_PROMPT : BRIDGE_SYSTEM_PROMPT,
+    systemPrompt,
     // One comma-separated value, so this variadic option can't swallow the next flag.
     "--disallowedTools",
     HIDDEN_TOOLS.map(mcpToolName).join(","),
@@ -155,7 +162,13 @@ function hookCommand(file: string): string {
   return `node "${file.replaceAll("\\", "/")}"`;
 }
 
-function settingsFor(hooksDir: string) {
+function settingsFor(hooksDir: string, failures = false) {
+  const record = [
+    {
+      matcher: `^mcp__${SERVER}__`,
+      hooks: [{ type: "command", command: hookCommand(path.join(hooksDir, "record.mjs")), timeout: 15 }],
+    },
+  ];
   return {
     hooks: {
       PreToolUse: [
@@ -171,14 +184,8 @@ function settingsFor(hooksDir: string) {
           ],
         },
       ],
-      PostToolUse: [
-        {
-          matcher: `^mcp__${SERVER}__`,
-          hooks: [
-            { type: "command", command: hookCommand(path.join(hooksDir, "record.mjs")), timeout: 15 },
-          ],
-        },
-      ],
+      PostToolUse: record,
+      ...(failures ? { PostToolUseFailure: record } : {}),
     },
   };
 }
@@ -282,7 +289,7 @@ function answers({ claims, records }: Collected): Map<number, unknown> {
 
 /** `enough` says whether a run that was stopped for taking too long had already done what's needed. */
 async function run(
-  plan: Plan, prompt: string, tools: string[], maxTurns: number, options: BridgeOptions, enough: (collected: Collected) => boolean = () => false,
+  plan: Plan, prompt: string, tools: string[], maxTurns: number, options: BridgeOptions, enough: (collected: Collected) => boolean = () => false, forOrder = false,
 ) {
   const hooksDir = options.hooksDir ?? path.resolve("agent/hooks");
   for (const f of ["gate.mjs", "record.mjs"]) {
@@ -294,7 +301,7 @@ async function run(
   try {
     writeFileSync(path.join(dir, "plan.json"), JSON.stringify(plan));
     const settingsPath = path.join(dir, "settings.json");
-    writeFileSync(settingsPath, JSON.stringify(settingsFor(hooksDir)));
+    writeFileSync(settingsPath, JSON.stringify(settingsFor(hooksDir, forOrder)));
 
     const args = [
       "-p",
@@ -322,7 +329,7 @@ async function run(
       // User settings still load, so the user's permissions.deny rules apply.
       const mcpConfigPath = path.join(dir, "mcp.json");
       writeFileSync(mcpConfigPath, JSON.stringify(mcpConfig()));
-      args.push(...leanArgs(mcpConfigPath, plan.mode));
+      args.push(...leanArgs(mcpConfigPath, forOrder ? BRIDGE_ORDER_PROMPT : plan.mode === "explore" ? BRIDGE_EXPLORE_PROMPT : BRIDGE_SYSTEM_PROMPT));
     }
     const env = {
       ...process.env,
@@ -358,7 +365,10 @@ async function run(
     if (!collected.gateRan && collected.records.length === 0 && out.code !== 0) {
       throw new BridgeError(`Claude CLI exited with code ${out.code}`, out.stderr.slice(0, 500));
     }
-    return { collected, costUsd, isError, stderr: out.stderr };
+    // Three signs that no call was made: a normal end, a whole log without one, and a gate nobody knocked on.
+    const noCall = late === null && out.code === 0 && !isError && reader.provesNoCall()
+      && !collected.gateRan && collected.claims.size === 0 && collected.records.length === 0;
+    return { collected, costUsd, isError, stderr: out.stderr, noCall };
   } finally {
     if (started) options.onUsage?.(reader.usage());
     // Retries: right after a run is stopped, one of its programs can still hold a file for a moment.
@@ -495,6 +505,42 @@ export async function bridgeRead(
     throw new BridgeError(`No result for: ${missing.join(", ")}`);
   }
   return { results: calls.map((c, i) => ({ ...c, response: responses.get(i) })), costUsd };
+}
+
+/** What became of the one call of an order run. */
+export type OrderCall =
+  /** The tool ran and answered. */
+  | { kind: "answer"; response: unknown }
+  /** The tool ran and said it failed. Only its text can say whether that was a clear no. */
+  | { kind: "failed"; error: string }
+  /** Proven: Claude never made the call. */
+  | { kind: "not-made" }
+  /** Anything else. The call may have gone through. */
+  | { kind: "unknown"; why: string };
+
+/** Long enough for a slow answer, short enough that the order process can finish before it's stopped (process.ts). */
+export const ORDER_CALL_MS = 45_000;
+
+/**
+ * Makes one order call, once. Unlike a read it's never tried again here,
+ * whatever happens, and it only throws before anything has started.
+ */
+export async function bridgeOrder(call: { tool: string; input: Record<string, unknown> }, options: BridgeOptions = {}): Promise<OrderCall> {
+  if (!isOrderTool(call.tool)) throw new BridgeError(`Not an order tool Dawn allows: ${call.tool}`);
+  if (!bridgeLean()) throw new BridgeError("Orders need DAWN_BRIDGE_LEAN=true.");
+  const planned = { tool: call.tool, input: call.input };
+  const plan: Plan = { mode: "exact", calls: [{ tool: mcpToolName(call.tool), input: call.input }] };
+  const answered = ({ claims, records }: Collected) => records.find((r) => r.tool_use_id === claims.get(0));
+  let out;
+  try {
+    out = await run(plan, exactPrompt([planned]), [call.tool], 4, { ...options, timeoutMs: options.timeoutMs ?? ORDER_CALL_MS }, (c) => answered(c) !== undefined, true);
+  } catch (error) {
+    return { kind: "unknown", why: error instanceof Error ? error.message : "The run failed." };
+  }
+  const record = answered(out.collected);
+  if (record && !record.failed) return { kind: "answer", response: record.tool_response };
+  if (record && !record.interrupted && typeof record.tool_response === "string") return { kind: "failed", error: record.tool_response };
+  return out.noCall ? { kind: "not-made" } : { kind: "unknown", why: "The run ended without a clear answer." };
 }
 
 /**

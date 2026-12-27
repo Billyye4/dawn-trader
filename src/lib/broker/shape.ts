@@ -32,6 +32,16 @@ export function shapeOf(value: unknown, depth = 0): unknown {
   return typeof value;
 }
 
+/**
+ * The yes/no values and single plain words in a response, like "tradable". Only for
+ * an answer that's about a stock, not about you or your account.
+ */
+export function plainWords(value: unknown, path = "$"): string[] {
+  if (Array.isArray(value)) return value.slice(0, 3).flatMap((x, i) => plainWords(x, `${path}[${i}]`));
+  if (value && typeof value === "object") return Object.entries(value).flatMap(([k, v]) => (SENSITIVE_KEY.test(k) ? [] : plainWords(v, `${path}.${k}`)));
+  return typeof value === "boolean" || (typeof value === "string" && /^[A-Za-z][A-Za-z_]{0,39}$/.test(value)) ? [`${path}: ${value}`] : [];
+}
+
 /** Tool arguments with sensitive values replaced, for printing. */
 export function redactInput(input: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(

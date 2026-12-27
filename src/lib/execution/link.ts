@@ -7,7 +7,7 @@ import type { OrderInput } from "@/lib/ingest/types";
 // neither, so the unknown-order check stops everything instead of guessing.
 
 type Client = PrismaClient | Prisma.TransactionClient;
-export type AccountOrder = OrderInput & { limitCents?: number | null; stopCents?: number | null };
+export type AccountOrder = OrderInput & { type?: string | null; limitCents?: number | null; stopCents?: number | null };
 
 /** The broker's clock may be a little behind this PC's. */
 export const CLOCK_SLACK_MS = 60_000;
@@ -20,10 +20,11 @@ export function brokerOrderRow(o: AccountOrder, now: Date, placedByDawn = false)
   };
 }
 
-type Sent = Pick<Order, "symbol" | "side" | "type" | "quantity" | "limitCents" | "startedAt">;
+type Sent = Pick<Order, "key" | "symbol" | "side" | "type" | "quantity" | "limitCents" | "startedAt">;
 
-/** Whether an order's prices, as read, could be this order's. A price that wasn't read rules nothing out. */
-export function samePrices(sent: Pick<Order, "type" | "limitCents">, seen: { limitCents?: number | null; stopCents?: number | null }): boolean {
+/** Whether an order's type and prices, as read, could be this order's. What wasn't read rules nothing out. */
+export function samePrices(sent: Pick<Order, "type" | "limitCents">, seen: Pick<AccountOrder, "type" | "limitCents" | "stopCents">): boolean {
+  if (seen.type && seen.type !== sent.type) return false;
   // A stop has only a stop price, and a limit order only a limit, so the other one gives away a different order.
   const [own, other] = sent.type === "stop" ? [seen.stopCents, seen.limitCents] : [seen.limitCents, seen.stopCents];
   return (own ?? sent.limitCents) === sent.limitCents && (other ?? null) === null;
@@ -31,6 +32,8 @@ export function samePrices(sent: Pick<Order, "type" | "limitCents">, seen: { lim
 
 /** Whether an order in the account could be this one of Dawn's. */
 export function couldBe(sent: Sent, seen: AccountOrder): boolean {
+  // Its own id settles it either way. Whether the rest matches is checked once it's linked (track.ts).
+  if (seen.refId) return seen.refId.toLowerCase() === sent.key.toLowerCase();
   return seen.symbol === sent.symbol && seen.side === sent.side && seen.quantity === sent.quantity
     && samePrices(sent, seen)
     // You don't trade by hand in this account, so an order marked as yours alone isn't Dawn's.
@@ -46,11 +49,14 @@ export async function candidates(db: Client, sent: Sent, seen: readonly AccountO
   return possible.filter((o) => !known.has(o.brokerId));
 }
 
-/** Records that an account order is Dawn's. Safe to repeat. Returns false if the order already has a different one. */
-export async function link(db: PrismaClient, orderId: number, seen: AccountOrder, now: Date, detail: string): Promise<boolean> {
+/**
+ * Records that an account order is Dawn's. Safe to repeat. Returns false if the order already has a different one.
+ * `looked` is false when the broker only said so, and nobody has seen it in the account yet.
+ */
+export async function link(db: PrismaClient, orderId: number, seen: AccountOrder, now: Date, detail: string, looked = true): Promise<boolean> {
   return db.$transaction(async (tx) => {
     const { count } = await tx.order.updateMany({
-      where: { id: orderId, brokerId: null, status: { in: ["sending", "unknown"] } }, data: { brokerId: seen.brokerId, status: "open", lastLookAt: now },
+      where: { id: orderId, brokerId: null, status: { in: ["sending", "unknown"] } }, data: { brokerId: seen.brokerId, status: "open", ...(looked ? { lastLookAt: now } : {}) },
     });
     await tx.brokerOrder.upsert({ where: { brokerId: seen.brokerId }, create: brokerOrderRow(seen, now, count === 1), update: count === 1 ? { placedByDawn: true } : {} });
     const order = await tx.order.findUniqueOrThrow({ where: { id: orderId } });

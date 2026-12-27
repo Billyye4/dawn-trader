@@ -12,7 +12,7 @@ import type { Behaviour } from "@/lib/execution/pretend-broker";
 import { settleNotSent } from "@/lib/execution/track";
 import { haltEverything, readKillSwitch, turnOff, turnOn } from "@/lib/kill-switch";
 import { setFirstPin } from "@/lib/security/pin";
-import { approveFast, bought, holding, market, MINUTE, priced, SECOND } from "./helpers/broker";
+import { approveFast, bought, holding, market, MINUTE, priced, SECOND, UUID } from "./helpers/broker";
 import { testDb } from "./helpers/db";
 import { addAccount, addPick, addStock, NOW, PIN, reset } from "./helpers/picks";
 
@@ -73,7 +73,7 @@ describe("a stop or target", () => {
     const entry = await bought(db);
     const m = at(18.95);
     await m.run(db);
-    expect(await sales()).toMatchObject([{ entryId: entry.id, suggestionId: null, attempt: 1, quantity: 4, limitCents: 1892, stopCents: 1900, targetCents: 2150, status: "open", key: `dawn-sell-${entry.id}-1` }]);
+    expect(await sales()).toMatchObject([{ entryId: entry.id, suggestionId: null, attempt: 1, quantity: 4, limitCents: 1892, stopCents: 1900, targetCents: 2150, status: "open", key: expect.stringMatching(UUID) }]);
     await m.next();
     expect(await sales()).toMatchObject([{ status: "filled", filledQty: 4, avgFillPrice: 18.94 }]);
     for (let i = 0; i < 10; i++) await m.next();

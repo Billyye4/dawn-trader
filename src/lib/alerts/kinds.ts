@@ -33,7 +33,7 @@ export const ALERT_LABEL: Record<AlertKind, { label: string; when: string }> = {
   "order-problem": { label: "Order problem", when: "Something unexpected happened with one of Dawn's orders, so it stopped itself." },
   "exit-problem": { label: "Stock not protected", when: "A sale at a stop, at a target or on day 20 hasn't gone through after 5 minutes, or for 5 minutes while the market is open a stock had no stop at the broker or prices couldn't be checked." },
   approval: { label: "Waiting for your approval", when: "A pick passed every check and needs your yes or no." },
-  "order-update": { label: "Order update", when: "An order you approved filled, was cancelled or was refused." },
+  "order-update": { label: "Order update", when: "An order you approved filled, was cancelled, was refused or never reached the broker." },
   exit: { label: "Exit filled", when: "Dawn sold shares at a stop, at a target or on day 20." },
   split: { label: "Stock split", when: "A stock Dawn holds or watches split, and Dawn updated its numbers." },
   suggestions: { label: "New suggestions", when: "A scheduled agent run made picks." },

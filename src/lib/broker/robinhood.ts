@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { BarInput, EarningsEventInput, OrderInput, PositionInput, QuoteInput } from "@/lib/ingest/types";
+import type { OrderReading } from "@/lib/execution/broker";
 import { parsedOrRaw } from "./shape";
 
 // Parsers for Robinhood MCP responses, as recorded by the probe on 2026-12-04.
@@ -17,7 +18,7 @@ export class ResponseError extends Error {
 }
 
 /** A decimal number sent as a string, e.g. "512.340000". */
-const num = z
+export const num = z
   .union([z.string(), z.number()])
   .transform((v) => (typeof v === "number" ? v : v.trim() === "" ? NaN : Number(v)))
   .pipe(z.number().finite());
@@ -39,15 +40,23 @@ const isoTime = z.string().transform((s, ctx) => {
   return d;
 });
 
+/** The text of a tool response. The CLI hands over either the text itself or a list with one text block. */
+export function responseText(response: unknown): string | null {
+  if (typeof response === "string") return response;
+  const block = z.tuple([z.object({ type: z.literal("text"), text: z.string() })]).safeParse(response);
+  return block.success ? block.data[0].text : null;
+}
+
 /** Parses the JSON text of a tool response and validates its `data` part. */
-function parse<T extends z.ZodType>(tool: string, response: unknown, data: T): z.infer<T> {
-  if (typeof response !== "string") throw new ResponseError(tool, "response is not text");
+export function parse<T extends z.ZodType>(tool: string, response: unknown, data: T): z.infer<T> {
+  const text = responseText(response);
+  if (text === null) throw new ResponseError(tool, "response is not text");
   let json: unknown;
   try {
-    json = JSON.parse(response);
+    json = JSON.parse(text);
   } catch {
     // Errors come back as plain text. Keep only the start: it never holds data.
-    throw new ResponseError(tool, `not JSON: ${response.slice(0, 160)}`);
+    throw new ResponseError(tool, `not JSON: ${text.slice(0, 160)}`);
   }
   const result = z.object({ data: z.unknown() }).safeParse(json);
   const inner = result.success ? data.safeParse(result.data.data) : null;
@@ -129,42 +138,118 @@ export function parsePositions(response: unknown): Omit<PositionInput, "marketVa
 // Fields as recorded by the probe on 2026-12-19, from an account with past
 // orders. Robinhood lists the newest first; a non-empty `next` means older
 // pages exist. Dawn reads only the first page: new orders are always on it.
-const ordersData = z.object({
-  orders: z.array(
-    z.object({
-      id: z.string().min(1),
-      symbol: z.string().min(1),
-      side: z.string(),
-      state: z.string().min(1),
-      // Null for dollar-based orders until shares are known.
-      quantity: optionalPrice,
-      created_at: isoTime,
-      placed_agent: z.string().nullable().optional(),
-      agent_initiated: z.boolean().nullable().optional(),
-    }),
-  ),
+const orderData = z.object({
+  id: z.string().min(1),
+  ref_id: z.string().nullable().optional(),
+  symbol: z.string().min(1),
+  side: z.string(),
+  state: z.string().min(1),
+  // Null for dollar-based orders until shares are known.
+  quantity: optionalPrice,
+  created_at: isoTime,
+  placed_agent: z.string().nullable().optional(),
+  agent_initiated: z.boolean().nullable().optional(),
 });
+const ordersData = z.object({ orders: z.array(orderData) });
+
+function orderInput(o: z.infer<typeof orderData>): OrderInput {
+  const side = o.side.toLowerCase();
+  if (side !== "buy" && side !== "sell") throw new ResponseError("get_equity_orders", `order side "${o.side.slice(0, 20)}" isn't supported`);
+  return {
+    brokerId: o.id,
+    symbol: o.symbol.toUpperCase(),
+    side,
+    quantity: o.quantity,
+    state: o.state,
+    createdAt: o.created_at,
+    placedAgent: o.placed_agent || null,
+    agentInitiated: o.agent_initiated ?? null,
+    refId: o.ref_id || null,
+  };
+}
 
 /**
  * The account's equity orders, for the unknown-order check. Account numbers,
  * prices, fees and executions are dropped: Dawn only needs to know an order exists.
  */
 export function parseOrders(response: unknown): OrderInput[] {
-  const { orders } = parse("get_equity_orders", response, ordersData);
-  return orders.map((o) => {
-    const side = o.side.toLowerCase();
-    if (side !== "buy" && side !== "sell") throw new ResponseError("get_equity_orders", `order side "${o.side.slice(0, 20)}" isn't supported`);
+  return parse("get_equity_orders", response, ordersData).orders.map(orderInput);
+}
+
+const readingData = z.object({
+  orders: z.array(
+    orderData.extend({
+      type: z.string(),
+      trigger: z.string().nullable().optional(),
+      price: optionalPrice,
+      stop_price: optionalPrice,
+      cumulative_quantity: num,
+      average_price: optionalPrice,
+      time_in_force: z.string().nullable().optional(),
+    }),
+  ),
+});
+
+/** Whole cents, or null for a price that isn't: Dawn never sends one of those. */
+const toCents = (price: number | null): number | null => {
+  const cents = price === null ? 0 : Math.round(price * 100);
+  return price !== null && cents > 0 && Math.abs(price * 100 - cents) < 1e-6 ? cents : null;
+};
+
+/** Robinhood says "market" with trigger "stop" for a stop market order; its order tools say "stop_market". */
+function kindOf(type: string, trigger: string): "limit" | "stop" | "other" {
+  const stops = trigger === "stop" || type.startsWith("stop");
+  if (type === "limit" && !stops) return "limit";
+  return stops && (type === "market" || type === "stop_market") ? "stop" : "other";
+}
+
+/** The same orders with what Dawn needs to recognize and follow its own. */
+export function parseOrderReadings(response: unknown): OrderReading[] {
+  return parse("get_equity_orders", response, readingData).orders.map((o) => {
+    const type = kindOf(o.type.toLowerCase(), (o.trigger ?? "").toLowerCase());
+    const lasts = o.time_in_force?.toLowerCase();
     return {
-      brokerId: o.id,
-      symbol: o.symbol.toUpperCase(),
-      side,
-      quantity: o.quantity,
-      state: o.state,
-      createdAt: o.created_at,
-      placedAgent: o.placed_agent || null,
-      agentInitiated: o.agent_initiated ?? null,
+      ...orderInput(o),
+      type,
+      // A stop market order has no limit, whatever Robinhood puts there.
+      limitCents: type === "stop" ? null : toCents(o.price),
+      stopCents: toCents(o.stop_price),
+      untilCancelled: lasts ? lasts === "gtc" : null,
+      filledQuantity: o.cumulative_quantity,
+      avgFillPrice: o.average_price,
     };
   });
+}
+
+// get_equity_tradability --------------------------------------------------
+
+const tradableData = z.object({
+  results: z.array(
+    z.looseObject({
+      symbol: z.string(),
+      state: z.string(),
+      tradeable: z.boolean(),
+      account_type_tradabilities: z.array(z.object({ account_type_tradability: z.string() })),
+    }),
+  ),
+});
+
+/**
+ * Whether this account can trade the stock in regular hours, by the rules in
+ * Robinhood's own guide text (read 2026-12-27). Only a clear yes is one.
+ */
+export function parseTradable(response: unknown, symbol: string): boolean {
+  const rows = parse("get_equity_tradability", response, tradableData).results.filter((r) => r.symbol === symbol);
+  return rows.length > 0 && rows.every((r) =>
+    r.tradeable && r.state === "active"
+    // Asked for one account, so every entry is about it. With none, Robinhood says to go by the two above.
+    && r.account_type_tradabilities.every((a) => a.account_type_tradability === "tradable")
+    && !halted(r));
+}
+
+/** Robinhood names halts in internal_halt_* fields. Their values haven't been seen, so any that isn't empty counts, whichever session it's for. */
+function halted(row: Record<string, unknown>): boolean {
+  return Object.entries(row).some(([key, v]) => key.startsWith("internal_halt") && v !== null && v !== false && v !== "" && !(Array.isArray(v) && v.length === 0));
 }
 
 // get_trade_approval_setting ----------------------------------------------

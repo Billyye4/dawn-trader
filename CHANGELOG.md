@@ -68,9 +68,18 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
   - The kill switch and "Halt everything" leave these stops in place, and the menu now says so.
   - A stop counts as a sale only once it sells. The loss and wash-sale rules count from the day Dawn sees it. The day-trade rule counts that day and the day the stop was placed, which can only count too many.
   - In the demo, AURORA is now sold by its stop, and the demo account has Robinhood's trade approvals off. **Nothing can place a real order.** Needs migration `broker_stops`: one new column on orders, and no other change to them.
+- **The code for Robinhood's order tools, connected to nothing.** It turns "buy 5 shares at $20" or "leave a stop at $18" into Robinhood's own order call and reads the answer. Only tests use it, with a made-up Claude and made-up answers, and a test fails if anything else does. Your own database still can't send an order.
+  - One Claude run makes one order call, once. Whatever happens, that order is never sent again.
+  - If Claude skips the call, Dawn only believes it when three separate signs agree that nothing was sent. Then a stop or a sale gets a new try, with growing waits. A buy ends, and the inbox says its approval is used up. With any doubt, Dawn looks for the order in the account instead.
+  - Every order gets its own random id, saved before it's sent. A lost order is found by that id, so another order with the same price and shares can't be mistaken for it.
+  - If Robinhood's preview wants your approval or shows a warning, the order isn't sent, and Dawn says why and asks again later. A sale at the target puts its stop back meanwhile. With trade approvals on, a stop that works is no longer cancelled for a sale that would only wait for you.
+  - A stop that Robinhood would end at the close turns the kill switch on, and a new stop is looked up in the account within a minute instead of after 15.
+  - ARCHITECTURE.md lists what has to be seen on a real order before this is turned on. No migration and no new package.
 
 ### Changed
 
+- `npm run probe:robinhood` also asks whether SPY can be traded, to learn that answer's shape. It's read-only, like the rest. The answer (2026-12-27) differed from the guess, so the order code now reads the real one: the stock must be active, tradeable, tradable for your account and not halted.
+- Tests that write a lot to their throwaway databases take about half as long, because they no longer wait for the disk after each write. A slow GitHub machine had pushed some past their time limits.
 - **A text credit instead of the TradingView logo.** A small "Charts by TradingView" link now sits under each chart, so nothing covers the volume bars. TradingView's license asks for that link and for its copyright notice, which was missing and is now in the README.
 - **Daily candles and quotes are asked for the way Robinhood now describes:** a list of symbols and a start time, instead of one symbol with a span. One request covers up to 75 stocks for the daily refresh, 16 for a new stock's three years and 10 for the research tests' five, so the daily refresh of 30 stocks takes one Claude run instead of four. An answer Robinhood cut short now fails the fetch, which is tried again, instead of saving half a history. A stock left out of an answer is now reported as rejected.
 - Today's "Claude this month" panel is now "Dawn's Claude use": tokens and their value at API prices for the last 5 hours, 7 days and month, and each job's share of the week. Tokens are counted from this version on.

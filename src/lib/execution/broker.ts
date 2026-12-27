@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { orderSchema, portfolioSchema, quoteSchema, symbolSchema } from "@/lib/ingest/types";
 
@@ -6,10 +7,13 @@ import { orderSchema, portfolioSchema, quoteSchema, symbolSchema } from "@/lib/i
 // checked against these shapes before it's used, so an answer Dawn doesn't
 // understand is never read as "it went through" or "it didn't".
 
+/** A new order's id. Random, so it never repeats, even after a restored backup starts counting orders again. */
+export const orderKey = (): string => randomUUID();
+
 const wholeCents = z.number().int().positive();
 
 interface AnyOrder {
-  /** The same for every try at this order. */
+  /** Its own id, from orderKey(). Saved before the order goes out, so a lost one can be found by it. */
   key: string;
   symbol: string;
   /** Whole shares. */
@@ -46,11 +50,17 @@ export const previewSchema = z.object({
   limitCents: z.number().finite().nullable(),
   /** The price that triggers a stop; null when it isn't one. */
   stopCents: z.number().finite().nullable().default(null),
+  /** Why the broker wouldn't simply place it, or null. Dawn doesn't send such an order. */
+  hold: z.object({ rule: z.enum(["tradeApprovals", "warning"]), detail: z.string().min(1).max(300) }).nullable().default(null),
 });
-export type Preview = z.infer<typeof previewSchema>;
+export type Preview = z.input<typeof previewSchema>;
 
 /** One order in the account, with what Dawn needs to recognize and follow it. */
 export const orderReadingSchema = orderSchema.extend({
+  /** What kind of order it is; null when not read. Dawn never sends an "other". */
+  type: z.enum(["limit", "stop", "other"]).nullable().default(null),
+  /** Whether it stays until it's cancelled, rather than ending at the close; null when not read. */
+  untilCancelled: z.boolean().nullable().default(null),
   limitCents: wholeCents.nullable(),
   /** The price that triggers a stop; null when it isn't one, or wasn't given. */
   stopCents: wholeCents.nullable().default(null),
@@ -58,7 +68,7 @@ export const orderReadingSchema = orderSchema.extend({
   /** Dollars per share; null until something fills. */
   avgFillPrice: z.number().finite().positive().nullable(),
 });
-export type OrderReading = z.infer<typeof orderReadingSchema>;
+export type OrderReading = z.input<typeof orderReadingSchema>;
 
 /** Everything the last check needs, read together. */
 export const freshSchema = z.object({
@@ -69,19 +79,21 @@ export const freshSchema = z.object({
   /** This stock's daily closes over the last few weeks, as the broker gives them now: a stock split changes them. */
   closes: z.array(z.object({ ts: z.date(), close: z.number().finite().positive() })),
 });
-export type Fresh = z.infer<typeof freshSchema>;
+export type Fresh = z.input<typeof freshSchema>;
 
 export const lookSchema = z.object({ orders: z.array(orderReadingSchema), quotes: z.array(quoteSchema) });
-export type Look = z.infer<typeof lookSchema>;
+export type Look = z.input<typeof lookSchema>;
 
 /**
- * "refused" means the broker clearly said no, so nothing was placed. Anything
+ * "refused" means the broker clearly said no, so nothing was placed. "not-made"
+ * means it's proven that the broker was never asked. Anything
  * unclear must be thrown or left malformed: Dawn then treats the order as
  * unknown and looks for it.
  */
 export const placedSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("accepted"), brokerId: z.string().min(1).max(100) }),
   z.object({ kind: z.literal("refused") }),
+  z.object({ kind: z.literal("not-made") }),
 ]);
 export type Placed = z.infer<typeof placedSchema>;
 
@@ -100,7 +112,7 @@ export interface OrderBroker {
 }
 
 /** The first way a preview differs from the order, or null when it's the same order. */
-export function previewDifference(order: OrderToSend, preview: Preview): string | null {
+export function previewDifference(order: OrderToSend, preview: Omit<z.infer<typeof previewSchema>, "hold">): string | null {
   const wanted = { ...order, ...pricesOf(order) };
   for (const field of ["symbol", "side", "type", "quantity", "limitCents", "stopCents"] as const) {
     if (wanted[field] !== preview[field]) return { symbol: "stock", side: "side", type: "order type", quantity: "number of shares", limitCents: "price", stopCents: "stop price" }[field];

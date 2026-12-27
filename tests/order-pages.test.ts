@@ -94,10 +94,10 @@ it("every status has its own words", () => {
   const o = (over: Partial<Order>) => orderStatus({ status: "open", quantity: 4, filledQty: 0, looks: 0, startedAt: NOW, cancelAfter: later(6 * MINUTE), cancelReason: null, ...over } as Order, later(5 * MINUTE));
   expect([
     o({ status: "sending" }), o({ status: "unknown", looks: 2 }), o({ status: "unknown", looks: 3 }), o({ cancelAfter: later(11 * MINUTE) }), o({ filledQty: 2 }), o({ cancelReason: "x" }), o({ cancelReason: "x", filledQty: 1 }),
-    o({ status: "filled", filledQty: 4 }), o({ status: "cancelled" }), o({ status: "cancelled", filledQty: 1 }), o({ status: "rejected" }), o({ status: "not-sent" }), o({ status: "?" }),
+    o({ status: "filled", filledQty: 4 }), o({ status: "cancelled" }), o({ status: "cancelled", filledQty: 1 }), o({ status: "rejected" }), o({ status: "not-sent", looks: 3 }), o({ status: "not-sent" }), o({ status: "?" }),
   ]).toEqual([
     "Sending", "Checking whether it went through", "Needs your answer", "Open, 6 m left", "2 of 4 filled, 1 m left", "Cancelling", "Cancelling the rest, 1 of 4 filled",
-    "Filled", "Cancelled, nothing bought", "Cancelled, 1 of 4 filled", "Refused by the broker", "Not sent", "Unknown status",
+    "Filled", "Cancelled, nothing bought", "Cancelled, 1 of 4 filled", "Refused by the broker", "Not sent", "Never reached the broker", "Unknown status",
   ]);
 });
 
@@ -245,6 +245,7 @@ describe("the words for a sale", () => {
     ["a stop and a price nobody could read", open({ rule: "quote", detail: "The price is old." }, [stop()]), state, "The price is old. A stop at $19.00 is held at the broker, so it works even while Dawn is off.", true],
     ["no stop where there should be one", open({ rule: "no-stop", detail: "No stop is held." }), state, "No stop is held.", true],
     ["a stop the broker should be selling", open({ rule: "broker-sells", dueSince: NOW, detail: "The broker should be selling." }, [stop()]), state, "Should be sold. The broker should be selling.", true],
+    ["a sale the broker holds up, with its stop still there", open({ rule: "warning", dueSince: NOW, detail: "Robinhood has a warning." }, [stop()]), state, "Should be sold. Robinhood has a warning. A stop at $19.00 is held at the broker, so it works even while Dawn is off.", true],
     ["a stop being cancelled isn't held", open({ rule: "no-stop", detail: "The old one goes first." }, [stop({ cancelReason: "Moving the stop." })]), state, "The old one goes first.", true],
     ["a lost stop", open({}, [stop({ status: "unknown", looks: 3, startedAt: later(-5 * MINUTE) })]), state, "Not protected: Dawn lost track of its stop and needs your answer below.", true],
     ["a stop that isn't in the account", open({}, [stop({ problem: "It's gone.", looks: 3 })]), state, "Maybe not protected. It's gone.", true],

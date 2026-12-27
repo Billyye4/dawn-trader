@@ -18,8 +18,11 @@ export const retryWaitMs = (tries: number): number => (tries <= 0 ? 0 : tries <=
 /** Thrown inside writeDown's check when the order shouldn't exist after all. */
 export class Gone extends Error {}
 
-/** "unread" can be tried again. "different" means the broker understood another order, so everything should stop. */
-export type PreviewCheck = { kind: "same" } | { kind: "unread" } | { kind: "different"; what: string | null };
+/**
+ * "unread" can be tried again. "hold" means the broker wants your approval or has a warning, so it isn't sent for now.
+ * "different" means the broker understood another order, so everything should stop.
+ */
+export type PreviewCheck = { kind: "same" } | { kind: "unread" } | { kind: "hold"; rule: string; detail: string } | { kind: "different"; what: string | null };
 
 /** Whether the broker reads the order the way Dawn wrote it. `what` is null when its answer made no sense. */
 export async function checkPreview(broker: OrderBroker, order: OrderToSend): Promise<PreviewCheck> {
@@ -32,7 +35,8 @@ export async function checkPreview(broker: OrderBroker, order: OrderToSend): Pro
   const preview = previewSchema.safeParse(answer);
   if (!preview.success) return { kind: "different", what: null };
   const what = previewDifference(order, preview.data);
-  return what ? { kind: "different", what } : { kind: "same" };
+  if (what) return { kind: "different", what };
+  return preview.data.hold ? { kind: "hold", ...preview.data.hold } : { kind: "same" };
 }
 
 /**
@@ -57,7 +61,10 @@ export async function writeDown(
   }
 }
 
-export type PlaceOutcome = "sent" | "rejected" | "unknown" | "stopped";
+export type PlaceOutcome = "sent" | "rejected" | "not-sent" | "unknown" | "stopped";
+
+/** Whether an order ended because Dawn's call was never made, not because you answered for it. */
+export const wasNeverMade = (order: Pick<Order, "status" | "looks">): boolean => order.status === "not-sent" && order.looks === 0;
 
 /** Sends an order that writeDown has saved. Once: only a clear answer counts as one, and nothing here tries again. */
 export async function placeOnce(db: PrismaClient, broker: OrderBroker, row: Order, order: OrderToSend, clock: () => Date): Promise<PlaceOutcome> {
@@ -77,10 +84,15 @@ export async function placeOnce(db: PrismaClient, broker: OrderBroker, row: Orde
     await advance(db, row, { status: "rejected", detail: "The broker refused the order." }, at);
     return "rejected";
   }
+  if (placed.data.kind === "not-made") {
+    // Proven, so nothing has to be looked for. This order still never goes out: a new try is a new order.
+    await advance(db, row, { status: "not-sent", detail: "The request never left for the broker, so nothing was sent." }, at);
+    return "not-sent";
+  }
   const { symbol, side, quantity } = order;
   const linked = await link(db, row.id, {
     brokerId: placed.data.brokerId, symbol, side, quantity, ...pricesOf(order), state: "new", createdAt: row.startedAt, placedAgent: null, agentInitiated: true,
-  }, at, "Accepted by the broker.");
+  }, at, "Accepted by the broker.", false);
   if (!linked) {
     await stopForProblem(db, row.id, "The broker's answer names a different order from the one found in the account.", at);
     return "stopped";

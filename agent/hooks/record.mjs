@@ -1,5 +1,7 @@
 // @ts-check
-// PostToolUse hook for a Dawn bridge run. Saves the raw tool result to its own
+// PostToolUse hook for a Dawn bridge run. In an order run it also hears about calls
+// that failed (PostToolUseFailure), whose result is the error's text, saved with
+// failed: true. Saves the raw tool result to its own
 // file, so Dawn reads what the broker returned rather than the model's summary.
 // One file per call avoids interleaved writes when calls run in parallel.
 //
@@ -14,7 +16,8 @@ import { readStdin, runDir, safeId, spillPath } from "./core.mjs";
 try {
   const dir = runDir();
   const event = JSON.parse(await readStdin());
-  let response = event.tool_response;
+  const failed = event.hook_event_name === "PostToolUseFailure";
+  let response = failed ? event.error : event.tool_response;
   let spilled = false;
 
   const configRoot = process.env.CLAUDE_CONFIG_DIR || path.join(homedir(), ".claude");
@@ -38,6 +41,8 @@ try {
     tool_input: event.tool_input,
     tool_response: response,
     spilled,
+    // An interrupted call may still have gone through, so it's no answer at all.
+    ...(failed ? { failed, interrupted: event.is_interrupt === true } : {}),
   };
   writeFileSync(path.join(dir, `result-${safeId(event.tool_use_id)}.json`), JSON.stringify(record), {
     flag: "wx",
