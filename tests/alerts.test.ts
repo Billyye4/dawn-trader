@@ -209,9 +209,9 @@ describe("a stock Dawn bought", () => {
 });
 
 describe("Dawn's own orders", () => {
-  it("alert once each when finished, but not while open, when old, or when you settled it yourself", async () => {
-    const done = [await own(), await own({ status: "cancelled" }), await own({ status: "rejected" })];
-    await own({ status: "open", finishedAt: null }); await own({ status: "not-sent" }); await own({ finishedAt: ago(13 * 60 * MIN) });
+  it("alert once each when finished or never sent, but not while open, when old, or when you settled it yourself", async () => {
+    const done = [await own(), await own({ status: "cancelled" }), await own({ status: "rejected" }), await own({ status: "not-sent", looks: 0 })];
+    await own({ status: "open", finishedAt: null }); await own({ status: "not-sent", looks: 3 }); await own({ finishedAt: ago(13 * 60 * MIN) });
     await watched();
     expect(await dueAlerts(db, NOW, CEILINGS)).toEqual(done.map((o) => ({ key: `order-update:${o.id}`, kind: "order-update" })));
   });

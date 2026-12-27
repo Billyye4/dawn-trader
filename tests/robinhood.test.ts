@@ -223,9 +223,10 @@ describe("parseOrders", () => {
       createdAt: new Date("2026-10-14T14:05:12.345678Z"),
       placedAgent: "user",
       agentInitiated: false,
+      refId: "0000bbbb-0000-0000-0000-000000000001",
     });
     // No prices, fees, executions or other ids leave the parser.
-    expect(Object.keys(o).sort()).toEqual(["agentInitiated", "brokerId", "createdAt", "placedAgent", "quantity", "side", "state", "symbol"]);
+    expect(Object.keys(o).sort()).toEqual(["agentInitiated", "brokerId", "createdAt", "placedAgent", "quantity", "refId", "side", "state", "symbol"]);
   });
 
   it("reads an empty list", () => {
@@ -407,6 +408,7 @@ describe("RobinhoodProvider", () => {
           createdAt: new Date("2026-10-14T14:05:12.345678Z"),
           placedAgent: "user",
           agentInitiated: false,
+          refId: "0000bbbb-0000-0000-0000-000000000001",
         },
       ],
       tradeApprovals: true,

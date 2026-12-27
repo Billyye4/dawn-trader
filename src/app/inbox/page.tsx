@@ -15,6 +15,7 @@ import { approvedLine, loadDryRuns, summarize, type DryRun, type Mark, type Rule
 import { HOLD_DAYS } from "@/lib/checklist/hold-limit";
 import { ceilingsFrom } from "@/lib/checklist/limits";
 import { orderStatus } from "@/lib/execution/describe";
+import { wasNeverMade } from "@/lib/execution/submit";
 import { canSendOrders } from "@/lib/execution/make-broker";
 import { readKillSwitch } from "@/lib/kill-switch";
 import { researchLabel } from "@/lib/agent/policy";
@@ -132,6 +133,7 @@ function AnswerPanel({ item: { pick, state, check, notSent }, pinSet }: { item: 
   return <div className="flex flex-col gap-3 text-sm" data-testid="answer">
     {a.decision === "approved" && a.quantity !== null && a.limitCents !== null && <p>{state === "approved" || pick.order ? "You approved" : "You had approved"}: buy {a.quantity} {a.quantity === 1 ? "share" : "shares"} at {dollars(a.limitCents)} or less.{!pick.order && " Nothing was sent."}</p>}
     {notSent && <p data-testid="not-sent">{state === "approved" ? "Not sent yet" : "Why it wasn't sent"}: {notSent}{state === "approved" && canSendOrders(env) && " Dawn keeps trying."}</p>}
+    {pick.order && wasNeverMade(pick.order) && <p>The request never reached the broker, so nothing was bought. This approval is used up, and Dawn won&apos;t send it again.</p>}
     {pick.order && <p>{pick.order.filledQty > 0 && pick.order.avgFillPrice !== null
       ? `Bought ${pick.order.filledQty} of ${pick.order.quantity} at ${money(pick.order.avgFillPrice)} on average. ` : ""}<Link className="underline" href="/positions#orders">See the order</Link></p>}
     {a.note && <p className="text-muted-foreground">Your note: {a.note}</p>}

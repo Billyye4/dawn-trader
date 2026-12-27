@@ -18,10 +18,10 @@ describe("statuses", () => {
     }
     expect(["sending", "unknown", "open"].map((s) => isFinished(s as OrderStatus))).toEqual([false, false, false]);
   });
-  it("nothing goes back to sending, and only an unknown order can be settled as not sent", () => {
+  it("nothing goes back to sending, and only an order with no answer yet can end as not sent", () => {
     for (const from of ORDER_STATUSES) {
       expect(canFollow(from, "sending")).toBe(false);
-      expect(canFollow(from, "not-sent")).toBe(from === "unknown");
+      expect(canFollow(from, "not-sent")).toBe(from === "unknown" || from === "sending");
     }
   });
   it("knows its own statuses only", () => {

@@ -26,6 +26,7 @@ const TEXT = {
   different: "The order in the account isn't the one Dawn sent.",
   boughtAbove: "The order filled above its price limit.",
   soldBelow: "The sale filled below its price limit.",
+  endsToday: "The broker would end this stop at the close, so it wouldn't protect the shares after today.",
   missing: "Dawn can't find this stop in the account any more, so it can't tell whether it still protects the shares.",
 } as const;
 
@@ -181,6 +182,7 @@ async function apply(db: PrismaClient, order: Order, reading: OrderReading, now:
   if (reading.symbol !== order.symbol || reading.side !== order.side || reading.quantity !== order.quantity || !samePrices(order, reading)) {
     return problem(TEXT.different);
   }
+  if (order.type === "stop" && reading.untilCancelled === false) return problem(TEXT.endsToday);
   // A stop sells at any price once it's reached, so there's no limit to compare.
   if (order.type !== "stop" && reading.filledQuantity > 0 && reading.avgFillPrice !== null) {
     const got = reading.avgFillPrice * 100;

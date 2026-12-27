@@ -139,5 +139,10 @@ export async function demoBehaviour(db: PrismaClient, env: { DATABASE_URL: strin
   if (!isDemoDatabase(env.DATABASE_URL)) return undefined;
   const picks = await db.suggestion.findMany({ where: { run: { scheduleKey: { endsWith: NEVER_FILLS } } }, select: { symbol: true } });
   const never = new Set(picks.map((p) => p.symbol));
-  return ({ symbol, quantity, side, type, key }) => (type === "stop" ? {} : { fills: (side === "buy" ? never.has(symbol) : key.endsWith("-1")) ? [0] : [0, Math.ceil(quantity / 2), Math.ceil(quantity / 2), quantity] });
+  const first = new Map<string, string>(); // each stock's first sale, by its key
+  return ({ symbol, quantity, side, type, key }) => {
+    if (type === "stop") return {};
+    if (side === "sell" && !first.has(symbol)) first.set(symbol, key);
+    return { fills: (side === "buy" ? never.has(symbol) : first.get(symbol) === key) ? [0] : [0, Math.ceil(quantity / 2), Math.ceil(quantity / 2), quantity] };
+  };
 }

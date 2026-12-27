@@ -19,6 +19,9 @@ export default defineConfig({
     // A test that starts processes or writes thousands of rows sets its own
     // limit (see tests/dashboard.test.ts), never by raising this one.
     testTimeout: process.env.CI ? 15_000 : 5_000,
+    // One of those machines was 4 times slower than the others (2026-12-25), and
+    // the clearing of the test database before a test ran out of time.
+    hookTimeout: process.env.CI ? 30_000 : 10_000,
     // Builds a migrated template database once per run; see tests/helpers/db.ts.
     globalSetup: ["tests/setup/global-setup.ts"],
     // Tests never touch the real database file.

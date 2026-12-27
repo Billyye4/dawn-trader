@@ -11,7 +11,7 @@ import { couldBe, samePrices } from "@/lib/execution/link";
 import { settleNotSent } from "@/lib/execution/track";
 import { haltEverything, readKillSwitch, turnOn } from "@/lib/kill-switch";
 import { setFirstPin } from "@/lib/security/pin";
-import { approveFast, bought, holding, MINUTE, SECOND } from "./helpers/broker";
+import { approveFast, bought, holding, MINUTE, SECOND, UUID } from "./helpers/broker";
 import { testDb } from "./helpers/db";
 import { addAccount, addPick, addStock, NOW, PIN, reset } from "./helpers/picks";
 import { answering, noted, offers, sold, stopMarket } from "./helpers/stops";
@@ -34,7 +34,7 @@ describe("placing one", () => {
     const entry = await bought(db);
     const m = stopMarket(db);
     expect(await m.run(db)).toEqual([`stop for order ${entry.id}: sent`]);
-    expect(m.broker.book).toMatchObject([{ side: "sell", quantity: 4, stopCents: 1900, limitCents: null, key: `dawn-stop-${entry.id}-1`, state: "queued" }]);
+    expect(m.broker.book).toMatchObject([{ side: "sell", quantity: 4, stopCents: 1900, limitCents: null, key: expect.stringMatching(UUID), state: "queued" }]);
     expect(await stops()).toMatchObject([{ entryId: entry.id, suggestionId: null, attempt: 1, type: "stop", reason: "stop", status: "open", quantity: 4, limitCents: 1900, stopCents: 1900, targetCents: 2150 }]);
     await m.passes(10, 5 * MINUTE);
     expect(m.broker.placeCalls).toBe(1);
@@ -594,7 +594,7 @@ describe("what a stop's sale means for the next buy", () => {
 });
 
 describe("recognizing one in the account", () => {
-  const stop = { symbol: "TEST", side: "sell", type: "stop", quantity: 4, limitCents: 1900, startedAt: NOW };
+  const stop = { key: "k", symbol: "TEST", side: "sell", type: "stop", quantity: 4, limitCents: 1900, startedAt: NOW };
   const seen = { brokerId: "b", symbol: "TEST", side: "sell" as const, quantity: 4, state: "queued", createdAt: NOW, placedAgent: null, agentInitiated: true };
   it.each([
     ["the same stop", { stopCents: 1900, limitCents: null }, true, false], ["another stop price", { stopCents: 1800, limitCents: null }, false, false],

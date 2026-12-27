@@ -7,8 +7,8 @@
 // 2. Lists the server's tools and compares them with Dawn's allowlists.
 // 3. Checks the managed-settings lock (npm run lock:managed), if installed.
 // 4. Lets the model make a few read-only calls (history and a quote for SPY,
-//    the portfolio, positions, recent orders, the trade approval setting, the
-//    next two weeks of large-company earnings dates) so
+//    the portfolio, positions, recent orders, the trade approval setting, whether
+//    SPY can be traded, the next two weeks of large-company earnings dates) so
 //    Dawn can learn each tool's arguments and response shape. The gate blocks
 //    everything else, including placing orders.
 //
@@ -23,7 +23,7 @@ import "dotenv/config";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { bridgeExplore, BridgeError, serverStatus } from "../src/lib/broker/cli-bridge";
-import { dateSpans, parsedOrRaw, redactInput, shapeOf } from "../src/lib/broker/shape";
+import { dateSpans, parsedOrRaw, plainWords, redactInput, shapeOf } from "../src/lib/broker/shape";
 import { checkManagedLock, MANAGED_SETTINGS_PATH } from "../src/lib/broker/managed-lock";
 import { HIDDEN_TOOLS, LOCKED_TOOLS, ORDER_TOOLS, READ_TOOLS } from "../src/lib/broker/tools";
 
@@ -35,17 +35,18 @@ const PROBE_TOOLS = [
   "get_equity_positions",
   "get_equity_orders",
   "get_trade_approval_setting",
+  "get_equity_tradability",
   "get_earnings_calendar",
 ];
 
 /** Tools whose guide text is printed, while Dawn's parser for them is new. */
-const GUIDE_TOOLS = new Set(["get_equity_orders", "get_trade_approval_setting", "get_earnings_calendar"]);
+const GUIDE_TOOLS = new Set(["get_equity_orders", "get_trade_approval_setting", "get_equity_tradability", "get_earnings_calendar"]);
 
 const PROMPT = `You are helping a program learn the Robinhood MCP tools. Using only the tools available:
 1. Get daily price history for SPY covering as many years as the tool allows.
 2. Get the current quote for SPY.
 3. Find the agentic trading account, then get its portfolio and its equity positions.
-4. For that account, get its recent equity orders, and the trade approval setting.
+4. For that account, get its recent equity orders, and the trade approval setting. Also check whether SPY can be traded in it.
 5. Get the earnings calendar for the next 14 days, limited to high-market-cap names.
 Do not place, review, or cancel any order. When done, reply with the single word DONE.`;
 
@@ -108,6 +109,7 @@ async function main() {
       console.log(`   dates: ${span.count} rows at ${span.path}, ${span.first} → ${span.last}`);
     }
     console.log(`   shape: ${JSON.stringify(shapeOf(value), null, 2).replaceAll("\n", "\n   ")}`);
+    if (r.tool === "get_equity_tradability") console.log(`   words: ${plainWords((value as { data?: unknown } | null)?.data).join(", ")}`);
     const guide = (value as { guide?: unknown } | null)?.guide;
     if (GUIDE_TOOLS.has(r.tool) && typeof guide === "string") {
       // Robinhood's advice to the model, which describes the fields. Long digit

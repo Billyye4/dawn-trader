@@ -66,6 +66,8 @@ export const orderSchema = z.object({
   placedAgent: z.string().min(1).max(60).nullable(),
   /** Whether an agent started the order, even if you approved it in the app. */
   agentInitiated: z.boolean().nullable(),
+  /** The id its sender gave it (Robinhood's ref_id). Dawn gives each order its own, so it knows them again. Null when not read. */
+  refId: z.string().min(1).max(100).nullable().optional(),
 });
 
 export const portfolioSchema = z.object({

@@ -8,13 +8,14 @@
 //   filled, cancelled, rejected, not-sent -> finished, for good
 //
 // "cancelled" with filled shares means the rest was cancelled. "not-sent" is
-// your answer that an unknown order isn't in the account.
+// your answer that an unknown order isn't in the account, or proof that the
+// broker was never asked.
 
 export const ORDER_STATUSES = ["sending", "unknown", "open", "filled", "cancelled", "rejected", "not-sent"] as const;
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
 const NEXT: Record<OrderStatus, readonly OrderStatus[]> = {
-  sending: ["unknown", "open", "filled", "cancelled", "rejected"],
+  sending: ["unknown", "open", "filled", "cancelled", "rejected", "not-sent"],
   unknown: ["open", "filled", "cancelled", "rejected", "not-sent"],
   open: ["filled", "cancelled", "rejected"],
   filled: [],

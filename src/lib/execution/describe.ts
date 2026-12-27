@@ -4,7 +4,8 @@ import { HOLD_DAYS, lastDay, timeIsUp } from "@/lib/checklist/hold-limit";
 import { addDays, etDate } from "@/lib/et-date";
 import { ratioText } from "@/lib/splits/ratio";
 import { splitSteps, type OpenEntry } from "./entries";
-import { isHeld, NO_STOP } from "./stops";
+import { BROKER_SELLS, isHeld, NO_STOP } from "./stops";
+import { wasNeverMade } from "./submit";
 import { isLost } from "./track";
 
 /** An order's status in a few words, for the inbox and Positions. */
@@ -20,7 +21,7 @@ export function orderStatus(o: Order, now: Date): string {
     case "filled": return "Filled";
     case "cancelled": return some ? `Cancelled, ${progress}` : `Cancelled, nothing ${o.side === "sell" ? "sold" : "bought"}`;
     case "rejected": return "Refused by the broker";
-    case "not-sent": return "Not sent";
+    case "not-sent": return wasNeverMade(o) ? "Never reached the broker" : "Not sent";
     default: return "Unknown status";
   }
 }
@@ -69,7 +70,7 @@ export function exitStatus({ entry, sales, stop, check, stopCents, targetCents }
   if (sale) return { text: "Selling now.", warn: false };
   if (state.halted && held) return { text: `You halted everything, so Dawn sells nothing. ${held}`, warn: true };
   if (state.halted) return { text: "Not protected: you halted everything.", warn: true };
-  if (check?.dueSince) return { text: `Should be sold. ${state.marketOpen ? check.detail ?? "Dawn is sending the sale." : "Dawn tries again when the market opens."}`, warn: true };
+  if (check?.dueSince) return { text: `Should be sold. ${state.marketOpen ? check.detail ?? "Dawn is sending the sale." : "Dawn tries again when the market opens."}${held && check.rule !== BROKER_SELLS ? ` ${held}` : ""}`, warn: true };
   if (!state.marketOpen && held) return { text: `A stop at ${dollars(stop!.limitCents)} is held at the broker. It sells only while the market is open.`, warn: false };
   if (!state.marketOpen) return { text: "Checked again when the market opens.", warn: false };
   if (!check) return { text: "Waiting for the first price check.", warn: false };

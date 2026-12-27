@@ -5,8 +5,8 @@ import { z } from "zod";
 // line-by-line output (--output-format stream-json).
 //
 // That output also carries the conversation, which can hold account data. So
-// lines are read one at a time and dropped: only the final result line and the
-// usage numbers are kept.
+// lines are read one at a time and dropped: only the final result line, the
+// usage numbers and whether any tool was called are kept.
 
 export interface TokenCount {
   /** New input, read for the first time. */
@@ -101,6 +101,11 @@ export class CliOutputReader {
   private line: string | null = null;
   private tokens: TokenCount | null = null;
   private readonly plan = new Map<PlanWindow, PlanReading>();
+  /** Whether the log began, and said anything. Without both, an empty log proves nothing. */
+  private started = false;
+  private spoke = false;
+  /** A tool was called, or a line that might have said so couldn't be read. */
+  private maybeCalled = false;
 
   constructor(private readonly now: () => Date = () => new Date()) {}
 
@@ -111,6 +116,7 @@ export class CliOutputReader {
         if (this.buffer.length + part.length > MAX_LINE) {
           this.buffer = "";
           this.skipping = true;
+          this.maybeCalled = true;
         } else {
           this.buffer += part;
         }
@@ -127,21 +133,45 @@ export class CliOutputReader {
   }
 
   private take(line: string): void {
-    // A cheap test first, so other lines aren't even parsed.
-    if (!line.includes('"result"') && !line.includes('"rate_limit_event"')) return;
+    if (line === "") return;
     let event: unknown;
     try {
       event = JSON.parse(line);
     } catch {
+      event = null;
+    }
+    if (!isObject(event)) {
+      this.maybeCalled = true;
       return;
     }
-    if (!isObject(event)) return;
+    this.watchForCalls(event);
     if (event.type === "result") {
       this.line = line;
       this.tokens = tokensOf(event);
     } else if (event.type === "rate_limit_event") {
       this.takePlan(event);
     }
+  }
+
+  /** Every call shows as a block in a message, blocked ones too (checked 2026-12-25). */
+  private watchForCalls(event: Record<string, unknown>): void {
+    if (event.type === "system") {
+      if (event.subtype === "init") this.started = true;
+      if (event.subtype === "permission_denied") this.maybeCalled = true;
+    }
+    if (event.type !== "assistant" && event.type !== "user") return;
+    if (event.type === "assistant") this.spoke = true;
+    const blocks = isObject(event.message) ? event.message.content : undefined;
+    // Only words and thoughts are surely not a call.
+    if (!Array.isArray(blocks) || blocks.some((b) => !isObject(b) || (b.type !== "text" && b.type !== "thinking"))) this.maybeCalled = true;
+  }
+
+  /**
+   * True only if the whole log is there and shows no tool call. Anything
+   * missing, unreadable or odd means false: a call may have been made.
+   */
+  provesNoCall(): boolean {
+    return this.result() !== null && this.started && this.spoke && !this.maybeCalled;
   }
 
   private takePlan(event: Record<string, unknown>): void {

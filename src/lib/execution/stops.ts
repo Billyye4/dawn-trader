@@ -6,7 +6,7 @@ import { etDate } from "@/lib/et-date";
 import { readKillSwitch, turnOn } from "@/lib/kill-switch";
 import { closeMinutes, isTradingDay, OPEN_MINUTES, previousTradingDay } from "@/lib/market-calendar";
 import { etToUtc } from "@/lib/worker/schedule";
-import type { OrderBroker, StopOrder } from "./broker";
+import { orderKey, type OrderBroker, type StopOrder } from "./broker";
 import { openEntries, type OpenEntry } from "./entries";
 import { boughtToday, judge, readForSale, stopLevelCents } from "./judge";
 import { checkPreview, Gone, MAX_SEND_MS, placeOnce, retryWaitMs, writeDown, type PlaceOutcome } from "./submit";
@@ -51,6 +51,8 @@ export const isReached = (stop: Order | null, lastCents: number): boolean => sto
 export function canWait({ entry, stop, check, targetCents }: OpenEntry, now: Date): boolean {
   const last = check?.lastCents;
   if (!isHeld(stop) || last === null || last === undefined) return false;
+  // The broker said yes, but a refusal can still follow. One look in the account settles it.
+  if (stop.lastLookAt === null) return false;
   // Once its price is reached, a stop is selling, so it's followed closely.
   if (stop.filledQty > 0 || check?.rule === BROKER_SELLS) return false;
   return last * 10_000 < targetCents * (10_000 - NEAR_TARGET_BPS) && !timeIsUp(entry.startedAt, now);
@@ -97,8 +99,11 @@ export type Kept =
   /** Something changed, so everything has to be judged again at once. */
   | { kind: "again" };
 
-/** Makes sure the right stop is held for one position that doesn't have to be sold now. */
-export async function keepStop(db: PrismaClient, broker: OrderBroker, clock: () => Date, open: OpenEntry, limits: ResolvedLimits, tries: StopTries): Promise<Kept> {
+/**
+ * Makes sure the right stop is held for one position that doesn't have to be sold now, or with `saleHeldUp`
+ * for one that should be sold at its target or on day 20 but can't be.
+ */
+export async function keepStop(db: PrismaClient, broker: OrderBroker, clock: () => Date, open: OpenEntry, limits: ResolvedLimits, tries: StopTries, saleHeldUp = false): Promise<Kept> {
   const { entry, stop, remaining } = open;
   const { id, symbol } = entry;
   // The rest of the buy may still fill. Until it's finished, Dawn watches every minute.
@@ -134,7 +139,7 @@ export async function keepStop(db: PrismaClient, broker: OrderBroker, clock: () 
   if (reading.held < remaining) return none("The account shows fewer shares than Dawn bought.", SETTLE_WAIT_MS);
   const verdict = judge(open, reading.quote, reading.held, reading.tradable, await boughtToday(db, entry, reading.readAt), limits, reading.readAt);
   // A stop at or above the price would be refused, or sell at once.
-  if (verdict.kind === "sell") return { kind: "again" };
+  if (verdict.kind === "sell" && !(saleHeldUp && verdict.reason !== "stop")) return { kind: "again" };
   if (verdict.kind === "stuck") return none(verdict.detail);
   const sold = await soldFrom(db, id);
 
@@ -148,9 +153,10 @@ export async function keepStop(db: PrismaClient, broker: OrderBroker, clock: () 
 
   // 3. The same steps as every order: the broker's preview, written down, sent once.
   const attempt = open.sales.filter((s) => s.type === "stop").length + 1;
-  const order: StopOrder = { key: `dawn-stop-${id}-${attempt}`, symbol, side: "sell", type: "stop", quantity: remaining, stopCents: level };
+  const order: StopOrder = { key: orderKey(), symbol, side: "sell", type: "stop", quantity: remaining, stopCents: level };
   const preview = await checkPreview(broker, order);
   if (preview.kind === "unread") return none("The broker couldn't preview the stop.");
+  if (preview.kind === "hold") return none(preview.detail, SETTLE_WAIT_MS);
   if (preview.kind === "different") {
     await turnOn(db, "order-problem", clock());
     await db.riskEvent.create({ data: { ts: clock(), orderId: id, rule: "preview", detail: "The broker's preview of a stop wasn't the stop Dawn asked for, so it wasn't sent." } });
@@ -171,7 +177,7 @@ export async function keepStop(db: PrismaClient, broker: OrderBroker, clock: () 
   if (!row) return { kind: "again" };
   const outcome = await placeOnce(db, broker, row, order, clock);
   tries.delete(id);
-  return { kind: "tried", outcome, detail: outcome === "sent" ? null : `No stop is held for this stock. ${outcome === "rejected" ? "The broker refused the stop." : "Dawn is checking whether it reached the broker."} ${WATCHING}` };
+  return { kind: "tried", outcome, detail: outcome === "sent" ? null : `No stop is held for this stock. ${outcome === "rejected" ? "The broker refused the stop." : outcome === "not-sent" ? "The last stop never reached the broker." : "Dawn is checking whether it reached the broker."} ${WATCHING}` };
 }
 
 /** Shares of one buy that were ever sold. */

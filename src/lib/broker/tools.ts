@@ -28,8 +28,8 @@ export const READ_TOOLS = [
 ] as const;
 
 /**
- * Order tools, for the phase 5 executor only. The bridge refuses them until
- * the executor and its checklist exist.
+ * Order tools, for the order executor only (robinhood-orders.ts, which nothing
+ * uses yet). Only the bridge's order run accepts them; reads refuse them.
  */
 export const ORDER_TOOLS = ["review_equity_order", "place_equity_order", "cancel_equity_order"] as const;
 
@@ -158,6 +158,10 @@ export type ReadTool = (typeof READ_TOOLS)[number];
 
 export function isReadTool(tool: string): tool is ReadTool {
   return (READ_TOOLS as readonly string[]).includes(tool);
+}
+
+export function isOrderTool(tool: string): boolean {
+  return (ORDER_TOOLS as readonly string[]).includes(tool);
 }
 
 export function mcpToolName(tool: string): string {

@@ -9,11 +9,11 @@ import { recordOrders } from "@/lib/ingest/ingest";
 import { readKillSwitch, stopOnUnknownOrders, turnOn } from "@/lib/kill-switch";
 import { sessionLabel } from "@/lib/market-session";
 import { etToUtc } from "@/lib/worker/schedule";
-import { lookSchema, type LimitOrder, type Look, type OrderBroker } from "./broker";
+import { lookSchema, orderKey, type LimitOrder, type Look, type OrderBroker } from "./broker";
 import { openEntries, type OpenEntry } from "./entries";
 import { boughtToday, judge, readForSale, type Quote, type Verdict } from "./judge";
 import { BROKER_SELLS, canWait, HELD_EVERY_MS, isReached, keepStop, lastClose, NO_STOP, openedSince, type StopTries } from "./stops";
-import { checkPreview, Gone, MAX_SEND_MS, placeOnce, retryWaitMs, writeDown, type PlaceOutcome } from "./submit";
+import { checkPreview, Gone, MAX_SEND_MS, placeOnce, retryWaitMs, wasNeverMade, writeDown, type PlaceOutcome } from "./submit";
 import { followStops, releaseStop, type Followed } from "./track";
 
 export { exitLimitCents, UNDER_BID_BPS } from "./judge";
@@ -42,6 +42,10 @@ export const EXIT_EVERY_MS = 60_000;
 export const EXIT_ORDER_MS = 60_000;
 /** How long Dawn waits before asking again about shares the account didn't show, or a price that may be a split. */
 export const NOT_HELD_WAIT_MS = 5 * 60_000;
+
+/** How long Dawn waits after the broker wanted your approval for a sale or had a warning about it. */
+const HOLD_WAIT_MS = 15 * 60_000;
+const HOLDS = ["tradeApprovals", "warning"];
 
 /** Which sales go out first when several are due. */
 const URGENCY: readonly ExitReason[] = ["stop", "time", "target"];
@@ -79,8 +83,10 @@ export async function sellAtLevels(db: PrismaClient, broker: OrderBroker, option
   if (!inHours || (await readKillSwitch(db)).exitsHalted) return { ...none, followed: await watchStops(db, broker, options, open, inHours, timer) };
   const tries = (timer.stops ??= new Map());
   // While something has to be sold, every pass counts. So does a buy that just finished: it has no stop yet.
-  const askedLately = (e: OpenEntry, rule: string) => e.check?.rule === rule && now.getTime() - e.check.updatedAt.getTime() < NOT_HELD_WAIT_MS;
-  const isDue = (e: OpenEntry) => e.check?.dueSince && e.check.rule !== BROKER_SELLS && !askedLately(e, "held") && !askedLately(e, "split");
+  const askedLately = (e: OpenEntry, rule: string, wait = NOT_HELD_WAIT_MS) => e.check?.rule === rule && now.getTime() - e.check.updatedAt.getTime() < wait;
+  /** At the stop it's asked again sooner. */
+  const onHold = (e: OpenEntry, atStop = false) => HOLDS.some((rule) => askedLately(e, rule, atStop ? EXIT_EVERY_MS : HOLD_WAIT_MS));
+  const isDue = (e: OpenEntry) => e.check?.dueSince && e.check.rule !== BROKER_SELLS && !askedLately(e, "held") && !askedLately(e, "split") && !onHold(e);
   const isNew = (e: OpenEntry) => broker.holdsStops && e.entry.finishedAt !== null && !tries.has(e.entry.id) && !e.sales.some((s) => s.type === "stop");
   const every = open.every((e) => canWait(e, now)) ? (options.heldEveryMs ?? HELD_EVERY_MS) : EXIT_EVERY_MS;
   // The first look of a day never waits: a stop from the day of purchase moves then.
@@ -106,13 +112,16 @@ export async function sellAtLevels(db: PrismaClient, broker: OrderBroker, option
   const exited: Exited[] = [];
   const due: { open: OpenEntry; reason: ExitReason }[] = [];
   const rest: OpenEntry[] = [];
+  /** Buys whose sale the broker holds up, though not at the stop. */
+  const heldUp = new Set<number>();
   for (const e of open) {
     const quote = look.quotes.find((q) => q.symbol === e.entry.symbol);
     // The account is read right before a sale. Until then the shares count as held.
     const verdict: Verdict = quote ? judge(e, quote, e.remaining, true, await boughtToday(db, e.entry, readAt), limits, readAt)
       : { kind: "stuck", rule: "quote", detail: "The broker gave no price for this stock." };
     // A stop never waits for a split to be ruled out.
-    if (verdict.kind === "sell" && (askedLately(e, "held") || (verdict.reason !== "stop" && askedLately(e, "split")))) continue;
+    if (verdict.kind === "sell" && verdict.reason !== "stop" && onHold(e)) heldUp.add(e.entry.id);
+    if (verdict.kind === "sell" && (askedLately(e, "held") || onHold(e, verdict.reason === "stop") || (verdict.reason !== "stop" && askedLately(e, "split")))) continue;
     await saveVerdict(db, e, verdict, quote, readAt);
     if (verdict.kind === "sell") due.push({ open: e, reason: verdict.reason });
     else if (verdict.kind !== "stuck") rest.push(e);
@@ -121,12 +130,13 @@ export async function sellAtLevels(db: PrismaClient, broker: OrderBroker, option
   due.sort((a, b) => URGENCY.indexOf(a.reason) - URGENCY.indexOf(b.reason));
   const split = new Set<string>();
   let again = false;
-  for (const { open: e } of due) {
+  for (const { open: e, reason } of due) {
     // Its other buys were read on the old scale, so they wait for the next pass too.
     if (split.has(e.entry.symbol)) continue;
     const result = await sellOne(db, broker, options, e, limits);
     exited.push({ entryId: e.entry.id, ...result });
     if (result.outcome === "split") split.add(e.entry.symbol);
+    if (reason !== "stop" && HOLDS.includes(result.rule ?? "")) heldUp.add(e.entry.id);
     // The price slipped back after its stop was cancelled, so a new one is due.
     if (result.rule === "crossed" && broker.holdsStops) again = true;
   }
@@ -138,6 +148,12 @@ export async function sellAtLevels(db: PrismaClient, broker: OrderBroker, option
       if (kept.kind === "again") again = true;
       if (kept.kind === "tried") exited.push({ entryId: e.entry.id, outcome: kept.outcome, stop: true });
       if ((kept.kind === "none" || kept.kind === "tried") && kept.detail) await save(db, e, { rule: NO_STOP, detail: kept.detail }, options.clock());
+    }
+    // A sale at the target that can't go out gave up its stop for nothing, so the stop goes back.
+    for (const e of heldUp.size > 0 ? await openEntries(db) : []) {
+      if (!heldUp.has(e.entry.id) || split.has(e.entry.symbol)) continue;
+      const kept = await keepStop(db, broker, options.clock, e, limits, tries, true);
+      if (kept.kind === "tried") exited.push({ entryId: e.entry.id, outcome: kept.outcome, stop: true });
     }
   }
   if (again) timer.at = null; // the next pass looks again at once
@@ -191,11 +207,11 @@ async function sellOne(db: PrismaClient, broker: OrderBroker, options: ExitOptio
     return wait("duplicate", blocker.type === "stop" ? "Dawn doesn't know yet whether its stop reached the broker, and the same shares can't be sold twice."
       : blocker.side === "sell" ? "A sale of this stock hasn't finished yet." : "A buy of this stock is being cancelled first.");
   }
-  // A broker that keeps saying no isn't asked every few seconds.
+  // A broker that keeps saying no, or that Dawn's request keeps not reaching, isn't asked every few seconds.
   const tried = open.sales.filter((s) => s.type !== "stop");
-  const refused = tried.length - 1 - tried.findLastIndex((s) => s.status !== "rejected");
+  const refused = tried.length - 1 - tried.findLastIndex((s) => s.status !== "rejected" && !wasNeverMade(s));
   const last = tried.at(-1);
-  if (refused > 0 && last?.finishedAt && clock().getTime() - last.finishedAt.getTime() < retryWaitMs(refused)) return wait("refused", "The broker refused the sale. Dawn tries again in a few minutes.");
+  if (refused > 0 && last?.finishedAt && clock().getTime() - last.finishedAt.getTime() < retryWaitMs(refused)) return wait("refused", last.status === "rejected" ? "The broker refused the sale. Dawn tries again in a few minutes." : "The sale never reached the broker. Dawn tries again in a few minutes.");
 
   // 1. The exit checklist, on a price and account read now.
   const askedAt = clock();
@@ -211,6 +227,8 @@ async function sellOne(db: PrismaClient, broker: OrderBroker, options: ExitOptio
   // Without proof of a split, a price at the stop is a real fall, and sells. Anything else can wait: after a
   // reverse split, the share count could be wrong.
   if (sign.kind === "unclear" && reason !== "stop") return wait("split", sign.detail);
+  // With approvals on, the sale would only wait for you, so a stop that works isn't given up for it.
+  if (stop && reason !== "stop" && reading.tradeApprovals !== false) return wait("tradeApprovals", "Robinhood holds Dawn's orders until you approve them in its app, so Dawn didn't send this sale.");
   if (stop) {
     if (reason === "stop" && isReached(stop, cents(quote.last))) return wait(BROKER_SELLS, "The price reached the stop, and the broker should be selling.");
     // The broker keeps the shares for its stop, and could sell them at any moment. Only once it's confirmed gone does
@@ -224,9 +242,10 @@ async function sellOne(db: PrismaClient, broker: OrderBroker, options: ExitOptio
 
   // 2. The broker has to read the sale the way Dawn wrote it.
   const attempt = tried.length + 1;
-  const order: LimitOrder = { key: `dawn-sell-${id}-${attempt}`, symbol, side: "sell", type: "limit", quantity, limitCents };
+  const order: LimitOrder = { key: orderKey(), symbol, side: "sell", type: "limit", quantity, limitCents };
   const preview = await checkPreview(broker, order);
   if (preview.kind === "unread") return wait("broker", "The broker couldn't preview the sale.");
+  if (preview.kind === "hold") return wait(preview.rule, preview.detail);
   if (preview.kind === "different") {
     await turnOn(db, "order-problem", clock());
     return wait("preview", preview.what ? `The broker's preview had a different ${preview.what} from the sale Dawn asked for, so nothing was sent.` : "The broker's preview couldn't be read, so nothing was sent.");

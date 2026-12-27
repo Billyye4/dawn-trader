@@ -53,13 +53,20 @@ Dawn already has several of these: a per-order maximum, order-count limits, idem
 5. A price collar: an order's limit price must be within a set percentage of the last trade, for entries and exits.
 6. A short-window throttle: at most a set number of orders in 10 minutes, on top of the 24-hour count.
 7. Hard ceilings from `.env`, read once at startup, that no setting in the app can exceed: maximum order value and maximum daily order value.
-8. Orders Robinhood still holds for approval show as "Waiting for your approval in Robinhood". They're never resubmitted, and they're cancelled when the suggestion expires.
+8. ~~Orders Robinhood still holds for approval show as "Waiting for your approval in Robinhood".~~ Changed 2026-12-25: Robinhood's preview says when an order needs your approval, so Dawn doesn't send it and says why. Nothing is left waiting in the app. A warning in the preview is handled the same way. The cost: a sale that needs your approval isn't waiting on your phone; you get an alert and act yourself.
 9. Dawn won't submit orders while its reading of the approval setting is more than a day old. (Built stricter: the setting is read again right before each order, and nothing is sent if it can't be.)
 
 **Your steps:**
 - Turn on BitLocker.
 - Keep the agentic account funded only to its target, with no recurring or instant deposits.
 - Follow the incident steps in the README if anything looks wrong.
+
+## Two things learned on 2026-12-25
+
+- **A stop lasts only for the day unless told otherwise.** Robinhood's order tool uses `gfd` when nothing is given. Dawn always sends `gtc` for a stop, and turns the kill switch on if the order list says a stop would end today.
+- **A skipped call can be proven.** Claude sometimes doesn't make a call it was asked for. Dawn writes a new order only when three signs agree that nothing was sent; any doubt counts as "it may have gone out" (ARCHITECTURE.md, "Broker access").
+
+What still has to be seen on a real order is listed in ARCHITECTURE.md, "Before a real order".
 
 ## Sources
 

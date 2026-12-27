@@ -7,6 +7,8 @@ import { PretendBroker, type Behaviour } from "@/lib/execution/pretend-broker";
 import type { Tries } from "@/lib/execution/send";
 import { addHistory, CEILINGS, HISTORY, NOW, ORDER, PIN } from "./picks";
 
+/** What every order's own id looks like. */
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export const SECOND = 1000;
 export const MINUTE = 60 * SECOND;
 
