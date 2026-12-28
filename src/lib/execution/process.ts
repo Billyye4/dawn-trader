@@ -10,8 +10,13 @@ const RESTART_MS = 5_000;
 /** A pass makes a few broker calls; one still going after this is ended. Anything it was sending is looked up at the next start. */
 const STOP_MS = 60_000;
 
-const start = (env: NodeJS.ProcessEnv): ChildProcess =>
-  fork(path.resolve("worker/orders.ts"), [], { env, execArgv: ["--import", "tsx"], stdio: ["ignore", "inherit", "inherit", "ipc"] });
+/** Its output passes through here: Windows ignores windowsHide for a program that shares this one's output (see runCli in cli-bridge.ts). */
+const start = (env: NodeJS.ProcessEnv): ChildProcess => {
+  const child = fork(path.resolve("worker/orders.ts"), [], { env, execArgv: ["--import", "tsx"], stdio: ["ignore", "pipe", "pipe", "ipc"], windowsHide: true });
+  child.stdout?.pipe(process.stdout, { end: false });
+  child.stderr?.pipe(process.stderr, { end: false });
+  return child;
+};
 
 export function startOrderProcess(log: (line: string) => void, env: NodeJS.ProcessEnv = process.env, spawn: (env: NodeJS.ProcessEnv) => ChildProcess = start, restartMs = RESTART_MS): Loop {
   let child: ChildProcess;

@@ -212,7 +212,9 @@ function runCli(
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const [bin, ...pre] = command;
-    const child = spawn(bin, [...pre, ...args], { env, stdio: ["pipe", "pipe", "pipe"] });
+    // windowsHide gives it a hidden console of its own. Without that it shares the
+    // worker's, and can't start at all once that has closed (found 2026-12-27).
+    const child = spawn(bin, [...pre, ...args], { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => {

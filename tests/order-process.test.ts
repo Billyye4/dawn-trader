@@ -118,6 +118,17 @@ describe("the real process", () => {
     await db.$disconnect();
   }, 30_000);
 
+  it("finishes its pass when nobody reads its output any more", async () => {
+    const { db, url } = await withApproval("demo.db");
+    const p = start(url);
+    await vi.waitFor(() => expect(p.out()).toMatch(/orders: started/), { timeout: 20_000, interval: 5 });
+    p.child.stdout!.destroy(); p.child.stderr!.destroy();
+    await vi.waitFor(async () => expect(await db.order.findMany()).toMatchObject([{ status: "open", quantity: 4 }]), { timeout: 20_000, interval: 50 });
+    p.child.disconnect();
+    expect(await p.exit).toBe(0);
+    await db.$disconnect();
+  }, 30_000);
+
   it("the demo's fill rules don't exist anywhere else", async () => {
     expect(await demoBehaviour(null as never, { DATABASE_URL: "file:C:/x/dawn.db" })).toBeUndefined();
   });

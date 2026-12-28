@@ -72,6 +72,7 @@ function spawnCli(command: string | string[], args: string[], dir: string, reade
     const [bin, ...prefix] = Array.isArray(command) ? command : [command];
     const child = spawn(bin, [...prefix, ...args], {
       env: { ...process.env, DAWN_AGENT_DIR: dir }, stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true, // see runCli in cli-bridge.ts
     });
     let stderr = "", settled = false;
     const fail = (message: string) => {
