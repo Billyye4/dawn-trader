@@ -34,7 +34,7 @@ import { maintenanceTick, tick, type Attempt, type AttemptKey } from "@/lib/work
 import { agentMaintenance } from "@/lib/agent/maintenance";
 import { agentConfig } from "@/lib/agent/config";
 import { screenTick } from "@/lib/screen/run";
-import { HEARTBEAT_EVERY_MS, heartbeatFileFor, writeHeartbeat, type Heartbeat } from "@/lib/worker/heartbeat";
+import { HEARTBEAT_EVERY_MS, heartbeatFileFor, lastBeat, writeHeartbeat, type Heartbeat } from "@/lib/worker/heartbeat";
 
 const TICK_MS = 30_000;
 const LOCK = path.resolve("data/worker.lock");
@@ -124,9 +124,11 @@ async function main() {
   let scoreStamp = "";
   const sendAlert = senderFor(env.DATABASE_URL);
   const maintenanceAttempts = new Map<MaintenanceKind, number>();
-  // Only a demo database has a broker, so on yours this process never starts.
-  const orders = canSendOrders(env) ? startOrderProcess(log) : null;
+  let orders: ReturnType<typeof startOrderProcess> | null = null;
+  let asked = false;
   try {
+    // Only a demo database has a broker, so on yours this process never starts.
+    if (canSendOrders(env)) orders = startOrderProcess(log);
     while (!stopping) {
       if (existsSync(STOP)) {
         rmSync(STOP, { force: true });
@@ -183,11 +185,11 @@ async function main() {
         };
       });
     }
+    asked = true;
   } finally {
     await orders?.stop();
     clearInterval(heartbeat);
-    beat.tickStartedAt = null;
-    beat.stoppedAt = new Date().toISOString();
+    Object.assign(beat, lastBeat(asked, new Date()));
     pulse();
     rmSync(LOCK, { force: true });
     await db.$disconnect();

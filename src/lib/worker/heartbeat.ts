@@ -1,5 +1,5 @@
 // The worker's heartbeat: a small file next to the database that the worker
-// rewrites every minute, so Today can tell whether it's running, stopped or
+// rewrites every minute, so Dawn's pages can tell whether it's running, stopped or
 // stuck. It sits beside the database (dawn.db.heartbeat), not in the repo,
 // so a demo database never shows the real worker's state.
 //
@@ -14,6 +14,11 @@ export const HEARTBEAT_EVERY_MS = 60_000;
 export const STALE_AFTER_MS = 3 * 60_000;
 /** One tick running this long means it's stuck. Research runs and backfills take a few minutes. */
 export const STUCK_AFTER_MS = 30 * 60_000;
+// scripts/worker-check.ps1 uses the same two limits; a test keeps them the same.
+
+/** npm.cmd, because PowerShell blocks plain npm on many PCs. */
+export const WORKER_START = "npm.cmd run worker:task -- -Start";
+export const WORKER_STOP = "npm.cmd run worker:task -- -Stop";
 
 const heartbeatSchema = z.object({
   pid: z.number().int().positive(),
@@ -39,6 +44,14 @@ export function writeHeartbeat(file: string, beat: Heartbeat): void {
   const tmp = `${file}.tmp`;
   writeFileSync(tmp, JSON.stringify(beat));
   renameSync(tmp, file);
+}
+
+/**
+ * What a worker's last heartbeat adds. Only a stop someone asked for counts as
+ * stopped: an error that ended it must not look like your choice, or nothing starts it again.
+ */
+export function lastBeat(asked: boolean, now: Date): Pick<Heartbeat, "tickStartedAt" | "stoppedAt"> {
+  return { tickStartedAt: null, stoppedAt: asked ? now.toISOString() : null };
 }
 
 /** The last heartbeat, or null if there's none or it can't be read. */
@@ -80,13 +93,13 @@ export function workerCheck(w: WorkerState, now: Date): { name: string; at: Date
   const name = "Worker";
   switch (w.state) {
     case "never":
-      return { name, at: null, ok: false, text: "It hasn't run against this database. Start it with npm run worker." };
+      return { name, at: null, ok: false, text: `It hasn't run against this database. Start it with ${WORKER_START}.` };
     case "running":
       return { name, at: w.at, ok: true, text: "Running." };
     case "stopped":
-      return { name, at: w.at, ok: false, text: "Stopped. Nothing refreshes until you start it again with npm run worker." };
+      return { name, at: w.at, ok: false, text: `Stopped. Nothing refreshes until you start it again with ${WORKER_START}.` };
     case "gone":
-      return { name, at: w.at, ok: false, text: "Stopped responding without being stopped: it may have crashed, or the PC slept or restarted. Start it again with npm run worker." };
+      return { name, at: w.at, ok: false, text: `Stopped responding without being stopped: it may have crashed, or the PC slept or restarted. Start it again with ${WORKER_START}.` };
     case "stuck":
       return { name, at: w.at, ok: false, text: `One job has been running for ${minutes(now.getTime() - w.tickStartedAt.getTime())} minutes. Check the worker's log.` };
   }

@@ -5,6 +5,7 @@ import { DemoBanner } from "@/components/shell/DemoBanner";
 import { Dock } from "@/components/shell/Dock";
 import { InboxDot } from "@/components/shell/InboxDot";
 import { Header } from "@/components/shell/Header";
+import { WorkerNotice } from "@/components/shell/WorkerNotice";
 import { DEFAULT_THEME, themeScript } from "@/lib/themes";
 import "./globals.css";
 
@@ -41,6 +42,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           <DemoBanner />
         </Suspense>
         <Header />
+        <Suspense fallback={null}>
+          <WorkerNotice />
+        </Suspense>
         <main className="mx-auto flex w-full max-w-[1120px] flex-1 flex-col px-5 pt-7 pb-32 sm:px-8">{children}</main>
         <Dock inboxDot={<Suspense fallback={null}><InboxDot /></Suspense>} />
       </body>

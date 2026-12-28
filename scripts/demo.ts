@@ -23,7 +23,7 @@ async function main() {
   // Set before anything reads the environment, so nothing can open dawn.db.
   process.env.DATABASE_URL = DEMO_URL;
 
-  for (const suffix of ["", "-journal", "-wal", "-shm"]) rmSync(DEMO_FILE + suffix, { force: true });
+  for (const suffix of ["", "-journal", "-wal", "-shm", ".heartbeat"]) rmSync(DEMO_FILE + suffix, { force: true });
   // Create the empty SQLite file before Prisma probes it (needed on Windows).
   mkdirSync(path.dirname(DEMO_FILE), { recursive: true });
   writeFileSync(DEMO_FILE, "");

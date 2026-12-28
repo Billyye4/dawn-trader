@@ -1,4 +1,4 @@
-import { workerCheck, type WorkerState } from "@/lib/worker/heartbeat";
+import { WORKER_START, workerCheck, type WorkerState } from "@/lib/worker/heartbeat";
 import { budgetUsage } from "@/lib/agent/budget";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { CALENDAR_THROUGH, calendarDaysLeft } from "@/lib/market-calendar";
@@ -220,7 +220,7 @@ export async function health(db: PrismaClient, now: Date, worker?: WorkerState):
     ok: pricesAt !== null && now.getTime() - pricesAt.getTime() < staleAfter && quotes?.status !== "failed",
     text:
       pricesAt === null
-        ? "No quotes yet. Start the worker with npm run worker."
+        ? `No quotes yet. Start the worker with ${WORKER_START}.`
         : quotes?.status === "failed"
           ? "The last quote refresh failed."
           : now.getTime() - pricesAt.getTime() >= staleAfter

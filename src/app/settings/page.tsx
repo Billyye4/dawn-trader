@@ -169,6 +169,9 @@ async function Notifications() {
   return (
     <div className="flex flex-col gap-5">
       <AlertsForm rows={rows} />
+      <p className="text-sm text-muted-foreground">
+        Windows also checks every 10 minutes whether the worker is on, starts it again if it ended by itself, and always shows an alert. <code>npm.cmd run worker:task</code> says whether that check is set up.
+      </p>
       <div className="flex flex-col gap-2">
         <h3 className="text-sm font-medium">Recent alerts</h3>
         {recent.length === 0 ? (

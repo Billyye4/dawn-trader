@@ -75,6 +75,11 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
   - If Robinhood's preview wants your approval or shows a warning, the order isn't sent, and Dawn says why and asks again later. A sale at the target puts its stop back meanwhile. With trade approvals on, a stop that works is no longer cancelled for a sale that would only wait for you.
   - A stop that Robinhood would end at the close turns the kill switch on, and a new stop is looked up in the account within a minute instead of after 15.
   - ARCHITECTURE.md lists what has to be seen on a real order before this is turned on. No migration and no new package.
+- **Dawn tells you when the worker is off, and starts it again.** Every page now shows a notice under the header: red if the worker ended by itself or is stuck, plain if you stopped it. Before, only Today did.
+  - A second Windows task, "Dawn worker check", looks every 10 minutes, even with no page open. It starts a worker that ended by itself, at most 3 times a day, and shows an alert saying whether that worked.
+  - It never starts a worker you stopped, and reminds you once after 4 hours. A stuck worker only gets an alert. It does nothing during an update.
+  - `npm run update` and `npm run worker:task -- -Start` set it up, and `-- -Remove` deletes both tasks. It uses no Claude, needs no admin rights, and logs to `logs/worker-check.log`. Alerts show only on this PC.
+  - No migration and no new package.
 
 ### Changed
 
@@ -106,6 +111,7 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 - **The agent ignored most of the prices fetched for it.** Right before a scheduled run the worker fetches fresh quotes, but the run was timed from before that fetch, so any quote stamped a second or two later counted as from the future and an older one was used instead. In the 2026-12-21 midday run, AMD, MU and SPY were priced about 13 minutes old and META seconds old; a morning run could have used prices half an hour old. The run is now timed from when the fetch finishes. If its slot ends during the fetch (midday arrives, or the market closes), it isn't started late; the next slot starts as usual. No pick had been saved, so no result is affected. 14 new tests, 11 of which fail on the old code. No migration.
 - ARCHITECTURE.md said the agent could use read-only Robinhood tools. It can't: its only tools are the four read-only Dawn tools, which read Dawn's database.
 - Pushing from a git worktree could overwrite the repository's own Git settings (name, email and `bare`), because the pre-push hook passed its repository on to a test that makes a throwaway one. Tests no longer inherit it.
+- **A worker that ended because of an error could be recorded as stopped by you.** Now only a stop you asked for counts as one.
 
 ### Security
 
