@@ -20,6 +20,7 @@ No sidebar. The page uses the full width, with a slim header at the top and a fl
 - Auto-trading status: off, on, or "on from" a time.
 - Claude plan usage: two small bars, "5h" and "Week", with their percentages; on a phone, one icon with the higher one. A click opens when each resets, when it was read, and Dawn's own tokens. From 80% a bar turns the loss color; an old reading is dimmed; a missing one shows a dash, never a guess (built 2026-12-23).
 - The kill switch, a small red power button on the right. When it's on, it's wider, red and reads "Stopped" on every screen, and Today says when and why (built 2026-12-21).
+- Under the header, on every screen, a notice while the worker is off (built 2026-12-27): red when it ended by itself or is stuck, plain when you stopped it or it never ran. It gives a fixed time and the command to start it, and goes away by itself. Nothing shows while the worker runs, weekends included.
 
 **Dock:** a floating, rounded bar of icons centered at the bottom. The current screen shows its label; the others show a tooltip on hover. The dock slides away a couple of seconds after the pointer leaves it, and comes back when the pointer reaches the bottom edge or the keyboard focus moves into it. A small handle marks where it is while hidden. A dot on the Inbox icon means something is waiting.
 

@@ -1,12 +1,14 @@
 # Keeps Dawn's worker running without a PowerShell window: a Windows scheduled
 # task, for your account only, that starts it when you sign in and starts it
-# again if it crashes (scripts/worker-service.ps1).
+# again if it crashes (scripts/worker-service.ps1). A second task, "Dawn worker
+# check", looks every 10 minutes whether the worker is still on, and starts it
+# again if it ended without being stopped (scripts/worker-check.ps1).
 #
 #   npm run worker:task                 what it would set up, and its status
-#   npm run worker:task -- -Install     create or update the task, then start it
-#   npm run worker:task -- -Start       start it now, and check that it stays up; updates an older task first
+#   npm run worker:task -- -Install     create or update both tasks, then start the worker
+#   npm run worker:task -- -Start       start it now, and check that it stays up; updates older tasks first
 #   npm run worker:task -- -Stop        stop the worker cleanly (within about a minute)
-#   npm run worker:task -- -Remove      stop it and delete the task
+#   npm run worker:task -- -Remove      stop it and delete both tasks
 #
 # It needs no admin rights and stores no password: it runs only while you're
 # signed in, as you, at below-normal priority. Logs go to worker.log in a
@@ -24,6 +26,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $TaskName = "Dawn worker"
+$CheckName = "$TaskName check"
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 
 function Get-DatabaseFile {
@@ -55,7 +58,12 @@ function Get-WorkerPid {
 
 function Request-Stop {
   $lock = Join-Path $Repo "data\worker.lock"
-  if (-not (Get-WorkerPid)) { Write-Output "The worker isn't running."; return }
+  if (-not (Get-WorkerPid)) {
+    # The request stays, so the check doesn't start a worker you want off. The next start clears it.
+    New-Item -ItemType File -Force -Path (Join-Path $Repo "data\worker.stop") | Out-Null
+    Write-Output "The worker isn't running."
+    return
+  }
   New-Item -ItemType File -Force -Path (Join-Path $Repo "data\worker.stop") | Out-Null
   Write-Output "Asked the worker to stop; waiting for it to finish its current job..."
   for ($i = 0; $i -lt 120 -and (Test-Path $lock); $i++) { Start-Sleep -Seconds 2 }
@@ -120,6 +128,32 @@ function Register-Worker {
     -Description "Runs Dawn's worker (refreshes, backups, research) while you're signed in. Created by npm run worker:task." -Force | Out-Null
 }
 
+$checkArguments = "--headless $env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$(Join-Path $Repo 'scripts\worker-check.ps1')`" -Repo `"$Repo`" -Database `"$(Get-DatabaseFile)`""
+
+function Test-Check {
+  $check = Get-ScheduledTask -TaskName $CheckName -ErrorAction SilentlyContinue
+  if (-not $check) { return "not installed" }
+  if ($check.Actions[0].Execute -ne $program -or $check.Actions[0].Arguments -ne $checkArguments) { return "from an older version" }
+  return "installed, $($check.State)"
+}
+
+# Sets up the task that watches the worker, unless it's already right. The worker matters more, so a problem here only gets a line.
+function Register-Check {
+  if ((Test-Check) -like "installed*") { return }
+  try {
+    $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $action = New-ScheduledTaskAction -Execute $program -Argument $checkArguments -WorkingDirectory $Repo
+    # From midnight, every 10 minutes, for good: with no end given, Windows never stops repeating it.
+    $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 10)
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
+      -ExecutionTimeLimit (New-TimeSpan -Minutes 15) -MultipleInstances IgnoreNew -Priority 7
+    Register-ScheduledTask -TaskName $CheckName -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
+      -Description "Starts Dawn's worker again if it ended without being stopped, and shows an alert. Created by npm run worker:task." -Force | Out-Null
+    Write-Output "Set up the '$CheckName' task: it looks every 10 minutes whether the worker is on."
+  } catch { Write-Output "The '$CheckName' task couldn't be set up: $($_.Exception.Message)" }
+}
+
 if ($Stop) {
   Request-Stop
   if (Get-WorkerPid) { exit 1 }
@@ -127,6 +161,11 @@ if ($Stop) {
 }
 
 if ($Remove) {
+  # The check first, so it can't start the worker again meanwhile.
+  if ((Test-Check) -ne "not installed") {
+    Unregister-ScheduledTask -TaskName $CheckName -Confirm:$false
+    Write-Output "Deleted the '$CheckName' task."
+  }
   Request-Stop
   if ($task) {
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
@@ -143,6 +182,7 @@ if ($Start) {
     Register-Worker
     Write-Output "Updated the '$TaskName' task to this version."
   }
+  Register-Check
   Write-Output "Starting the worker, and checking that it stays up..."
   Start-Worker
   exit 0
@@ -154,6 +194,7 @@ if ($Install) {
     exit 1
   }
   Register-Worker
+  Register-Check
   Write-Output "Installed the '$TaskName' task. It starts the worker a minute after you sign in, and again if it crashes."
   Write-Output "Log: $(Join-Path $logDir 'worker.log')"
   Start-Worker
@@ -165,6 +206,7 @@ Write-Output "Task:      '$TaskName', for $([System.Security.Principal.WindowsId
 Write-Output "Starts:    a minute after you sign in; again after a crash (1 to 15 min apart, up to 10 times)"
 Write-Output "Runs:      $node --import tsx worker/index.ts, in $Repo, with no window, below-normal priority"
 Write-Output "Log:       $(Join-Path $logDir 'worker.log')"
+Write-Output "Check:     '$CheckName' looks every 10 minutes and starts the worker again if it ended by itself; $(Test-Check)"
 if ($task) {
   $info = Get-ScheduledTaskInfo -TaskName $TaskName
   Write-Output "Status:    installed, $($task.State); last run $($info.LastRunTime), result $($info.LastTaskResult)"

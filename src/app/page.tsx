@@ -21,7 +21,7 @@ import { timeLeft } from "@/lib/approvals/expiry";
 import { loadWaiting, type InboxItem } from "@/lib/approvals/inbox";
 import { exitsText, readKillSwitch, SOURCE_TEXT, type KillSwitch } from "@/lib/kill-switch";
 import { cycleGoal, getReserve, reserveStatus, type CycleGoal, type ReserveStatus } from "@/lib/reserve";
-import { heartbeatFileFor, readHeartbeat, workerState, type WorkerState } from "@/lib/worker/heartbeat";
+import { heartbeatFileFor, readHeartbeat, WORKER_START, workerState } from "@/lib/worker/heartbeat";
 import { etParts } from "@/lib/worker/schedule";
 import { UnexpectedOrdersAlert } from "./UnexpectedOrdersAlert";
 
@@ -33,33 +33,6 @@ export default function TodayPage() {
     <Suspense fallback={<TodaySkeleton />}>
       <Today />
     </Suspense>
-  );
-}
-
-/** Red alert when the worker stopped without being stopped, or a job hangs: nothing refreshes until it's fixed. */
-function WorkerAlert({ worker, now }: { worker: Extract<WorkerState, { state: "gone" | "stuck" }>; now: Date }) {
-  return (
-    <section role="alert" aria-labelledby="worker-alert" className="flex items-start gap-3 rounded-[22px] border border-loss/40 bg-loss/10 px-5 py-4">
-      <OctagonAlert aria-hidden="true" className="mt-0.5 size-[18px] shrink-0 text-loss" />
-      <div className="flex flex-col gap-1">
-        <h2 id="worker-alert" className="font-medium">
-          {worker.state === "gone" ? `The worker stopped responding ${ago(worker.at, now)}` : "A worker job looks stuck"}
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          {worker.state === "gone" ? (
-            <>
-              It wasn&apos;t stopped by hand, so it may have crashed, or the PC slept or restarted. Prices, the portfolio, the
-              unknown-order check and backups don&apos;t run until it&apos;s back. Start it with <code>npm run worker</code>.
-            </>
-          ) : (
-            <>
-              One job started {ago(worker.tickStartedAt, now)} and hasn&apos;t finished. Check the worker&apos;s log, then
-              stop it with Ctrl+C and start it again with <code>npm run worker</code>.
-            </>
-          )}
-        </p>
-      </div>
-    </section>
   );
 }
 
@@ -169,7 +142,6 @@ async function Today() {
 
   return (
     <div className="flex flex-col gap-7">
-      {(worker.state === "gone" || worker.state === "stuck") && <WorkerAlert worker={worker} now={now} />}
       {stopped.on && <StoppedAlert stopped={stopped} now={now} />}
       {orders.total > 0 && (
         <UnexpectedOrdersAlert
@@ -220,7 +192,7 @@ async function Today() {
           <>
             <h1 className="text-[56px] leading-none font-light tracking-[-0.03em] text-muted-foreground">$—</h1>
             <Empty title="No portfolio yet">
-              The worker reads the account on its first run. Start it with <code>npm run worker</code>.
+              The worker reads the account on its first run. Start it with <code>{WORKER_START}</code>.
             </Empty>
           </>
         )}

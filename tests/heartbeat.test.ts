@@ -1,10 +1,10 @@
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { health } from "@/lib/dashboard/today";
 import {
-  STALE_AFTER_MS, STUCK_AFTER_MS, heartbeatFileFor, readHeartbeat, workerCheck, workerState, writeHeartbeat, type Heartbeat,
+  STALE_AFTER_MS, STUCK_AFTER_MS, heartbeatFileFor, lastBeat, readHeartbeat, workerCheck, workerState, writeHeartbeat, type Heartbeat,
 } from "@/lib/worker/heartbeat";
 import { testDb } from "./helpers/db";
 
@@ -124,7 +124,7 @@ describe("workerCheck", () => {
       workerState(beat({ tickStartedAt: iso(45 * MIN) }), NOW),
     ]) {
       expect(workerCheck(w, NOW).ok, w.state).toBe(false);
-      expect(workerCheck(w, NOW).text, w.state).toMatch(/npm run worker|log/);
+      expect(workerCheck(w, NOW).text, w.state).toMatch(/npm\.cmd run worker:task -- -Start|log/);
     }
   });
 
@@ -133,6 +133,22 @@ describe("workerCheck", () => {
     expect(c.text).toBe("One job has been running for 45 minutes. Check the worker's log.");
     expect(c.at).toEqual(new Date(iso(30_000)));
     expect(workerCheck({ state: "never" }, NOW).at).toBeNull();
+  });
+
+  it("only a stop someone asked for counts as one, so an error that ended the worker isn't taken for your choice", () => {
+    expect(lastBeat(true, NOW)).toEqual({ tickStartedAt: null, stoppedAt: NOW.toISOString() });
+    expect(lastBeat(false, NOW)).toEqual({ tickStartedAt: null, stoppedAt: null });
+    const after = new Date(NOW.getTime() + 10 * MIN);
+    expect(workerState({ ...beat(), ...lastBeat(true, NOW) }, after).state).toBe("stopped");
+    expect(workerState({ ...beat(), ...lastBeat(false, NOW) }, after).state).toBe("gone");
+  });
+
+  it("the worker marks a stop as asked for only after its loop ended by itself", () => {
+    const source = readFileSync("worker/index.ts", "utf8");
+    const [before, rest] = source.split("    asked = true;\n  } finally {");
+    expect(rest).toContain("Object.assign(beat, lastBeat(asked, new Date()));");
+    expect(before).toContain("let asked = false;");
+    expect(source.match(/asked = true/g)).toHaveLength(1);
   });
 
   it("tells a clean stop from a crash", () => {

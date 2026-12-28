@@ -4,15 +4,13 @@
 // the script under test names a task that doesn't exist, in case one of those
 // ever fails, and everything lives in a temporary folder.
 
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { copyScript, runWithMadeUpTasks, standInWorker, TASK } from "./helpers/scheduled-task";
 
 const TIMEOUT = 40_000;
-/** Never the real task's name. */
-const TASK = "Dawn test only";
 let root = "";
 let repo = "";
 beforeEach(() => {
@@ -20,9 +18,7 @@ beforeEach(() => {
   repo = path.join(root, "my repo");
   mkdirSync(path.join(repo, "scripts"), { recursive: true });
   mkdirSync(path.join(repo, "data"));
-  const parts = readFileSync("scripts/worker-task.ps1", "utf8").split('"Dawn worker"');
-  if (parts.length !== 2) throw new Error("The task's name must be set in one place, so these tests can change it.");
-  writeFileSync(path.join(repo, "scripts", "worker-task.ps1"), parts.join(`"${TASK}"`));
+  copyScript("worker-task.ps1", repo);
 });
 afterEach(() => {
   const started = path.join(repo, "data", "worker.lock");
@@ -30,67 +26,12 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
-const env = () => {
-  const e: NodeJS.ProcessEnv = { ...process.env };
-  delete e.DATABASE_URL;
-  return e;
-};
-
-/**
- * Runs a script after setting up made-up task commands. Windows' own are loaded
- * first: PowerShell otherwise loads them at the first use of any of them, which
- * replaces the made-up ones halfway through (that once registered a real task).
- * If any is still Windows' own, nothing runs.
- */
-function ps(command: string) {
-  writeFileSync(path.join(root, "run.ps1"), `
-$global:Root = '${root}'
-$global:Node = '${process.execPath}'
-Import-Module ScheduledTasks
-function global:Get-ScheduledTask { [CmdletBinding()] param($TaskName) if (Test-Path "$global:Root\\no-task") { return }; [pscustomobject]@{
-  State = $(if (Test-Path "$global:Root\\ending") { "Running" } else { "Ready" })
-  Actions = @(if (Test-Path "$global:Root\\action.json") { Get-Content "$global:Root\\action.json" -Raw | ConvertFrom-Json } else { [pscustomobject]@{ Execute = "powershell.exe"; Arguments = "-WindowStyle Hidden" } })
-} }
-function global:Unregister-ScheduledTask { throw "Not in a test." }
-function global:Register-ScheduledTask {
-  param($TaskName, $Action, $Trigger, $Principal, $Settings, $Description, [switch]$Force)
-  Add-Content "$global:Root\\registered.txt" "$TaskName|$($Principal.RunLevel)|$($Principal.LogonType)|$($Settings.MultipleInstances)|$($Settings.ExecutionTimeLimit)|$($Trigger.Delay)"
-  @{ Execute = $Action.Execute; Arguments = $Action.Arguments; WorkingDirectory = $Action.WorkingDirectory } | ConvertTo-Json | Set-Content "$global:Root\\action.json" -Encoding UTF8
-}
-function global:Get-ScheduledTaskInfo { param($TaskName) [pscustomobject]@{ LastRunTime = "now"; LastTaskResult = 0 } }
-function global:Start-ScheduledTask {
-  param($TaskName)
-  Add-Content "$global:Root\\starts.txt" "start"
-  if (Test-Path "$global:Root\\worker.cjs") { Start-Process -FilePath $global:Node -ArgumentList '"${path.join(root, "worker.cjs")}"' -WorkingDirectory '${repo}' -WindowStyle Hidden }
-}
-foreach ($name in "Get-ScheduledTask", "Get-ScheduledTaskInfo", "Register-ScheduledTask", "Unregister-ScheduledTask", "Start-ScheduledTask") {
-  if ((Get-Command $name).Source) { Write-Output "REAL COMMAND $name"; exit 99 }
-}
-& ${command}
-$code = $LASTEXITCODE
-if ((Get-Command Register-ScheduledTask).Source) { Write-Output "REAL COMMAND after the script"; exit 99 }
-exit $code
-`);
-  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(root, "run.ps1")], { encoding: "utf8", env: env() });
-  if (r.stdout.includes("REAL COMMAND")) throw new Error(r.stdout);
-  return { code: r.status, out: r.stdout + r.stderr };
-}
-const task = (args: string) => ps(`'${path.join(repo, "scripts", "worker-task.ps1")}' ${args}`);
+const task = (args: string) => runWithMadeUpTasks(root, repo, `'${path.join(repo, "scripts", "worker-task.ps1")}' ${args}`);
 /** Each time the made-up task was set up. */
 const registered = () => (existsSync(path.join(root, "registered.txt")) ? readFileSync(path.join(root, "registered.txt"), "utf8").trim().split(/\r?\n/) : []);
 const starts = () => (existsSync(path.join(root, "starts.txt")) ? readFileSync(path.join(root, "starts.txt"), "utf8").trim().split(/\r?\n/).length : 0);
 
-/** A stand-in worker: takes the lock, writes its heartbeat, and stops when asked, or by itself. */
-function worker({ beat = true, livesMs = 60_000 } = {}) {
-  writeFileSync(path.join(root, "worker.cjs"), `
-    const fs = require("node:fs");
-    fs.writeFileSync("data/worker.lock", String(process.pid));
-    const heartbeat = (stoppedAt) => fs.writeFileSync("data/dawn.db.heartbeat", JSON.stringify({ pid: process.pid, stoppedAt }));
-    if (${beat}) heartbeat(null);
-    const end = () => { if (${beat}) heartbeat("now"); fs.rmSync("data/worker.lock", { force: true }); process.exit(0); };
-    setTimeout(end, ${livesMs});
-    setInterval(() => { if (fs.existsSync("data/worker.stop")) { fs.rmSync("data/worker.stop"); end(); } }, 100);`);
-}
+const worker = (options = {}) => standInWorker(root, options);
 
 describe.skipIf(process.platform !== "win32")("starting the worker", () => {
   beforeEach(() => writeFileSync(path.join(repo, ".env"), 'DATABASE_URL="file:./data/dawn.db"\n'));

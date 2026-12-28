@@ -15,6 +15,7 @@ import { sessionLabel } from "@/lib/market-session";
 import { priceAfter } from "@/lib/splits/ratio";
 import { loadSplits, ratioSince } from "@/lib/splits/store";
 
+import { WORKER_START } from "@/lib/worker/heartbeat";
 import { NotSentForm } from "./NotSentForm";
 
 export const metadata: Metadata = { title: "Positions · Dawn" };
@@ -40,7 +41,7 @@ async function Positions() {
       <div className="flex flex-col gap-6">
         <h1 className="text-[40px] leading-none font-light tracking-tight">Positions</h1>
         <Empty title="No portfolio yet">
-          The worker reads the account on its first run. Start it with <code>npm run worker</code>.
+          The worker reads the account on its first run. Start it with <code>{WORKER_START}</code>.
         </Empty>
         <Orders now={now} />
       </div>
