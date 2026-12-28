@@ -22,6 +22,9 @@ const DEMO_HELD_EVERY_MS = 60_000;
 
 const log = (line: string) => console.log(`${new Date().toISOString()}  ${line}`);
 
+// The worker passes these lines on. If it's gone, a line it can't take must not end a pass halfway.
+for (const out of [process.stdout, process.stderr]) out.on("error", () => {});
+
 async function main() {
   const broker = makeOrderBroker(db, env, await demoBehaviour(db, env));
   if (!broker) {

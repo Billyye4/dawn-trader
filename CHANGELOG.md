@@ -112,6 +112,7 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 - ARCHITECTURE.md said the agent could use read-only Robinhood tools. It can't: its only tools are the four read-only Dawn tools, which read Dawn's database.
 - Pushing from a git worktree could overwrite the repository's own Git settings (name, email and `bare`), because the pre-push hook passed its repository on to a test that makes a throwaway one. Tests no longer inherit it.
 - **A worker that ended because of an error could be recorded as stopped by you.** Now only a stop you asked for counts as one.
+- **Prices could stop while the worker still looked fine.** The worker runs in a hidden window. If only that window closed, the worker carried on but Windows refused to start Claude, so every price fetch failed. Claude, the alerts and the order process now get a hidden window of their own.
 
 ### Security
 
