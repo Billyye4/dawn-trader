@@ -89,6 +89,10 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
 
 ### Changed
 
+- **Settings is split into four categories:** General, Safety, Risk limits and Stock themes. It was one page about 9 screens long.
+  - Risk limits and Stock themes are folded into groups you click to open. A group opens by itself when a change is waiting, a theme is over its limit, or a stock has no theme, and its line says when something in it isn't saved.
+  - The PIN moved from Risk limits to Safety, and every message that sends you to it now says so.
+  - Unsaved changes are dropped when you switch category. No limit, rule or stored setting changed. No migration and no new package.
 - `npm run probe:robinhood` also asks whether SPY can be traded, to learn that answer's shape. It's read-only, like the rest. The answer (2026-12-27) differed from the guess, so the order code now reads the real one: the stock must be active, tradeable, tradable for your account and not halted.
 - Tests that write a lot to their throwaway databases take about half as long, because they no longer wait for the disk after each write. A slow GitHub machine had pushed some past their time limits.
 - **A text credit instead of the TradingView logo.** A small "Charts by TradingView" link now sits under each chart, so nothing covers the volume bars. TradingView's license asks for that link and for its copyright notice, which was missing and is now in the README.

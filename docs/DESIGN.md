@@ -123,6 +123,12 @@ Two tabs.
 
 ### Settings
 
+Four categories in a row of pills, like the Inbox's (built 2026-12-29): **General** (appearance, cash reserve, dollar scoring, what comes later), **Safety** (kill switch, PIN, notifications, backups), **Risk limits**, and **Stock themes**. Each has its own address (`/settings?tab=safety`), and an unknown one shows General.
+
+- Risk limits and Stock themes are folded, one line per group. A group opens by itself when a change is waiting, a theme is over its limit, or a stock has no theme.
+- A closed group stays in the form, and its line says "1 pending", "Not saved yet" or, in red, "Check a value", so nothing is hidden by folding it.
+- Switching category drops unsaved changes, and with them any PIN you typed.
+
 - **Appearance:** app theme, mode (system, light, dark), and logo colors, chosen separately from the theme (match theme, any theme palette, or monochrome), with a live preview.
 - **Auto-trading:** status, the track record it needs, its own limits, and when it switches itself off. Turning it on needs the PIN and starts at the next regular-session open; turning it off is immediate.
 - **Trading hours:** which sessions new entries may use. Regular hours are always on; extended and overnight are off by default. Exits run in every session.

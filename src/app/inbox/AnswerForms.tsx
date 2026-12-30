@@ -22,7 +22,7 @@ export interface OrderText {
 export function ApproveForm({ id, quantity, limitCents, order, pinSet, canSend }: { id: number; quantity: number; limitCents: number; order: OrderText; pinSet: boolean; canSend: boolean }) {
   const [state, action, pending] = useActionState(approvePick, null);
   const dialog = useRef<HTMLDialogElement>(null);
-  if (!pinSet) return <p className="text-sm">Approving needs a PIN. Set one in Settings &gt; Risk limits first.</p>;
+  if (!pinSet) return <p className="text-sm">Approving needs a PIN. Set one in Settings &gt; Safety first.</p>;
   return (
     <>
       <button type="button" className={`self-start ${primary}`} onClick={() => dialog.current?.showModal()}>Approve…</button>

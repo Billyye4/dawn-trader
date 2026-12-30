@@ -189,7 +189,7 @@ describe("resetting a forgotten PIN", () => {
 
     lines.length = 0;
     expect(await pinReset(db, ["--yes"], (l) => lines.push(l))).toBe(0);
-    expect(lines).toEqual(["PIN cleared. Set a new one in Settings > Risk limits."]);
+    expect(lines).toEqual(["PIN cleared. Set a new one in Settings > Safety."]);
     expect((await pinStatus(db, NOW)).set).toBe(false);
 
     lines.length = 0;

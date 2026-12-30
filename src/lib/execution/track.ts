@@ -242,7 +242,7 @@ export async function settleNotSent(db: PrismaClient, orderId: number, pin: unkn
   if (!order || order.status !== "unknown") return gone;
   if (!isLost(order, now)) return { ok: false, message: "Dawn is still looking for it. Try again in a few minutes." };
   const check = await checkPin(db, pin, now);
-  if (!check.ok) return { ok: false, message: check.reason === "none" ? "Set a PIN first, in Settings > Risk limits." : check.message };
+  if (!check.ok) return { ok: false, message: check.message };
   const done = await advance(db, order, { status: "not-sent", detail: "You checked: it isn't in the account." }, now);
   if (!done) return gone;
   return { ok: true, message: `Saved. ${order.side === "sell" ? "Dawn checks this stock's stop and target again. " : ""}The kill switch stays on until you turn it off in Settings.` };

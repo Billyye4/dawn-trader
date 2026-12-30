@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { connection } from "next/server";
-import { Suspense } from "react";
+import { Fragment, Suspense, type ReactNode } from "react";
 import { Panel } from "@/components/screen";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
 import { ALERT_KINDS, ALERT_LABEL, isAlertKind, OPTIONAL_KINDS } from "@/lib/alerts/kinds";
@@ -21,6 +22,7 @@ import { readPretendCents } from "@/lib/agent/pretend-cookie";
 import { exitsText, readKillSwitch, SOURCE_TEXT } from "@/lib/kill-switch";
 import { getReserve } from "@/lib/reserve";
 import { pinStatus } from "@/lib/security/pin";
+import { isSettingsTab, SETTINGS_TAB_LABEL, SETTINGS_TABS, settingsHref, type SettingsTab } from "@/lib/settings-tabs";
 import { themeShares } from "@/lib/stock-themes/changes";
 import { loadThemes } from "@/lib/stock-themes/store";
 import { AlertsForm, type AlertRow } from "./AlertsForm";
@@ -38,10 +40,52 @@ const LATER = [
   { name: "Trading hours", phase: "phase 5", what: "Which sessions new entries may use. Exits run in every session." },
 ];
 
-export default function SettingsPage() {
+const TAB_CONTENT: Record<SettingsTab, () => ReactNode> = { general: General, safety: Safety, limits: Limits, themes: Themes };
+
+export default function SettingsPage({ searchParams }: PageProps<"/settings">) {
   return (
     <div className="flex flex-col gap-6">
       <h1 className="text-[40px] leading-none font-light tracking-tight">Settings</h1>
+      <Suspense fallback={<Categories current={null} />}>
+        <Category searchParams={searchParams} />
+      </Suspense>
+    </div>
+  );
+}
+
+async function Category({ searchParams }: { searchParams: PageProps<"/settings">["searchParams"] }) {
+  const { tab } = await searchParams;
+  const current = isSettingsTab(tab) ? tab : "general";
+  const Content = TAB_CONTENT[current];
+  return (
+    <>
+      <Categories current={current} />
+      {/* The key drops the old category's fields, so a typed PIN never stays behind. */}
+      <Fragment key={current}><Content /></Fragment>
+    </>
+  );
+}
+
+function Categories({ current }: { current: SettingsTab | null }) {
+  return (
+    <nav aria-label="Settings" className="flex flex-wrap gap-2">
+      {SETTINGS_TABS.map((t) => (
+        <Link
+          key={t}
+          href={settingsHref(t)}
+          aria-current={t === current ? "page" : undefined}
+          className={`inline-flex h-10 items-center rounded-full px-4 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring ${t === current ? "bg-accent text-foreground" : "text-foreground/80 hover:bg-accent/60"}`}
+        >
+          {SETTINGS_TAB_LABEL[t]}
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
+function General() {
+  return (
+    <>
       <Panel title="Appearance" labelledBy="appearance">
         <p className="text-sm text-muted-foreground">
           Saved in this browser and applied before the page paints.
@@ -67,6 +111,24 @@ export default function SettingsPage() {
           <Pretend />
         </Suspense>
       </Panel>
+      <Panel title="Coming later" labelledBy="later">
+        <ul className="flex flex-col gap-3 text-sm">
+          {LATER.map((s) => (
+            <li key={s.name} className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <strong className="font-medium">{s.name}</strong>
+              <span className="text-muted-foreground">{s.what}</span>
+              <span className="ml-auto rounded-full bg-accent px-2.5 py-0.5 text-xs">{s.phase}</span>
+            </li>
+          ))}
+        </ul>
+      </Panel>
+    </>
+  );
+}
+
+function Safety() {
+  return (
+    <>
       <Panel title="Kill switch" labelledBy="kill-switch">
         <p className="text-sm leading-relaxed text-muted-foreground">
           While it&apos;s on, no agent run starts and one already going saves no suggestions. Prices, your portfolio, the
@@ -75,6 +137,16 @@ export default function SettingsPage() {
         </p>
         <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}>
           <KillSwitchState />
+        </Suspense>
+      </Panel>
+      <Panel title="PIN" labelledBy="pin">
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          Needed to approve an order, turn the kill switch off, raise a risk limit, or move a stock to another theme. 6 to 12
+          digits. Five wrong tries lock it for 15 minutes. If you forget it, clear it from a terminal on this computer
+          with <code>npm run pin:reset -- --yes</code>.
+        </p>
+        <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}>
+          <Pin />
         </Suspense>
       </Panel>
       <Panel title="Notifications" labelledBy="notifications">
@@ -87,6 +159,19 @@ export default function SettingsPage() {
           <Notifications />
         </Suspense>
       </Panel>
+      <Panel title="Backups" labelledBy="backups">
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          The worker backs up the database each night and checks once a week that a backup restores. Today&apos;s
+          health panel shows when each last ran. To back up or check by hand, run <code>npm run backup</code>.
+        </p>
+      </Panel>
+    </>
+  );
+}
+
+function Limits() {
+  return (
+    <>
       <Panel title="Risk limits" labelledBy="limits">
         <p className="text-sm leading-relaxed text-muted-foreground">
           The limits the phase 5 checklist enforces on every order; the inbox dry run uses them too. Lowering risk applies at
@@ -97,6 +182,13 @@ export default function SettingsPage() {
           <RiskLimits />
         </Suspense>
       </Panel>
+    </>
+  );
+}
+
+function Themes() {
+  return (
+    <>
       <Panel title="Stock themes" labelledBy="stock-themes">
         <p className="text-sm leading-relaxed text-muted-foreground">
           Stocks in one theme tend to fall together, so the checklist refuses a buy that would take a theme over
@@ -108,24 +200,7 @@ export default function SettingsPage() {
           <StockThemes />
         </Suspense>
       </Panel>
-      <Panel title="Backups" labelledBy="backups">
-        <p className="text-sm leading-relaxed text-muted-foreground">
-          The worker backs up the database each night and checks once a week that a backup restores. Today&apos;s
-          health panel shows when each last ran. To back up or check by hand, run <code>npm run backup</code>.
-        </p>
-      </Panel>
-      <Panel title="Coming later" labelledBy="later">
-        <ul className="flex flex-col gap-3 text-sm">
-          {LATER.map((s) => (
-            <li key={s.name} className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-              <strong className="font-medium">{s.name}</strong>
-              <span className="text-muted-foreground">{s.what}</span>
-              <span className="ml-auto rounded-full bg-accent px-2.5 py-0.5 text-xs">{s.phase}</span>
-            </li>
-          ))}
-        </ul>
-      </Panel>
-    </div>
+    </>
   );
 }
 
@@ -140,6 +215,17 @@ async function Reserve() {
 async function Pretend() {
   const cents = await readPretendCents();
   return <PretendForm amount={cents % 100 === 0 ? String(cents / 100) : (cents / 100).toFixed(2)} />;
+}
+
+async function Pin() {
+  await connection();
+  const { set } = await pinStatus(db, new Date());
+  return (
+    <>
+      <p className="text-sm" data-testid="pin-state">{set ? "A PIN is set." : "No PIN yet."}</p>
+      <PinForm pinSet={set} />
+    </>
+  );
 }
 
 async function KillSwitchState() {
@@ -298,14 +384,6 @@ async function RiskLimits() {
             ))}
           </ul>
         )}
-      </div>
-      <div className="flex flex-col gap-2">
-        <h3 className="text-sm font-medium">PIN</h3>
-        <p className="text-sm leading-relaxed text-muted-foreground">
-          {pin.set ? "A PIN is set." : "No PIN yet. Set one to be able to raise limits."} 6 to 12 digits. Five wrong tries lock it
-          for 15 minutes. If you forget it, clear it from a terminal on this computer with <code>npm run pin:reset -- --yes</code>.
-        </p>
-        <PinForm pinSet={pin.set} />
       </div>
     </div>
   );

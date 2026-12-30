@@ -62,7 +62,7 @@ describe("saving limits", () => {
 
   it("refuses a raise until a PIN is set", async () => {
     expect(await saveLimits(null, form({ maxOrderCents: "150", pin: PIN }))).toEqual({
-      ok: false, message: "Nothing saved. Set a PIN first, in the PIN section below.",
+      ok: false, message: "Nothing saved. Set a PIN first, in Settings > Safety.",
     });
     expect(await loadLimitChanges(db)).toEqual([]);
   });

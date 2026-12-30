@@ -132,7 +132,7 @@ it("both actions refuse without a session and change nothing", async () => {
 
 describe("the panel", () => {
   const html = async () => renderToStaticMarkup(await StockThemes());
-  const group = (page: string, name: string) => page.split("<fieldset").find((f) => f.includes(`font-medium">${name} <span`)) ?? "";
+  const group = (page: string, name: string) => page.split("<details").find((f) => f.includes(`font-medium">${name}</span>`)) ?? "";
   const hold = (positions: { symbol: string; quantity: number; marketValue: number }[]) =>
     db.portfolioSnapshot.create({ data: { ts: NOW, accountValue: 1000, cash: 0, buyingPower: 0, positions: { create: positions } } });
 
@@ -154,11 +154,11 @@ describe("the panel", () => {
 
   it("shows each theme's share, and marks one over the limit with what has no theme counted in", async () => {
     await hold([{ symbol: "NVDA", quantity: 1, marketValue: 450 }, { symbol: "KO", quantity: 1, marketValue: 100 }, { symbol: "HELDX", quantity: 1, marketValue: 50 }]);
-    expect(group(await html(), "AI and chips")).toMatch(/text-muted-foreground">45% of the account/); // 45 + 5 is exactly the limit
+    expect(group(await html(), "AI and chips")).toMatch(/text-muted-foreground"><span>45% of the account/); // 45 + 5 is exactly the limit
     await db.position.updateMany({ where: { symbol: "NVDA" }, data: { marketValue: 450.01 } });
     const page = await html();
     expect(group(page, "AI and chips")).toMatch(/text-loss">45\.01% of the account/);
-    expect(group(page, "Everyday spending")).toMatch(/text-muted-foreground">10% of the account/);
+    expect(group(page, "Everyday spending")).toMatch(/text-muted-foreground"><span>10% of the account/);
     expect(group(page, "No theme yet")).toContain("5% of the account, counted toward every theme");
     expect(group(page, "No theme yet")).toContain("HELDX"); // held, not watched
   });

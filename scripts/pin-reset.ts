@@ -16,7 +16,7 @@ export async function main(db: PrismaClient, args: readonly string[], log: (line
     return 1;
   }
   const cleared = await resetPin(db, new Date());
-  log(cleared ? "PIN cleared. Set a new one in Settings > Risk limits." : "No PIN was set, so there was nothing to clear.");
+  log(cleared ? "PIN cleared. Set a new one in Settings > Safety." : "No PIN was set, so there was nothing to clear.");
   return 0;
 }
 

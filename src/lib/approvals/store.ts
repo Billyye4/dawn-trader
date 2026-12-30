@@ -95,7 +95,7 @@ export async function approve(db: PrismaClient, id: number, shown: Shown, pin: u
   const early = problem(await checkApproval(db, pick, await openApprovals(db, now), ceilings, now));
   if (early) return refuse(early.rule, early.detail);
   const pinCheck = await checkPin(db, pin, now);
-  if (!pinCheck.ok) return { ok: false, message: pinCheck.reason === "none" ? "Not approved. Set a PIN first, in Settings > Risk limits." : `Not approved. ${pinCheck.message}` };
+  if (!pinCheck.ok) return { ok: false, message: `Not approved. ${pinCheck.message}` };
   try {
     await db.$transaction(async (tx) => {
       // The write comes first, so it holds the database's write lock while

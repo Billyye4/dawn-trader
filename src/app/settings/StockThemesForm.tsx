@@ -1,8 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { startTransition, useActionState, useState } from "react";
 import { Dropdown } from "@/components/Dropdown";
+import { settingsHref } from "@/lib/settings-tabs";
 import { cancelPendingTheme, saveStockThemes } from "./actions";
+import { FoldedGroup } from "./FoldedGroup";
 
 // Each watched or held stock's theme on Settings. A stock's first theme applies
 // at once; moving one to another theme needs the PIN and waits for the next
@@ -59,39 +62,48 @@ export function StockThemesForm({ groups, options, pinSet, pinLocked }: { groups
         }}
         className="flex flex-col gap-6"
       >
-        {groups.map((group) => (
-          <fieldset key={group.id} className="flex flex-col gap-3">
-            <legend className="mb-1 flex flex-wrap items-baseline gap-x-3 text-sm font-medium">
-              {group.name}{" "}
-              <span className={`text-xs font-normal ${group.over ? "text-loss" : "text-muted-foreground"}`}>{group.share}</span>
-            </legend>
-            <div className="grid gap-2 sm:grid-cols-2">
-              {group.stocks.map((s) => (
-                <div key={s.symbol} className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl bg-background/60 px-4 py-2">
-                  <label htmlFor={`theme-${s.symbol}`} className="min-w-16 flex-1 text-sm font-medium">{s.symbol}</label>
-                  <Dropdown
-                    id={`theme-${s.symbol}`}
-                    name={`theme:${s.symbol}`}
-                    value={chosen[s.symbol] ?? s.theme}
-                    onChange={(e) => setChosen((c) => ({ ...c, [s.symbol]: e.target.value }))}
-                    aria-describedby={s.pending ? `theme-${s.symbol}-pending` : undefined}
-                    className="h-10 w-52 text-sm"
-                  >
-                    {s.theme === "" && <option value="">Choose a theme</option>}
-                    {options.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-                  </Dropdown>
-                  {s.pending && (
-                    <span className="flex w-full flex-wrap items-center gap-2 text-xs">
-                      <span id={`theme-${s.symbol}-pending`} className="rounded-full bg-accent px-2.5 py-0.5">Pending: {s.pending.text}</span>
-                      {/* Belongs to its own small form below: forms can't nest. */}
-                      <button type="submit" form={`cancel-theme-${s.pending.id}`} aria-label={`Cancel the pending theme change for ${s.symbol}`} className={smallButton}>Cancel</button>
-                    </span>
-                  )}
+        <div className="flex flex-col gap-2">
+          {groups.map((group) => {
+            const waiting = group.stocks.filter((s) => s.pending).length;
+            const unsaved = group.stocks.some((s) => (chosen[s.symbol] ?? s.theme) !== s.theme);
+            return (
+              <FoldedGroup
+                key={group.id}
+                title={group.name}
+                detail={<><span className={group.over ? "text-loss" : undefined}>{group.share}</span> · {group.stocks.length === 1 ? "1 stock" : `${group.stocks.length} stocks`}</>}
+                list={group.stocks.map((s) => s.symbol).join(", ")}
+                attention={group.over || waiting > 0}
+                marks={[...(waiting > 0 ? [{ text: `${waiting} pending` }] : []), ...(unsaved ? [{ text: "Not saved yet" }] : [])]}
+              >
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {group.stocks.map((s) => (
+                    <div key={s.symbol} className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl bg-background/60 px-4 py-2">
+                      <label htmlFor={`theme-${s.symbol}`} className="min-w-16 flex-1 text-sm font-medium">{s.symbol}</label>
+                      <Dropdown
+                        id={`theme-${s.symbol}`}
+                        name={`theme:${s.symbol}`}
+                        value={chosen[s.symbol] ?? s.theme}
+                        onChange={(e) => setChosen((c) => ({ ...c, [s.symbol]: e.target.value }))}
+                        aria-describedby={s.pending ? `theme-${s.symbol}-pending` : undefined}
+                        className="h-10 w-52 text-sm"
+                      >
+                        {s.theme === "" && <option value="">Choose a theme</option>}
+                        {options.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+                      </Dropdown>
+                      {s.pending && (
+                        <span className="flex w-full flex-wrap items-center gap-2 text-xs">
+                          <span id={`theme-${s.symbol}-pending`} className="rounded-full bg-accent px-2.5 py-0.5">Pending: {s.pending.text}</span>
+                          {/* Belongs to its own small form below: forms can't nest. */}
+                          <button type="submit" form={`cancel-theme-${s.pending.id}`} aria-label={`Cancel the pending theme change for ${s.symbol}`} className={smallButton}>Cancel</button>
+                        </span>
+                      )}
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          </fieldset>
-        ))}
+              </FoldedGroup>
+            );
+          })}
+        </div>
 
         {moved.length > 0 && (
           <div className="flex flex-col gap-2 rounded-2xl border border-muted-foreground/15 px-4 py-3">
@@ -109,7 +121,7 @@ export function StockThemesForm({ groups, options, pinSet, pinLocked }: { groups
                 {pinLocked && <p className="text-sm text-loss">{pinLocked}</p>}
               </div>
             ) : (
-              <p className="text-sm text-loss">Set a PIN under Risk limits before moving a stock. A stock&apos;s first theme needs no PIN.</p>
+              <p className="text-sm text-loss"><Link className="underline" href={settingsHref("safety", "pin")}>Set a PIN in Safety</Link> before moving a stock. A stock&apos;s first theme needs no PIN.</p>
             )}
           </div>
         )}
