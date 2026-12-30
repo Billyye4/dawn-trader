@@ -66,7 +66,7 @@ Dawn already has several of these: a per-order maximum, order-count limits, idem
 - **A stop lasts only for the day unless told otherwise.** Robinhood's order tool uses `gfd` when nothing is given. Dawn always sends `gtc` for a stop, and turns the kill switch on if the order list says a stop would end today.
 - **A skipped call can be proven.** Claude sometimes doesn't make a call it was asked for. Dawn writes a new order only when three signs agree that nothing was sent; any doubt counts as "it may have gone out" (ARCHITECTURE.md, "Broker access").
 
-What still has to be seen on a real order is listed in ARCHITECTURE.md, "Before a real order".
+What still has to be seen on a real order is listed in ARCHITECTURE.md, "Before a real order". Since 2026-12-30 `npm run order:preview` can show part of it, Robinhood's preview, without placing an order.
 
 ## Sources
 

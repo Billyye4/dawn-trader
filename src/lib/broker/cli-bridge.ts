@@ -423,6 +423,11 @@ export async function serverStatus(options: BridgeOptions & { withoutUserSetting
       args.push("--setting-sources", "", "--strict-mcp-config", "--mcp-config", mcpConfigPath);
     }
     const out = await runCli(command, args, "Reply with the word OK. Do not use any tools.", { ...process.env, DAWN_BRIDGE_DIR: dir }, options.timeoutMs ?? 120_000);
+    if (options.onUsage) {
+      const reader = new CliOutputReader();
+      reader.push(out.stdout);
+      options.onUsage(reader.usage());
+    }
     const init = out.stdout
       .split("\n")
       .map((line) => {
