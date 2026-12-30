@@ -19,7 +19,7 @@ afterAll(close);
 beforeEach(async () => {
   vi.clearAllMocks();
   mocks.assertSession.mockResolvedValue(undefined);
-  await db.symbol.deleteMany();
+  await db.symbol.deleteMany(); await db.stockThemeChange.deleteMany();
 });
 
 const add = (symbols: string) => { const f = new FormData(); f.set("symbols", symbols); return addSymbols(null, f); };
@@ -30,7 +30,8 @@ describe("adding on Markets", () => {
   it("takes all 20 new stocks in one go", async () => {
     const text = WATCHLIST_ADDED.join(" ");
     expect(text.length).toBeLessThanOrEqual(200);
-    expect(await add(text)).toMatchObject({ ok: true });
+    // They all have a theme already, so it says nothing about one.
+    expect(await add(text)).toEqual({ ok: true, message: `Added ${WATCHLIST_ADDED.join(", ")}. Prices arrive on the worker's next run.` });
     expect(await watched()).toBe(20);
     expect(mocks.refresh).toHaveBeenCalled();
   });
@@ -43,7 +44,7 @@ describe("adding on Markets", () => {
   it("adds the allowed ones and explains the rest", async () => {
     const result = await add(`FICTA ${TEST_V2[1]} 12AB`);
     expect(result?.ok).toBe(true);
-    expect(result?.message).toBe(`Added FICTA. Prices arrive on the worker's next run. ${TEST_V2[1]} can't be added: Dawn keeps it unseen for a later research test. Skipped 12AB: not a symbol.`);
+    expect(result?.message).toBe(`Added FICTA. Prices arrive on the worker's next run. FICTA has no stock theme yet. Dawn can't buy it until you set one in Settings. ${TEST_V2[1]} can't be added: Dawn keeps it unseen for a later research test. Skipped 12AB: not a symbol.`);
     expect(await watched()).toBe(1);
   });
 

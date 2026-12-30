@@ -7,6 +7,7 @@ import { approvedLine, cents, dryRunEntry, loadDryRuns, loadEarnings, loadOrders
 import { resolveLimits } from "@/lib/checklist/limits";
 import { loadLimits } from "@/lib/checklist/limit-store";
 import { seedAgentDemo } from "@/lib/demo/agent-seed";
+import type { ThemeMap } from "@/lib/stock-themes/changes";
 import { testDb } from "./helpers/db";
 
 const { db, close } = testDb();
@@ -14,6 +15,7 @@ afterAll(close);
 
 const AT = new Date("2027-01-05T17:30:00Z"); // 12:30 PM ET
 const LIMITS = resolveLimits();
+const THEMES: ThemeMap = new Map([["TEST", "other"], ["OTHR", "energy"]]);
 // Fetched that morning, covering Dec 29 to Jan 28; the next report (Jan 28) is
 // outside the 7-day window from Jan 5.
 const EARNINGS = { fetchedAt: new Date("2027-01-05T12:31:00Z"), coveredFrom: "2026-12-29", coveredThrough: "2027-01-28", reportDates: ["2027-01-28"] };
@@ -25,6 +27,7 @@ const rows = (o: Partial<DryRunRows> = {}): DryRunRows => ({
   snapshot: { accountValue: 1000, buyingPower: 500, positions: [] },
   eligible: true,
   watchlist: ["TEST", "OTHR"],
+  themes: THEMES,
   reserveCents: 2000,
   earnings: EARNINGS,
   orders: [],
@@ -54,7 +57,7 @@ describe("dryRunEntry", () => {
     expect(mark("approval")).toBe("assumed");
     expect(mark("size")).toBe("passed");
     expect(mark("earnings")).toBe("passed");
-    expect(r.marks).toHaveLength(16);
+    expect(r.marks).toHaveLength(17);
     expect(mark("dayTrades")).toBe("passed");
     expect(r.marks.map((m) => m.rule)).not.toContain("input");
   });
@@ -217,34 +220,34 @@ describe("loadDryRuns", () => {
 
   it("finds the snapshot and quote from just before the suggestion and checks it", async () => {
     const s = await fixture();
-    const r = (await loadDryRuns(db, [s], LIMITS, null)).get(s.id)!;
+    const r = (await loadDryRuns(db, [s], LIMITS, THEMES, null)).get(s.id)!;
     expect(r.kind === "checked" && r.result).toMatchObject({ ok: true, order: { quantity: 4 } });
   });
 
   it("ignores snapshots and quotes from after the suggestion", async () => {
     const later = new Date(AT.getTime() + 60_000);
     const s = await fixture({ snapshotAt: later });
-    expect((await loadDryRuns(db, [s], LIMITS, null)).get(s.id)).toMatchObject({ kind: "unavailable" });
+    expect((await loadDryRuns(db, [s], LIMITS, THEMES, null)).get(s.id)).toMatchObject({ kind: "unavailable" });
     await db.portfolioSnapshot.deleteMany();
     await db.quote.deleteMany();
     await db.quote.create({ data: { symbol: "TEST", ts: later, last: 20, bid: 19.99, ask: 20.01, fetchedAt: later } });
-    expect((await loadDryRuns(db, [s], LIMITS, null)).get(s.id)).toMatchObject({ kind: "unavailable", reason: expect.stringContaining("snapshot") });
+    expect((await loadDryRuns(db, [s], LIMITS, THEMES, null)).get(s.id)).toMatchObject({ kind: "unavailable", reason: expect.stringContaining("snapshot") });
   });
 
   it("ignores a quote more than an hour before the suggestion", async () => {
     const s = await fixture({ quoteAt: new Date(AT.getTime() - 61 * 60_000) });
-    expect((await loadDryRuns(db, [s], LIMITS, null)).get(s.id)).toMatchObject({ kind: "unavailable", reason: expect.stringContaining("quote") });
+    expect((await loadDryRuns(db, [s], LIMITS, THEMES, null)).get(s.id)).toMatchObject({ kind: "unavailable", reason: expect.stringContaining("quote") });
   });
 
   it("uses the watchlist as the allowlist and the run's own screen row", async () => {
     const off = await fixture({ onWatchlist: false });
-    expect((await loadDryRuns(db, [off], LIMITS, null)).get(off.id)).toMatchObject({ result: { rule: "allowlist" } });
+    expect((await loadDryRuns(db, [off], LIMITS, THEMES, null)).get(off.id)).toMatchObject({ result: { rule: "allowlist" } });
   });
 
   it("uses the stored cash reserve", async () => {
     const s = await fixture();
     await db.cashReserve.upsert({ where: { id: 1 }, create: { id: 1, amountCents: 45_000, dueDay: 20, remindDays: 3 }, update: { amountCents: 45_000 } });
-    expect((await loadDryRuns(db, [s], LIMITS, null)).get(s.id)).toMatchObject({ result: { rule: "orderValue" } });
+    expect((await loadDryRuns(db, [s], LIMITS, THEMES, null)).get(s.id)).toMatchObject({ result: { rule: "orderValue" } });
     await db.cashReserve.deleteMany();
   });
 
@@ -258,27 +261,27 @@ describe("loadDryRuns", () => {
     ] });
     const limits = await loadLimits(db, AT);
     expect(limits).toMatchObject({ ok: true, limits: { maxOrderCents: 1_000, riskPerTradeBps: 100 } });
-    expect((await loadDryRuns(db, [s], limits, null)).get(s.id)).toMatchObject({ result: { rule: "size", detail: expect.stringContaining("per-order maximum of $10.00") } });
+    expect((await loadDryRuns(db, [s], limits, THEMES, null)).get(s.id)).toMatchObject({ result: { rule: "size", detail: expect.stringContaining("per-order maximum of $10.00") } });
   });
 
   it("blocks every entry when a stored limit is invalid", async () => {
     const s = await fixture();
     await db.riskLimitChange.create({ data: { key: "maxDayTrades", oldValue: 2, newValue: 9, riskier: true, requestedAt: AT, effectiveAt: AT } });
-    const r = (await loadDryRuns(db, [s], await loadLimits(db, AT), null)).get(s.id)!;
+    const r = (await loadDryRuns(db, [s], await loadLimits(db, AT), THEMES, null)).get(s.id)!;
     expect(r.kind === "checked" && r.result).toMatchObject({ ok: false });
   });
 
   it("returns nothing for no suggestions", async () => {
-    expect((await loadDryRuns(db, [], LIMITS, null)).size).toBe(0);
+    expect((await loadDryRuns(db, [], LIMITS, THEMES, null)).size).toBe(0);
   });
 
   it("uses the stored earnings calendar: a report in the window blocks, and no calendar blocks too", async () => {
     const s = await fixture();
     await db.earningsEvent.create({ data: { symbol: "TEST", reportDate: "2027-01-07", timing: "pm", verified: true, fetchedAt: AT } });
-    expect((await loadDryRuns(db, [s], LIMITS, null)).get(s.id)).toMatchObject({ result: { rule: "earnings", detail: expect.stringContaining("Jan 7, 2027") } });
+    expect((await loadDryRuns(db, [s], LIMITS, THEMES, null)).get(s.id)).toMatchObject({ result: { rule: "earnings", detail: expect.stringContaining("Jan 7, 2027") } });
     await db.earningsEvent.deleteMany();
     await db.earningsCoverage.deleteMany();
-    expect((await loadDryRuns(db, [s], LIMITS, null)).get(s.id)).toMatchObject({ result: { rule: "earnings", detail: expect.stringContaining("no earnings calendar") } });
+    expect((await loadDryRuns(db, [s], LIMITS, THEMES, null)).get(s.id)).toMatchObject({ result: { rule: "earnings", detail: expect.stringContaining("no earnings calendar") } });
   });
 
   it("uses the stored order history for the day-trade rule", async () => {
@@ -286,7 +289,7 @@ describe("loadDryRuns", () => {
     const order = (brokerId: string, side: string, createdAt: Date) =>
       ({ brokerId, symbol: "TEST", side, quantity: 1, state: "filled", createdAt, firstSeenAt: createdAt, lastSeenAt: createdAt });
     await db.brokerOrder.create({ data: order("t-1", "sell", new Date(AT.getTime() - 60 * 60_000)) });
-    expect((await loadDryRuns(db, [s], LIMITS, null)).get(s.id)).toMatchObject({ result: { rule: "dayTrades", detail: expect.stringContaining("sold today") } });
+    expect((await loadDryRuns(db, [s], LIMITS, THEMES, null)).get(s.id)).toMatchObject({ result: { rule: "dayTrades", detail: expect.stringContaining("sold today") } });
   });
 
   it("loads orders from the day-trade window before the earliest suggestion on", async () => {

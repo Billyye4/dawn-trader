@@ -279,11 +279,11 @@ describe("phase 5 is unchanged", () => {
     const run = await runAgent(db, cfg, async () => ({ raw: "{}", value: pick("FICTA"), costUsd: 0.1, sessionId: null }), now);
     const picks = await db.suggestion.findMany({ where: { agentRunId: run.id, source: "agent" }, include: { run: true } });
     expect(picks).toHaveLength(1);
-    const r = (await loadDryRuns(db, picks, resolveLimits(), null)).get(picks[0].id)!;
+    const r = (await loadDryRuns(db, picks, resolveLimits(), new Map(), null)).get(picks[0].id)!;
     // Either nothing to size against yet, or blocked at the gate: never a pass.
     expect(r.kind === "checked" ? r.result : { rule: "eligible" }).toMatchObject({ rule: "eligible" });
     await db.portfolioSnapshot.create({ data: { ts: new Date(now.getTime() - 60_000), accountValue: 1000, cash: 500, buyingPower: 500 } });
-    const checked = (await loadDryRuns(db, picks, resolveLimits(), null)).get(picks[0].id)!;
+    const checked = (await loadDryRuns(db, picks, resolveLimits(), new Map(), null)).get(picks[0].id)!;
     expect(checked.kind === "checked" && checked.result).toMatchObject({ ok: false, rule: "eligible" });
     await db.portfolioSnapshot.deleteMany();
   });

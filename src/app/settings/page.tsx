@@ -21,12 +21,15 @@ import { readPretendCents } from "@/lib/agent/pretend-cookie";
 import { exitsText, readKillSwitch, SOURCE_TEXT } from "@/lib/kill-switch";
 import { getReserve } from "@/lib/reserve";
 import { pinStatus } from "@/lib/security/pin";
+import { themeShares } from "@/lib/stock-themes/changes";
+import { loadThemes } from "@/lib/stock-themes/store";
 import { AlertsForm, type AlertRow } from "./AlertsForm";
 import { KillSwitchForm } from "./KillSwitchForm";
 import { LimitsForm, type LimitRow } from "./LimitsForm";
 import { PinForm } from "./PinForm";
 import { PretendForm } from "./PretendForm";
 import { ReserveForm } from "./ReserveForm";
+import { StockThemes } from "./StockThemes";
 
 export const metadata: Metadata = { title: "Settings · Dawn" };
 
@@ -92,6 +95,17 @@ export default function SettingsPage() {
         </p>
         <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}>
           <RiskLimits />
+        </Suspense>
+      </Panel>
+      <Panel title="Stock themes" labelledBy="stock-themes">
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          Stocks in one theme tend to fall together, so the checklist refuses a buy that would take a theme over
+          &ldquo;Largest stock theme&rdquo; in Risk limits. The starting list is a judgment of what each company does, checked
+          against how its price moved over the past year, and it can go out of date. Correct it here. Selling is never
+          blocked, and shares are from Dawn&apos;s last account reading.
+        </p>
+        <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}>
+          <StockThemes />
         </Suspense>
       </Panel>
       <Panel title="Backups" labelledBy="backups">
@@ -206,12 +220,13 @@ const AFFIX: Record<Unit, { prefix?: string; suffix?: string }> = {
 async function RiskLimits() {
   await connection();
   const now = new Date();
-  const [changes, pin, snapshot, orders, sold] = await Promise.all([
+  const [changes, pin, snapshot, orders, sold, themes] = await Promise.all([
     loadLimitChanges(db),
     pinStatus(db, now),
     db.portfolioSnapshot.findFirst({ orderBy: { ts: "desc" }, include: { positions: true } }),
     loadOrders(db, [{ priceObservedAt: now }]),
     ownSales(db, now, now),
+    loadThemes(db, now),
   ]);
   const current = currentValues(changes, now);
   const resolved = resolveLimits(effectiveOverrides(changes, now));
@@ -220,9 +235,12 @@ async function RiskLimits() {
 
   // Use now, where Dawn can already measure it.
   const held = snapshot ? snapshot.positions.filter((p) => p.quantity > 0).length : null;
+  const shares = snapshot && themeShares(snapshot.positions, snapshot.accountValue, themes);
+  const largest = shares?.themes.reduce((a, b) => (b.bps > a.bps ? b : a));
   const ordersDay = orders.filter((o) => o.createdAt.getTime() >= now.getTime() - 86_400_000).length;
   const usage: Partial<Record<LimitKey, string>> = {
     maxSymbolsHeld: held === null ? "No account snapshot yet." : `Now: ${held} held.`,
+    maxThemeBps: !largest ? "No account snapshot yet." : largest.bps === 0 ? "Now: no theme is held." : `Now: ${largest.name} is the largest, at ${largest.bps / 100}%.`,
     maxDayTrades: `Now: ${dayTradeActivity(orders, now).count} in the last 5 trading days.`,
     maxOrdersPer24h: `Now: ${ordersDay} in the agentic account in the last 24 hours.`,
     maxDailyLossBps: `Now: ${money(sold.lost24hCents / 100)} lost on Dawn's sales in the last 24 hours.`,

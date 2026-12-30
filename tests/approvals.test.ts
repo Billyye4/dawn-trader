@@ -10,7 +10,7 @@ import { answerPractice, approve, liveApproval, openApprovals, reject, withdraw 
 import { readKillSwitch, turnOff, turnOn } from "@/lib/kill-switch";
 import { setFirstPin } from "@/lib/security/pin";
 import { testDb } from "./helpers/db";
-import { addAccount, addPick, addStock, CEILINGS, NOW, ORDER, PIN, racing, reset } from "./helpers/picks";
+import { addAccount, addPick, addStock, CEILINGS, NOW, ORDER, PIN, racing, reset, setTheme } from "./helpers/picks";
 
 const { db, close } = testDb();
 afterAll(close);
@@ -227,6 +227,55 @@ describe("more than one approval", () => {
     expect(await check(b.id)).toMatchObject({ rule: "dayTrades" });
     await set("maxSymbolsHeld", 1);
     expect(await check(b.id)).toMatchObject({ rule: "symbolsHeld" });
+  });
+});
+
+describe("the limit on one stock theme", () => {
+  const limit = (newValue: number) => db.riskLimitChange.create({ data: { requestedAt: NOW, effectiveAt: NOW, key: "maxThemeBps", oldValue: 5_000, newValue, riskier: false } });
+  const hold = (symbol: string, marketValue: number) => db.portfolioSnapshot.create({ data: { ts: NOW, accountValue: 1000, cash: 500, buyingPower: 500, positions: { create: [{ symbol, quantity: 1, marketValue }] } } });
+
+  it("counts what the account holds, to the cent", async () => {
+    const pick = await addPick(db); // $80.04
+    await setTheme(db, "HELDX", "other");
+    await hold("HELDX", 419.96);
+    expect((await check(pick.id)).ok).toBe(true);
+    await db.position.updateMany({ data: { marketValue: 419.97 } });
+    expect(await check(pick.id)).toMatchObject({ rule: "theme", detail: "Other would be 50.01% of the account, over your limit of 50%. It already includes HELDX." });
+    await setTheme(db, "HELDX", "energy");
+    expect((await check(pick.id)).ok).toBe(true);
+  });
+
+  it("counts an approved order that hasn't been sent, and frees it when it's withdrawn", async () => {
+    await setFirstPin(db, PIN, NOW);
+    await addStock(db, "OTHR");
+    await limit(1_600); // room for one order of $80.04, not two
+    const [a, b] = [await addPick(db), await addPick(db, { symbol: "OTHR" })];
+    expect((await yes(a.id)).ok).toBe(true);
+    expect(await check(b.id)).toMatchObject({ rule: "theme", detail: expect.stringContaining("16.01% of the account, over your limit of 16%. It already includes TEST.") });
+    expect((await yes(b.id)).ok).toBe(false);
+    await withdraw(db, a.id, NOW);
+    expect((await check(b.id)).ok).toBe(true);
+  });
+
+  it("counts a buy that hasn't finished, and only the shares that filled after", async () => {
+    await addStock(db, "OTHR");
+    await limit(1_600);
+    const [a, b] = [await addPick(db), await addPick(db, { symbol: "OTHR" })];
+    const order = await db.order.create({ data: { suggestionId: a.id, key: "k", symbol: "TEST", side: "buy", quantity: 4, limitCents: 2001, stopCents: 1801, targetCents: 2301, switchId: 0, status: "open", startedAt: NOW, cancelAfter: later(600_000) } });
+    expect(await check(b.id)).toMatchObject({ rule: "theme" });
+    await db.order.update({ where: { id: order.id }, data: { status: "cancelled", finishedAt: NOW, filledQty: 3 } });
+    expect((await check(b.id)).ok).toBe(true);
+  });
+
+  it("refuses a pick with no theme until one is set, and a move only counts from the open", async () => {
+    const pick = await addPick(db);
+    await db.stockThemeChange.deleteMany();
+    expect(await check(pick.id)).toMatchObject({ rule: "theme", detail: expect.stringContaining("TEST has no stock theme yet") });
+    await setTheme(db, "TEST", "energy");
+    await limit(800); // $80.00
+    expect(await check(pick.id)).toMatchObject({ detail: expect.stringContaining("Energy would be 8.01%") });
+    await setTheme(db, "TEST", "health", later(60_000));
+    expect(await check(pick.id)).toMatchObject({ detail: expect.stringContaining("Energy would be") });
   });
 });
 

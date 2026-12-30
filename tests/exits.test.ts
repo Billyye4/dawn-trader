@@ -56,6 +56,15 @@ describe("the price it asks for", () => {
   });
 });
 
+it("sells whatever the stock themes say: over the limit, or with no theme at all", async () => {
+  await db.riskLimitChange.create({ data: { requestedAt: NOW, effectiveAt: NOW, key: "maxThemeBps", oldValue: 5_000, newValue: 100, riskier: false } });
+  await db.stockThemeChange.deleteMany();
+  await bought(db);
+  const m = at(18.95);
+  await m.run(db);
+  expect(m.broker.placeCalls).toBe(1);
+});
+
 describe("a stop or target", () => {
   it.each([
     ["a cent above the stop", 19.01, null], ["at the stop", 19, "stop"], ["below the stop", 18.95, "stop"], ["far past the stop, after a gap", 12, "stop"],

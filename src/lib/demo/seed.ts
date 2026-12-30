@@ -9,6 +9,7 @@ import { ingestDailyBars, ingestEarnings, ingestPortfolio, ingestQuotes, recordO
 import type { BarInput, CandleAnswer, DateRange, PortfolioInput, QuarterHourInput } from "@/lib/ingest/types";
 import { stopOnUnknownOrders } from "@/lib/kill-switch";
 import { isTradingDay, tradingDaysTo } from "@/lib/market-calendar";
+import type { StockThemeId } from "@/lib/stock-themes/list";
 import { CANDLE_MIN, etParts, etToUtc, inRegularHours, session } from "@/lib/worker/schedule";
 
 import { seedAgentDemo } from "./agent-seed";
@@ -33,6 +34,11 @@ export const DEMO_SYMBOLS = [
   { symbol: "YARROW", name: "Yarrow Fields (demo)" },
   { symbol: "ZENITH", name: "Zenith Orchards (demo)" },
 ] as const;
+
+/** Made-up themes for the made-up stocks. KESTRL has none, so Settings shows what that looks like. */
+export const DEMO_THEMES = {
+  AURORA: "everyday", GRANIT: "other", HALCYN: "ai-chips", LANTRN: "energy", MERIDN: "everyday", YARROW: "everyday", ZENITH: "everyday",
+} as const satisfies Partial<Record<(typeof DEMO_SYMBOLS)[number]["symbol"], StockThemeId>>;
 
 /** The generator starts every stock at $50 or more; this one trades at a fraction of its price. */
 const CHEAPER: Readonly<Record<string, number>> = { GRANIT: 0.3 };
@@ -213,6 +219,8 @@ export async function seedDemo(db: PrismaClient, now: Date): Promise<{ bars: num
   for (const { symbol, name } of DEMO_SYMBOLS) {
     await db.symbol.upsert({ where: { symbol }, create: { symbol, name, onWatchlist: true }, update: { name, onWatchlist: true } });
   }
+  const themesSet = new Date(now.getTime() - 9 * DAY_MS);
+  await db.stockThemeChange.createMany({ data: Object.entries(DEMO_THEMES).map(([symbol, newTheme]) => ({ symbol, newTheme, requestedAt: themesSet, effectiveAt: themesSet })) });
   const provider = new DemoProvider();
   const days = recentWeekdays(now, 30);
 

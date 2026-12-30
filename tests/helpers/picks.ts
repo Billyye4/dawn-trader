@@ -15,7 +15,7 @@ export async function reset(db: PrismaClient) {
   await db.orderEvent.deleteMany(); await db.exitCheck.deleteMany(); await db.order.deleteMany({ where: { side: "sell" } }); await db.order.deleteMany(); await db.practiceAnswer.deleteMany(); await db.approval.deleteMany(); await db.riskEvent.deleteMany(); await db.alert.deleteMany();
   await db.alertPreference.deleteMany(); await db.agentRun.deleteMany(); await db.screenRun.deleteMany(); await db.killSwitchChange.deleteMany();
   await db.stockSplit.deleteMany(); await db.quote.deleteMany(); await db.bar.deleteMany(); await db.portfolioSnapshot.deleteMany(); await db.brokerOrder.deleteMany();
-  await db.earningsCoverage.deleteMany(); await db.earningsEvent.deleteMany(); await db.riskLimitChange.deleteMany();
+  await db.earningsCoverage.deleteMany(); await db.earningsEvent.deleteMany(); await db.riskLimitChange.deleteMany(); await db.stockThemeChange.deleteMany();
   await db.cashReserve.deleteMany(); await db.pinCredential.deleteMany(); await db.securityEvent.deleteMany(); await db.symbol.deleteMany();
 }
 
@@ -29,8 +29,13 @@ export async function addHistory(db: PrismaClient, symbol: string, closes = HIST
   await db.bar.createMany({ data: closes.map(({ ts, close }) => ({ symbol, interval: "day", ts, open: close, high: close, low: close, close, volume: 1000, fetchedAt: NOW })) });
 }
 
+/** Puts a stock in a theme, in effect from `at`. */
+export const setTheme = (db: PrismaClient, symbol: string, newTheme: string, at = NOW) =>
+  db.stockThemeChange.create({ data: { symbol, newTheme, requestedAt: at, effectiveAt: at } });
+
 export async function addStock(db: PrismaClient, symbol: string, quoteAt = ago(1)) {
   await db.symbol.create({ data: { symbol, onWatchlist: true } });
+  await setTheme(db, symbol, "other", new Date(0));
   await db.quote.create({ data: { symbol, ts: quoteAt, last: 20, bid: 19.99, ask: 20.01, fetchedAt: quoteAt } });
   await db.earningsCoverage.create({ data: { symbol, fromDate: "2026-12-29", throughDate: "2027-01-28", fetchedAt: new Date("2027-01-05T12:31:00Z") } });
   await addHistory(db, symbol);

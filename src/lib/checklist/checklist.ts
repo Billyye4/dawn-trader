@@ -1,6 +1,8 @@
 import { addDays, etDate, isEtDate } from "@/lib/et-date";
 import type { DayTradeActivity } from "./day-trades";
 import { HOLD_DAYS, timeIsUp } from "./hold-limit";
+import type { ThemeMap } from "@/lib/stock-themes/changes";
+import { stockThemeName } from "@/lib/stock-themes/list";
 import { effectiveOrderMax, type Ceilings, type ResolvedLimits, type RiskLimits } from "./limits";
 
 // The phase 5 checklist (ARCHITECTURE.md, "6. Checklist"): the only code that
@@ -72,6 +74,8 @@ export interface EntryState {
   buyingPowerCents: number;
   reserveCents: number;
   holdings: readonly Holding[];
+  /** Each stock's theme. One that isn't in it has none. */
+  themes: ThemeMap;
   last24h: { orders: number; orderValueCents: number; realizedLossCents: number };
   ordersLast10m: number;
   approval: { expiresAt: Date } | null;
@@ -106,6 +110,7 @@ export const ENTRY_RULES = [
   "size",
   "orderValue",
   "concentration",
+  "theme",
   "symbolsHeld",
   "dailyLimits",
   "dayTrades",
@@ -125,6 +130,8 @@ const fail = (rule: EntryRule, detail: string, warnings: Warning[] = []): EntryR
 const whole = (...values: number[]) => values.every((v) => Number.isSafeInteger(v));
 const share = (cents: number, bps: number) => Math.floor((cents * bps) / 10_000);
 export const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+/** "AMD", "AMD and NVDA", "AMD, MU and NVDA". */
+const listed = (names: readonly string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 /** "2027-01-28" as "Jan 28, 2027". */
 export const longDate = (date: string) => `${MONTHS[Number(date.slice(5, 7)) - 1]} ${Number(date.slice(8, 10))}, ${date.slice(0, 4)}`;
@@ -240,19 +247,37 @@ export function checkEntry(p: EntryProposal, s: EntryState, resolved: ResolvedLi
     return fail("concentration", `${p.symbol} would be more than ${limits.maxPositionBps / 100}% of the account.`, warnings);
   }
 
-  // 11. Distinct symbols held; adding to one already held uses no new slot.
+  // 11. Stocks in one theme tend to fall together. A holding with no theme
+  // counts toward every theme, since it could belong to any of them.
+  const theme = s.themes.get(p.symbol);
+  if (!theme) return fail("theme", `${p.symbol} has no stock theme yet, so Dawn can't tell what it moves with. Set one in Settings, under Stock themes.`, warnings);
+  const alike = s.holdings.filter((h) => h.quantity > 0 && (s.themes.get(h.symbol) ?? theme) === theme);
+  const themeValue = alike.reduce((sum, h) => sum + h.marketValueCents, valueCents);
+  if (themeValue > share(s.equityCents, limits.maxThemeBps)) {
+    const names = (known: boolean) => [...new Set(alike.map((h) => h.symbol))].filter((x) => s.themes.has(x) === known).sort();
+    const [same, unknown] = [names(true), names(false)];
+    // Rounded up, so it never reads as the limit itself.
+    const percent = Math.ceil((themeValue * 10_000) / s.equityCents) / 100;
+    return fail("theme", [
+      `${stockThemeName(theme)} would be ${percent}% of the account, over your limit of ${limits.maxThemeBps / 100}%.`,
+      same.length > 0 && `It already includes ${listed(same)}.`,
+      unknown.length > 0 && `${listed(unknown)} ${unknown.length === 1 ? "has no theme, so it counts" : "have no theme, so they count"} toward every one.`,
+    ].filter(Boolean).join(" "), warnings);
+  }
+
+  // 12. Distinct symbols held; adding to one already held uses no new slot.
   const symbols = new Set(s.holdings.filter((h) => h.quantity > 0).map((h) => h.symbol));
   if (!symbols.has(p.symbol) && symbols.size >= limits.maxSymbolsHeld) {
     return fail("symbolsHeld", `You already hold ${symbols.size} symbols; the limit is ${limits.maxSymbolsHeld}.`, warnings);
   }
 
-  // 12. Orders and realized loss over the last 24 hours.
+  // 13. Orders and realized loss over the last 24 hours.
   if (s.last24h.orders >= limits.maxOrdersPer24h) return fail("dailyLimits", `${s.last24h.orders} orders in the last 24 hours; the limit is ${limits.maxOrdersPer24h}.`, warnings);
   if (s.last24h.realizedLossCents >= share(s.equityCents, limits.maxDailyLossBps)) {
     return fail("dailyLimits", `Realized losses in the last 24 hours reached the ${limits.maxDailyLossBps / 100}% limit.`, warnings);
   }
 
-  // 13. Day trades. Buying a symbol bought or sold earlier today could make a
+  // 14. Day trades. Buying a symbol bought or sold earlier today could make a
   // day trade. Otherwise each symbol bought today and not yet sold counts as a
   // possible day trade, since an emergency sale could still make it one, so a
   // bad day can't push the count past the budget.
@@ -269,15 +294,15 @@ export function checkEntry(p: EntryProposal, s: EntryState, resolved: ResolvedLi
     return fail("dayTrades", `${made}${pending}; another buy could make ${s.dayTrades.count + open + 1}, over your budget of ${limits.maxDayTrades}.`, warnings);
   }
 
-  // 14. Price collar against the last trade.
+  // 15. Price collar against the last trade.
   if (!withinCollar(p.limitCents, q.lastCents, limits)) {
     return fail("collar", `The limit price is more than ${limits.collarBps / 100}% from the last trade.`, warnings);
   }
 
-  // 15. Short-window throttle.
+  // 16. Short-window throttle.
   if (s.ordersLast10m >= limits.maxOrdersPer10m) return fail("throttle", `${s.ordersLast10m} orders in the last 10 minutes; the limit is ${limits.maxOrdersPer10m}.`, warnings);
 
-  // 16. Your approval, or auto-trading within its own limits.
+  // 17. Your approval, or auto-trading within its own limits.
   if (!approved) {
     if (!auto) return fail("approval", s.approval ? "Your approval has expired." : "Waiting for your approval.", warnings);
     if (s.autoTrading.entriesToday >= limits.autoMaxEntriesPerDay) {

@@ -15,6 +15,9 @@ import { turnOff } from "@/lib/kill-switch";
 import { reserveInput, setReserve } from "@/lib/reserve";
 import { assertSession, SessionError } from "@/lib/security/action-guard";
 import { changePin, checkPin, pinStatus, setFirstPin } from "@/lib/security/pin";
+import { planThemes } from "@/lib/stock-themes/changes";
+import { isStockTheme, type StockThemeId, stockThemeName } from "@/lib/stock-themes/list";
+import { cancelTheme, loadThemeChanges, saveThemes, themedSymbols } from "@/lib/stock-themes/store";
 
 // Changes to the cash reserve from Settings. Like every Server Action, it
 // checks the session and validates its own input before touching the database.
@@ -159,6 +162,52 @@ export async function cancelPendingLimit(_prev: ActionState, formData: FormData)
   if (!cancelled) return { ok: false, message: "That change isn't pending any more." };
   refresh();
   return { ok: true, message: "Cancelled. The current value stays." };
+}
+
+// ---- Stock themes ----
+//
+// A stock's first theme applies at once. Moving it to another needs the PIN and
+// waits for the next regular-session open (src/lib/stock-themes/changes.ts).
+
+const THEME_FIELD = "theme:";
+
+export async function saveStockThemes(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const denied = await sessionProblem();
+  if (denied) return denied;
+  const now = new Date();
+  const known = new Set(await themedSymbols(db));
+  const submitted = new Map<string, StockThemeId>();
+  for (const [field, value] of formData) {
+    if (!field.startsWith(THEME_FIELD) || value === "") continue; // "" is a stock still without a theme
+    const symbol = field.slice(THEME_FIELD.length);
+    if (typeof value !== "string" || !isStockTheme(value) || !known.has(symbol)) return { ok: false, message: "Nothing saved. Reload the page and try again." };
+    submitted.set(symbol, value);
+  }
+  const plan = planThemes(await loadThemeChanges(db), submitted, now);
+  if (plan.changes.length === 0) return { ok: true, message: "No change." };
+  if (plan.needsPin) {
+    const check = await checkPin(db, formData.get("pin"), now);
+    if (!check.ok) return { ok: false, message: `Nothing saved. ${check.message}` };
+  }
+  const saved = await saveThemes(db, submitted, plan.needsPin, now);
+  if (!saved) return { ok: false, message: "Nothing saved. The themes changed in the meantime. Reload the page and try again." };
+  refresh();
+  const named = (first: boolean) => saved.changes.filter((c) => (c.oldTheme === null) === first).map((c) => `${c.symbol} is in ${stockThemeName(c.newTheme)}`);
+  const parts = ["Saved."];
+  if (named(true).length) parts.push(`In effect now: ${list(named(true))}.`);
+  if (named(false).length) parts.push(`From ${formatEt(saved.opensAt)}: ${list(named(false))}.`);
+  return { ok: true, message: parts.join(" ") };
+}
+
+/** Cancels a waiting theme change. The stock stays where it is, so it needs no PIN. */
+export async function cancelPendingTheme(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const denied = await sessionProblem();
+  if (denied) return denied;
+  const id = idInput.safeParse(formData.get("id"));
+  if (!id.success) return { ok: false, message: "That change couldn't be found." };
+  if (!(await cancelTheme(db, id.data, new Date()))) return { ok: false, message: "That change isn't pending any more." };
+  refresh();
+  return { ok: true, message: "Cancelled. The stock keeps its current theme." };
 }
 
 /** Sets the first PIN, or changes it after checking the current one. */
