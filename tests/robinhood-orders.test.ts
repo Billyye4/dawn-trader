@@ -1,5 +1,5 @@
 // Dawn's Robinhood order code: the exact inputs, every kind of answer, and that
-// nothing uses it yet. All answers are made up: Robinhood doesn't document its own,
+// only the preview command uses it. All answers are made up: Robinhood doesn't document its own,
 // so the shapes come from public reports and the 2026-12-19 probe.
 
 import { readdirSync, readFileSync } from "node:fs";
@@ -276,15 +276,22 @@ describe("small readers", () => {
 describe("not connected", () => {
   const files = ["src", "worker", "scripts", "agent"].flatMap((dir) => (readdirSync(dir, { recursive: true }) as string[]).map((f) => path.join(dir, f).replaceAll("\\", "/")))
     .filter((f) => /\.(ts|tsx|mts|js|mjs|ps1)$/.test(f) && !f.includes("/generated/"));
-  it("nothing outside the tests uses the Robinhood broker or the order call", () => {
+  it("nothing but the preview command uses the Robinhood broker or the order call", () => {
     expect(files.length).toBeGreaterThan(100);
     // Comments may name them.
     const code = (f: string) => readFileSync(f, "utf8").split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
     const users = files.filter((f) => /robinhood-orders|RobinhoodOrders|bridgeOrder\b/.test(code(f)));
-    expect(users.sort()).toEqual(["src/lib/broker/cli-bridge.ts", "src/lib/broker/robinhood-orders.ts"]);
+    expect(users.sort()).toEqual(["src/lib/broker/cli-bridge.ts", "src/lib/broker/order-rehearsal.ts", "src/lib/broker/robinhood-orders.ts"]);
+    // And only its own script, which you run by hand, uses that command.
+    expect(files.filter((f) => /order-rehearsal/.test(code(f)))).toEqual(["scripts/preview-order.ts"]);
+    expect(files.filter((f) => /preview-order/.test(code(f)))).toEqual([]);
     // Nor is an order tool's name written anywhere else that could call it.
     const named = files.filter((f) => /(review|place|cancel)_equity_order/.test(code(f)));
-    expect(named.sort()).toEqual(["src/lib/broker/robinhood-orders.ts", "src/lib/broker/tools.ts"]);
+    expect(named.sort()).toEqual(["src/lib/broker/order-rehearsal.ts", "src/lib/broker/robinhood-orders.ts", "src/lib/broker/tools.ts"]);
+    // The preview command names only the preview, and never asks for more.
+    const rehearsal = code("src/lib/broker/order-rehearsal.ts");
+    expect(rehearsal).not.toMatch(/(place|cancel)_equity_order|\.(place|cancel)\(/);
+    expect(rehearsal).toMatch(/new RobinhoodOrders\(bridge, clock, read, previewOnly\(send,/);
   });
   it("only a demo database gets a broker, and it's the pretend one", async () => {
     vi.resetModules();

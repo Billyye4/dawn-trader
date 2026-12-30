@@ -28,8 +28,8 @@ export const READ_TOOLS = [
 ] as const;
 
 /**
- * Order tools, for the order executor only (robinhood-orders.ts, which nothing
- * uses yet). Only the bridge's order run accepts them; reads refuse them.
+ * Order tools, for the order executor only (robinhood-orders.ts, which so far
+ * only the preview command uses, for previews). Only the bridge's order run accepts them; reads refuse them.
  */
 export const ORDER_TOOLS = ["review_equity_order", "place_equity_order", "cancel_equity_order"] as const;
 

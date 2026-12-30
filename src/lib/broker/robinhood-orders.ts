@@ -10,8 +10,8 @@ import { agenticAccountNumber, num, parse, parseDailyBars, parseOrderReadings, p
 
 // Robinhood behind the same interface as the pretend broker.
 //
-// NOT CONNECTED. Nothing outside the tests may use this file, and
-// tests/robinhood-orders.test.ts fails if anything does. What has to be seen on
+// NOT CONNECTED. Only the tests and the preview command (order-rehearsal.ts) may
+// use this file, and tests/robinhood-orders.test.ts fails if anything else does. What has to be seen on
 // a real order first is listed in ARCHITECTURE.md, "Before a real order".
 //
 // The inputs come from the tools' own descriptions (read 2026-12-25). The
