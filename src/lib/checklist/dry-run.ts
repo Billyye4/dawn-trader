@@ -1,6 +1,7 @@
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { etDate } from "@/lib/et-date";
 import { getReserve } from "@/lib/reserve";
+import type { ThemeMap } from "@/lib/stock-themes/changes";
 import { checkEntry, dollars, ENTRY_RULES, type EarningsKnowledge, type EntryResult, type EntryRule, type EntryState } from "./checklist";
 import { DAY_TRADE_WEEKDAYS, dayTradeActivity, type OrderRow } from "./day-trades";
 import type { Ceilings, ResolvedLimits } from "./limits";
@@ -8,7 +9,8 @@ import type { Ceilings, ResolvedLimits } from "./limits";
 // The checklist as a dry run on each agent suggestion, for the inbox: what it
 // would decide against your account at the moment the suggestion was made.
 // Nothing is stored and nothing is sent. It runs when the page loads, with the
-// limits in force now, so editing a limit rechecks every past suggestion.
+// limits and stock themes in force now, so editing one rechecks every past
+// suggestion.
 //
 // Four things only exist when an order is about to be sent, so the dry run
 // assumes them and the page says so: a fresh quote (it checks as of the
@@ -22,7 +24,7 @@ export const ASSUMED_RULES: ReadonlySet<EntryRule> = new Set(["killSwitch", "ses
 /** Suggested ceilings, used by the dry run while .env sets none (ARCHITECTURE.md open question 9). */
 export const SUGGESTED_CEILINGS: Ceilings = { maxOrderCents: 10_000, maxDailyOrderCents: 30_000 };
 
-/** The 16 documented rules, as the inbox names them. */
+/** The 17 documented rules, as the inbox names them. */
 export const RULE_LABELS: Partial<Record<EntryRule, string>> = {
   killSwitch: "Kill switch",
   session: "Trading session",
@@ -34,6 +36,7 @@ export const RULE_LABELS: Partial<Record<EntryRule, string>> = {
   size: "Size within risk per trade",
   orderValue: "Order value, cash reserve and 24-hour ceiling",
   concentration: "Share of the account in one symbol",
+  theme: "Share of the account in one theme",
   symbolsHeld: "Number of symbols held",
   dailyLimits: "Orders and losses in 24 hours",
   dayTrades: "Day trades",
@@ -52,6 +55,8 @@ export interface DryRunRows {
   /** The suggestion's screen row said eligible; null when there's no row. */
   eligible: boolean | null;
   watchlist: readonly string[];
+  /** Each stock's theme as it is now, like the limits. */
+  themes: ThemeMap;
   reserveCents: number;
   /** The symbol's stored earnings calendar; null when it was never fetched. */
   earnings: EarningsKnowledge | null;
@@ -113,6 +118,7 @@ export function dryRunEntry(rows: DryRunRows, limits: ResolvedLimits, envCeiling
     buyingPowerCents: cents(snapshot.buyingPower),
     reserveCents: rows.reserveCents,
     holdings: snapshot.positions.map((p) => ({ symbol: p.symbol, quantity: wholeShares(p.quantity), marketValueCents: cents(p.marketValue) })),
+    themes: rows.themes,
     last24h: { orders: 0, orderValueCents: 0, realizedLossCents: 0 }, // Dawn has placed no orders yet
     ordersLast10m: 0,
     approval: { expiresAt: new Date(q.ts.getTime() + 60_000) },
@@ -162,7 +168,7 @@ type Client = PrismaClient | Prisma.TransactionClient;
 type SuggestionRow = { id: number; symbol: string; stop: number; target: number; priceObservedAt: Date; createdAt: Date; run: { screenRunId: number | null } };
 
 /** Loads each suggestion's rows: the last snapshot before it, the quote it saw, and its screen result. */
-export async function loadDryRuns(db: PrismaClient, suggestions: readonly SuggestionRow[], limits: ResolvedLimits, envCeilings: Ceilings | null): Promise<Map<number, DryRun>> {
+export async function loadDryRuns(db: PrismaClient, suggestions: readonly SuggestionRow[], limits: ResolvedLimits, themes: ThemeMap, envCeilings: Ceilings | null): Promise<Map<number, DryRun>> {
   const [watched, reserve] = await Promise.all([
     db.symbol.findMany({ where: { onWatchlist: true }, select: { symbol: true } }),
     getReserve(db),
@@ -181,7 +187,7 @@ export async function loadDryRuns(db: PrismaClient, suggestions: readonly Sugges
       s.run.screenRunId === null ? null
         : db.screenResult.findUnique({ where: { screenRunId_symbol: { screenRunId: s.run.screenRunId, symbol: s.symbol } }, select: { eligible: true } }),
     ]);
-    out.set(s.id, dryRunEntry({ suggestion: s, quote, snapshot, eligible: screen?.eligible ?? null, watchlist, reserveCents: reserve.amountCents, earnings: earnings.get(s.symbol) ?? null, orders }, limits, envCeilings));
+    out.set(s.id, dryRunEntry({ suggestion: s, quote, snapshot, eligible: screen?.eligible ?? null, watchlist, themes, reserveCents: reserve.amountCents, earnings: earnings.get(s.symbol) ?? null, orders }, limits, envCeilings));
   }
   return out;
 }

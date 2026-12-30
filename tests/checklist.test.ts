@@ -13,6 +13,7 @@ import { addDays, etDate } from "@/lib/et-date";
 import { isTradingDay } from "@/lib/market-calendar";
 import { ceilingsFrom, DEFAULT_LIMITS, effectiveOrderMax, resolveLimits, type Ceilings, type RiskLimits } from "@/lib/checklist/limits";
 import { parseEnv } from "@/lib/env";
+import type { ThemeMap } from "@/lib/stock-themes/changes";
 
 const NOW = new Date("2027-01-05T15:00:00Z"); // a Tuesday, 10:00 AM ET
 const ago = (s: number) => new Date(NOW.getTime() - s * 1000);
@@ -22,6 +23,9 @@ const DAY_MS = 86_400_000;
 // Fetched an hour ago, covering Dec 29 to Jan 28. The 7-day window from today
 // (Jan 5 ET) ends Jan 12, so the Jan 28 report is outside it.
 const EARNINGS: EarningsKnowledge = { fetchedAt: ago(3_600), coveredFrom: "2026-12-29", coveredThrough: "2027-01-28", reportDates: ["2027-01-28"] };
+
+/** TEST and OTHR share a theme; AAA, BBB and CCC are each in another. */
+const THEMES: ThemeMap = new Map([["TEST", "ai-chips"], ["OTHR", "ai-chips"], ["AAA", "energy"], ["BBB", "health"], ["CCC", "cars"]]);
 
 // $1,000 account, $500 buying power, $20 reserve; a $20 stock.
 const proposal = (o: Partial<EntryProposal> = {}): EntryProposal => ({ symbol: "TEST", limitCents: 2001, stopCents: 1900, targetCents: 2200, ...o });
@@ -39,6 +43,7 @@ const state = (o: Partial<EntryState> = {}): EntryState => ({
   buyingPowerCents: 50_000,
   reserveCents: 2_000,
   holdings: [],
+  themes: THEMES,
   last24h: { orders: 0, orderValueCents: 0, realizedLossCents: 0 },
   ordersLast10m: 0,
   approval: { expiresAt: new Date(NOW.getTime() + 3_600_000) },
@@ -232,6 +237,67 @@ describe("checkEntry: each rule", () => {
     expect(ruleOf(entry({}, { holdings: [{ symbol: "TEST", quantity: 8, marketValueCents: 16_997 }] }))).toBe("concentration");
   });
 
+  describe("one theme", () => {
+    // The order is 4 shares, $80.04, and the limit is $500 of the $1,000 account.
+    const other = (marketValueCents: number, symbol = "OTHR", quantity = 1) => ({ symbol, quantity, marketValueCents });
+    const themed = (...holdings: EntryState["holdings"]) => entry({}, { holdings });
+
+    it("allows exactly the limit and refuses one cent more", () => {
+      expect(ruleOf(themed(other(41_996)))).toBe("ok"); // 50,000 exactly
+      expect(ruleOf(themed(other(41_997)))).toBe("theme");
+    });
+
+    it("names the theme, its share, the limit and what's in it", () => {
+      expect(entry({}, { holdings: [other(30_000), other(20_000, "TEST"), other(9_000, "AAA")], themes: new Map([...THEMES, ["AAA", "ai-chips"]]) }, resolveLimits({ maxPositionBps: 5_000 }))).toMatchObject({
+        ok: false, rule: "theme", detail: "AI and chips would be 67.01% of the account, over your limit of 50%. It already includes AAA, OTHR and TEST.",
+      });
+    });
+
+    it("never shows a share that reads as the limit itself", () => {
+      const r = themed(other(41_997));
+      expect(r.ok ? "" : r.detail).toBe("AI and chips would be 50.01% of the account, over your limit of 50%. It already includes OTHR.");
+    });
+
+    it("adds up several holdings and orders of the same stock", () => {
+      expect(ruleOf(themed(other(20_000), other(21_996)))).toBe("ok");
+      const r = themed(other(20_000), other(21_997));
+      expect(r).toMatchObject({ rule: "theme", detail: expect.stringMatching(/already includes OTHR\.$/) });
+    });
+
+    it("leaves other themes alone, and counts a holding only while it has shares", () => {
+      expect(ruleOf(themed(other(90_000, "AAA")))).toBe("ok");
+      expect(ruleOf(themed(other(90_000, "OTHR", 0)))).toBe("ok");
+    });
+
+    it("refuses a stock with no theme, whatever is held", () => {
+      expect(entry({}, { themes: new Map() })).toMatchObject({ ok: false, rule: "theme", detail: "TEST has no stock theme yet, so Dawn can't tell what it moves with. Set one in Settings, under Stock themes." });
+    });
+
+    it("counts a holding with no theme toward every theme, and names it", () => {
+      expect(ruleOf(themed(other(41_996, "NOTHM")))).toBe("ok");
+      expect(themed(other(41_997, "NOTHM"))).toMatchObject({ rule: "theme", detail: "AI and chips would be 50.01% of the account, over your limit of 50%. NOTHM has no theme, so it counts toward every one." });
+      expect(themed(other(20_000, "NOTHM"), other(20_000, "NOTHN"), other(9_000))).toMatchObject({
+        detail: "AI and chips would be 57.01% of the account, over your limit of 50%. It already includes OTHR. NOTHM and NOTHN have no theme, so they count toward every one.",
+      });
+    });
+
+    it("refuses more of a theme that prices already took over the limit, and still allows another theme", () => {
+      expect(ruleOf(themed(other(70_000)))).toBe("theme");
+      expect(ruleOf(entry({}, { holdings: [other(70_000)], themes: new Map([...THEMES, ["TEST", "health"]]) }))).toBe("ok");
+    });
+
+    it("follows an edited limit, up to the whole account", () => {
+      expect(ruleOf(entry({}, {}, resolveLimits({ maxThemeBps: 801 })))).toBe("ok");
+      expect(ruleOf(entry({}, {}, resolveLimits({ maxThemeBps: 800 })))).toBe("theme"); // $80.00
+      expect(ruleOf(entry({}, { holdings: [other(91_996)] }, resolveLimits({ maxThemeBps: 10_000 })))).toBe("ok");
+      expect([99, 10_001, 50.5].map((maxThemeBps) => resolveLimits({ maxThemeBps }).ok)).toEqual([false, false, false]);
+    });
+
+    it("comes right after the limit on one stock", () => {
+      expect(ENTRY_RULES.indexOf("theme")).toBe(ENTRY_RULES.indexOf("concentration") + 1);
+    });
+  });
+
   it("limits the number of distinct symbols held, but allows adding to one already held", () => {
     const three = ["AAA", "BBB", "CCC"].map((symbol) => ({ symbol, quantity: 1, marketValueCents: 1_000 }));
     expect(ruleOf(entry({}, { holdings: three }))).toBe("symbolsHeld");
@@ -348,7 +414,7 @@ describe("checkEntry: order and warnings", () => {
 describe("limits: editable later", () => {
   it("uses the agreed starting values when nothing is stored", () => {
     expect(LIMITS).toEqual({ ok: true, limits: DEFAULT_LIMITS });
-    expect(DEFAULT_LIMITS).toMatchObject({ riskPerTradeBps: 100, maxOrderCents: 10_000, maxSymbolsHeld: 3, minRewardToRisk: 1.25, earningsBlackoutDays: 7, maxEarningsAgeDays: 4 });
+    expect(DEFAULT_LIMITS).toMatchObject({ riskPerTradeBps: 100, maxOrderCents: 10_000, maxThemeBps: 5_000, maxSymbolsHeld: 3, minRewardToRisk: 1.25, earningsBlackoutDays: 7, maxEarningsAgeDays: 4 });
   });
 
   it("applies a stored edit, and the checklist follows it", () => {
@@ -542,6 +608,7 @@ const limitsArb: fc.Arbitrary<RiskLimits> = fc
     riskPerTradeBps: fc.integer({ min: 1, max: 500 }),
     maxOrderCents: fc.integer({ min: 100, max: 200_000 }),
     maxPositionBps: fc.integer({ min: 100, max: 10_000 }),
+    maxThemeBps: fc.oneof({ weight: 4, arbitrary: fc.integer({ min: 4_000, max: 10_000 }) }, { weight: 1, arbitrary: fc.integer({ min: 100, max: 10_000 }) }),
     maxSymbolsHeld: fc.integer({ min: 1, max: 5 }),
     maxDailyLossBps: fc.integer({ min: 1, max: 1_000 }),
     maxOrdersPer24h: fc.integer({ min: 1, max: 10 }),
@@ -605,6 +672,8 @@ const scenario = limitsArb.chain((limits) =>
       buyingPowerShare: mostly(fc.double({ min: 0.3, max: 1, noNaN: true }), fc.double({ min: 0, max: 0.3, noNaN: true })),
       reserveCents: cents(10_000),
       holdings: fc.array(fc.record({ symbol, quantity: fc.integer({ min: 0, max: 50 }), marketValueCents: cents(200_000) }), { maxLength: limits.maxSymbolsHeld + 1 }),
+      // Few themes, so holdings often share one, and now and then a stock with none.
+      themes: fc.record(Object.fromEntries(["AAA", "BBB", "CCC", "DDD", "TEST"].map((x) => [x, fc.option(fc.constantFrom("ai-chips", "energy", "other"), { freq: 25, nil: undefined })]))),
       orders24: mostly(fc.integer({ min: 0, max: limits.maxOrdersPer24h - 1 }), fc.integer({ min: 0, max: 12 })),
       value24: mostly(cents(50_000), cents(1_000_000)),
       lossShare: mostly(fc.constant(0), fc.double({ min: 0, max: 0.2, noNaN: true })),
@@ -635,6 +704,7 @@ const scenario = limitsArb.chain((limits) =>
         },
         quote: { lastCents: x.price, bidCents: x.price - half, askCents: x.price + half, at: ago(x.quoteAge) },
         equityCents: x.equityCents, buyingPowerCents: Math.floor(x.equityCents * x.buyingPowerShare), reserveCents: x.reserveCents, holdings: x.holdings,
+        themes: new Map(Object.entries(x.themes).filter(([, theme]) => theme !== undefined)) as ThemeMap,
         last24h: { orders: x.orders24, orderValueCents: x.value24, realizedLossCents: Math.floor(x.equityCents * x.lossShare) }, ordersLast10m: x.orders10m,
         approval: x.approval === null ? null : { expiresAt: new Date(NOW.getTime() + x.approval * 1000) },
         autoTrading: { on: x.auto, entriesToday: x.autoToday }, dayTrades: x.dayTrades, soldAtLossLast30d: [],
@@ -645,7 +715,7 @@ const scenario = limitsArb.chain((limits) =>
 
 describe("checkEntry (properties)", () => {
   it("never approves an order that breaks a limit, a ceiling or the reserve", () => {
-    let approved = 0;
+    let approved = 0, shared = 0;
     fc.assert(
       fc.property(scenario, ({ p, s, limits, ceilings }) => {
         const r = checkEntry(p, s, { ok: true, limits }, ceilings);
@@ -669,6 +739,12 @@ describe("checkEntry (properties)", () => {
         expect((held + o.valueCents) * 10_000).toBeLessThanOrEqual(s.equityCents * limits.maxPositionBps);
         const symbols = new Set(s.holdings.filter((h) => h.quantity > 0).map((h) => h.symbol));
         expect(symbols.has(p.symbol) || symbols.size < limits.maxSymbolsHeld).toBe(true);
+        // The theme: known, and within its share with every holding that is or could be in it.
+        const theme = s.themes.get(p.symbol);
+        expect(theme).toBeDefined();
+        const inTheme = s.holdings.filter((h) => h.quantity > 0 && (!s.themes.has(h.symbol) || s.themes.get(h.symbol) === theme)).reduce((a, h) => a + h.marketValueCents, 0);
+        expect((inTheme + o.valueCents) * 10_000).toBeLessThanOrEqual(s.equityCents * limits.maxThemeBps);
+        if (inTheme > held) shared++;
         // The gates before sizing.
         expect(s.killSwitch).toBe(false);
         expect(s.allowlist).toContain(p.symbol);
@@ -704,6 +780,7 @@ describe("checkEntry (properties)", () => {
     );
     // Guard against a vacuous pass: enough generated entries must be approved.
     expect(approved).toBeGreaterThan(100);
+    expect(shared).toBeGreaterThan(10); // and enough of them next to another stock of the same theme
   });
 
   it("never throws and always names a known rule, whatever the input", () => {

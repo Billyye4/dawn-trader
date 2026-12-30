@@ -11,6 +11,7 @@ import { ownOrders, ownSales } from "@/lib/execution/activity";
 import { readKillSwitch } from "@/lib/kill-switch";
 import { getReserve } from "@/lib/reserve";
 import { OLD_SCALE, splitAfter } from "@/lib/splits/store";
+import { loadThemes } from "@/lib/stock-themes/store";
 import { etToUtc } from "@/lib/worker/schedule";
 
 // Whether a suggestion could be approved right now, and the exact order if so.
@@ -85,7 +86,7 @@ export interface Reading {
 
 /**
  * What the checklist needs to know about one pick: the reading, plus the
- * limits, calendar, screen and orders Dawn has stored. `others` are orders
+ * limits, stock themes, calendar, screen and orders Dawn has stored. `others` are orders
  * you've approved that haven't been sent, counted as if they had been.
  */
 export async function entryFacts(
@@ -93,7 +94,7 @@ export async function entryFacts(
   moment: Moment,
 ): Promise<{ state: EntryState; limits: ResolvedLimits; unfinished: string[] }> {
   const dayStart = etToUtc(etDate(now), 0);
-  const [screen, watched, reserve, earnings, orders, limits, stopped, own, sold] = await Promise.all([
+  const [screen, watched, reserve, earnings, orders, limits, themes, stopped, own, sold] = await Promise.all([
     pick.run.screenRunId === null ? null
       : db.screenResult.findUnique({ where: { screenRunId_symbol: { screenRunId: pick.run.screenRunId, symbol: pick.symbol } }, select: { eligible: true } }),
     db.symbol.findMany({ where: { onWatchlist: true }, select: { symbol: true } }),
@@ -101,6 +102,7 @@ export async function entryFacts(
     loadEarnings(db, [pick.symbol]),
     loadOrders(db, [{ priceObservedAt: now }]),
     loadLimits(db, now),
+    loadThemes(db, now),
     readKillSwitch(db),
     ownOrders(db, now, reading.account.at, dayStart, pick.id),
     ownSales(db, now, dayStart),
@@ -130,6 +132,7 @@ export async function entryFacts(
         ...account.positions.map((p) => ({ symbol: p.symbol, quantity: wholeShares(p.quantity), marketValueCents: cents(p.marketValue) })),
         ...uncounted.map((o) => ({ symbol: o.symbol, quantity: o.quantity, marketValueCents: o.valueCents })),
       ],
+      themes,
       last24h: { orders: others.length + own.last24h, orderValueCents: total(waiting) + own.value24hCents, realizedLossCents: sold.lost24hCents },
       ordersLast10m: own.last10m,
       autoTrading: { on: false, entriesToday: 0 },

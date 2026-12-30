@@ -4,6 +4,7 @@ import { refresh } from "next/cache";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { assertSession, SessionError } from "@/lib/security/action-guard";
+import { missingThemeText } from "@/lib/stock-themes/store";
 import { addToWatchlist, heldBackText, MAX_WATCHLIST, normalizeSymbols, removeFromWatchlist } from "@/lib/watchlist";
 
 // Watchlist changes from the Markets screen. Like every Server Action, each
@@ -38,6 +39,8 @@ export async function addSymbols(_prev: WatchlistState, formData: FormData): Pro
   refresh();
   const parts: string[] = [];
   if (result.changed.length) parts.push(`Added ${result.changed.join(", ")}. Prices arrive on the worker's next run.`);
+  const noTheme = await missingThemeText(db, result.changed, new Date());
+  if (noTheme) parts.push(noTheme);
   if (result.unchanged.length) parts.push(`Already watching ${result.unchanged.join(", ")}.`);
   if (result.heldBack.length) parts.push(heldBackText(result.heldBack));
   if (invalid.length) parts.push(`Skipped ${invalid.join(", ")}: not a symbol.`);

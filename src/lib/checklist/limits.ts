@@ -17,6 +17,11 @@ const limitsShape = z
     maxOrderCents: int(100, 100_000_000),
     /** Largest position after a fill, as a share of equity. */
     maxPositionBps: int(100, 10_000),
+    /**
+     * Largest stock theme after a fill, as a share of equity. Stocks in one
+     * theme tend to fall together (src/lib/stock-themes/).
+     */
+    maxThemeBps: int(100, 10_000),
     /** Distinct symbols held at once. Adding to a symbol already held uses no new slot. */
     maxSymbolsHeld: int(1, 50),
     /** Realized loss over the last 24 hours, as a share of equity. */
@@ -72,11 +77,12 @@ export const limitsSchema = limitsShape
 
 export type RiskLimits = z.infer<typeof limitsSchema>;
 
-/** Starting values, agreed 2026-12-19 (ARCHITECTURE.md open question 9); the earnings and day-trade ones 2026-12-20; entryOrderMinutes 2026-12-22. */
+/** Starting values, agreed 2026-12-19 (ARCHITECTURE.md open question 9); the earnings and day-trade ones 2026-12-20; entryOrderMinutes 2026-12-22; maxThemeBps 2026-12-28. */
 export const DEFAULT_LIMITS: RiskLimits = {
   riskPerTradeBps: 100,
   maxOrderCents: 10_000,
   maxPositionBps: 2_500,
+  maxThemeBps: 5_000,
   maxSymbolsHeld: 3,
   maxDailyLossBps: 300,
   maxOrdersPer24h: 4,

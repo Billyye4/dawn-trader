@@ -11,7 +11,7 @@ import { readKillSwitch, turnOff, turnOn } from "@/lib/kill-switch";
 import { setFirstPin } from "@/lib/security/pin";
 import { approveFast, approveIt, market, MINUTE, SECOND } from "./helpers/broker";
 import { testDb } from "./helpers/db";
-import { addAccount, addPick, addStock, NOW, PIN, racing, reset } from "./helpers/picks";
+import { addAccount, addPick, addStock, NOW, PIN, racing, reset, setTheme } from "./helpers/picks";
 
 const { db, close } = testDb();
 afterAll(close);
@@ -54,6 +54,20 @@ describe("an approved order", () => {
     expect((await withdraw(db, id, NOW)).ok).toBe(false);
     expect((await reject(db, id, null, NOW)).ok).toBe(false);
     expect((await approveIt(db, id)).ok).toBe(false);
+  });
+
+  it("isn't sent when its stock theme filled up after you approved it, and is once there's room", async () => {
+    const m = market();
+    await approveIt(db, id);
+    await setTheme(db, "HELDX", "other");
+    m.m.account.positions = [{ symbol: "HELDX", quantity: 1, avgCost: 400, marketValue: 419.97 }];
+    await m.run(db);
+    expect(await lastReason()).toBe("theme");
+    expect(await db.order.count()).toBe(0);
+    m.m.account.positions[0].marketValue = 419.96;
+    m.m.pass(5 * MINUTE);
+    await m.run(db);
+    expect(m.broker.placeCalls).toBe(1);
   });
 
   it("isn't sent outside regular hours, on a holiday or after an early close", async () => {

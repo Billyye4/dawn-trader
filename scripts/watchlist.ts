@@ -6,6 +6,7 @@
 
 import "dotenv/config";
 import { db } from "@/lib/db";
+import { missingThemeText } from "@/lib/stock-themes/store";
 import { addToWatchlist, heldBackText, listWatchlist, MAX_WATCHLIST, removeFromWatchlist, type WatchlistChange } from "@/lib/watchlist";
 
 function report(verb: string, change: WatchlistChange) {
@@ -36,6 +37,8 @@ async function main() {
     if (change.heldBack.length || change.full) process.exitCode = 1;
     if (change.changed.length) {
       console.log("A running worker fetches new symbols' history within a minute; a symbol Robinhood doesn't know shows up as rejected in its log.");
+      const noTheme = await missingThemeText(db, change.changed, new Date());
+      if (noTheme) console.log(noTheme);
     }
     return;
   }

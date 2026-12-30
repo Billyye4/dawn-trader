@@ -21,6 +21,7 @@ import { readKillSwitch } from "@/lib/kill-switch";
 import { researchLabel } from "@/lib/agent/policy";
 import { loadLimits } from "@/lib/checklist/limit-store";
 import { pinStatus } from "@/lib/security/pin";
+import { loadThemes } from "@/lib/stock-themes/store";
 import { ApproveForm, PracticeForm, RejectForm, WithdrawForm } from "./AnswerForms";
 export const metadata: Metadata = { title: "Inbox · Dawn" };
 
@@ -63,7 +64,7 @@ async function Inbox({ searchParams }: { searchParams: PageProps<"/inbox">["sear
 /** What the checklist would have decided for every suggestion, when it was made. */
 async function DryRunSummaryPanel({ items, now }: { items: InboxItem[]; now: Date }) {
   const ceilings = ceilingsFrom(env);
-  const summary = summarize([...(await loadDryRuns(db, items.map((i) => i.pick), await loadLimits(db, now), ceilings)).values()]);
+  const summary = summarize([...(await loadDryRuns(db, items.map((i) => i.pick), await loadLimits(db, now), await loadThemes(db, now), ceilings)).values()]);
   return <Panel title="Checklist dry run" labelledBy="dry-run-summary">
     <p className="text-sm" data-testid="dry-run-summary">
       Of {summary.total} {summary.total === 1 ? "suggestion" : "suggestions"}, {summary.passed} would have passed
@@ -80,7 +81,7 @@ async function DryRunSummaryPanel({ items, now }: { items: InboxItem[]; now: Dat
 
 async function Picks({ items, now, pinSet }: { items: InboxItem[]; now: Date; pinSet: boolean }) {
   // A pick with a live check shows that; the others show the dry run from when they were made.
-  const runs = await loadDryRuns(db, items.filter((i) => !i.check).map((i) => i.pick), await loadLimits(db, now), ceilingsFrom(env));
+  const runs = await loadDryRuns(db, items.filter((i) => !i.check).map((i) => i.pick), await loadLimits(db, now), await loadThemes(db, now), ceilingsFrom(env));
   return items.map((item) => {
     const p = item.pick;
     const label = researchLabel(p.run.candidatePolicy, p.run.context, p.symbol);

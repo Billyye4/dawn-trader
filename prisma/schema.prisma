@@ -399,6 +399,22 @@ model RiskLimitChange {
   @@index([key, effectiveAt])
 }
 
+// Corrections to a stock's theme, made in Settings (src/lib/stock-themes/).
+// Append-only like RiskLimitChange. A stock's first theme applies at once;
+// moving it to another needs the PIN and waits for the next regular-session
+// open. With no row, the starting list in the code applies.
+model StockThemeChange {
+  id          Int       @id @default(autoincrement())
+  requestedAt DateTime
+  symbol      String
+  oldTheme    String? // null when it had none
+  newTheme    String // an id from STOCK_THEMES, e.g. "ai-chips"
+  effectiveAt DateTime
+  cancelledAt DateTime? // the only field ever updated
+
+  @@index([symbol, effectiveAt])
+}
+
 // The PIN for riskier actions, as a salted scrypt hash (src/lib/security/pin.ts).
 // At most one row (id 1). The PIN itself is never stored.
 model PinCredential {

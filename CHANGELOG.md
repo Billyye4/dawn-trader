@@ -80,6 +80,12 @@ All notable changes to Dawn are recorded here. The format follows [Keep a Change
   - It never starts a worker you stopped, and reminds you once after 4 hours. A stuck worker only gets an alert. It does nothing during an update.
   - `npm run update` and `npm run worker:task -- -Start` set it up, and `-- -Remove` deletes both tasks. It uses no Claude, needs no admin rights, and logs to `logs/worker-check.log`. Alerts show only on this PC.
   - No migration and no new package.
+- **A limit on how much can go into one theme.** Dawn could hold three AI stocks at 25% each, which tend to fall together. A new checklist rule refuses a buy that would take one theme over 50% of the account, counting what you hold, approved orders and unfinished buys. It's checked when you approve and again just before sending. Selling is never blocked.
+  - Settings has a "Stock themes" panel with every watched and held stock and each theme's share, and "Largest stock theme" is a new limit in Risk limits.
+  - The starting list is a judgment of what each company does, checked against how the stocks moved over the past year. ANT has no theme yet.
+  - **A stock with no theme can't be bought** until you choose one, and Markets says so when you add it. If you hold one, it counts toward every theme.
+  - Moving a stock to another theme needs your PIN and waits for the next market open. Its first theme needs neither.
+  - The agent isn't told about the limit, so some of its picks may be refused. Needs migration `stock_themes`: one new empty table. No new package.
 
 ### Changed
 
