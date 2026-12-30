@@ -69,7 +69,7 @@ function lockedMessage(until: Date, now: Date): string {
  */
 export async function checkPin(db: PrismaClient, pin: unknown, now: Date): Promise<PinCheck> {
   const row = await db.pinCredential.findUnique({ where: { id: 1 } });
-  if (!row) return { ok: false, reason: "none", message: "Set a PIN first, in the PIN section below." };
+  if (!row) return { ok: false, reason: "none", message: "Set a PIN first, in Settings > Safety." };
   if (row.lockedUntil && row.lockedUntil > now) return { ok: false, reason: "locked", message: lockedMessage(row.lockedUntil, now) };
   if (typeof pin !== "string" || !PIN_PATTERN.test(pin)) return { ok: false, reason: "format", message: PIN_RULE };
   if (await matches(pin, row)) {

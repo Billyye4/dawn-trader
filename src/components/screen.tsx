@@ -25,7 +25,7 @@ export function Panel({
       {(title || action) && (
         <div className="flex items-baseline justify-between gap-3">
           {title && (
-            <h2 id={labelledBy} className="text-[15px] font-medium">
+            <h2 id={labelledBy} className="scroll-mt-16 text-[15px] font-medium">
               {title}
             </h2>
           )}

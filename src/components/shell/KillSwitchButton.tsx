@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useActionState, useEffect, useRef } from "react";
 import { Power } from "lucide-react";
 import { haltNow, stopNow } from "@/app/actions";
+import { settingsHref } from "@/lib/settings-tabs";
 
 // The kill switch in the header: its state on every page, and the way to turn
 // it on. Turning it off needs the PIN, so that lives in Settings.
@@ -57,7 +58,7 @@ export function KillSwitchButton({ on, halted, canSell, detail, exits }: { on: b
               {detail} No agent run starts and nothing is bought until you turn it off. {exits}
             </p>
             <Link
-              href="/settings#kill-switch"
+              href={settingsHref("safety", "kill-switch")}
               onClick={() => note.current?.hidePopover()}
               className="mt-3 inline-flex h-10 items-center rounded-full border border-input px-4 font-medium outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
             >

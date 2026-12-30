@@ -1,8 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useActionState, useState } from "react";
 import { fromDisplay, isRiskier, LIMIT_GROUPS, type LimitGroup, type LimitKey } from "@/lib/checklist/limit-edits";
+import { settingsHref } from "@/lib/settings-tabs";
 import { cancelPendingLimit, saveLimits } from "./actions";
+import { FoldedGroup } from "./FoldedGroup";
 
 // The risk limits on Settings. Every value is shown in the units you'd say it
 // in (dollars, percent, days). Lowering risk applies at once; raising it needs
@@ -53,57 +56,75 @@ export function LimitsForm({ rows, pinSet, pinLocked }: { rows: LimitRow[]; pinS
   return (
     <>
     <form action={action} className="flex flex-col gap-6">
-      {LIMIT_GROUPS.map((group) => (
-        <fieldset key={group} className="flex flex-col gap-3">
-          <legend className="mb-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">{group}</legend>
-          {rows.filter((r) => r.group === group).map((r) => {
-            const invalid = fromDisplay(r.key, values[r.key] ?? "") === null;
-            return (
-              <div key={r.key} className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl bg-background/60 px-4 py-3">
-                <div className="flex min-w-56 flex-1 flex-col gap-0.5">
-                  <label htmlFor={`limit-${r.key}`} className="text-sm font-medium">{r.label}</label>
-                  <span id={`limit-${r.key}-help`} className="text-xs leading-relaxed text-muted-foreground">
-                    {r.help} Default {r.defaultText}.{r.note && <> {r.note}</>}
-                  </span>
-                  {r.pending && (
-                    <span className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="rounded-full bg-accent px-2.5 py-0.5">Pending: {r.pending.text}</span>
-                      {/* Belongs to its own small form below: forms can't nest. */}
-                      <button type="submit" form={`cancel-${r.pending.id}`} aria-label={`Cancel the pending change to ${r.label}`} className={smallButton}>
-                        Cancel
-                      </button>
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-2">
-                  {r.prefix && <span aria-hidden="true" className="text-sm text-muted-foreground">{r.prefix}</span>}
-                  <input
-                    id={`limit-${r.key}`}
-                    name={r.key}
-                    inputMode="decimal"
-                    autoComplete="off"
-                    aria-describedby={`limit-${r.key}-help`}
-                    aria-invalid={invalid || undefined}
-                    value={values[r.key] ?? ""}
-                    onChange={(e) => setValues((v) => ({ ...v, [r.key]: e.target.value }))}
-                    className={field}
-                  />
-                  {r.suffix && <span aria-hidden="true" className="w-14 text-sm text-muted-foreground">{r.suffix}</span>}
-                  <button
-                    type="button"
-                    onClick={() => setValues((v) => ({ ...v, [r.key]: r.defaultShown }))}
-                    disabled={values[r.key] === r.defaultShown}
-                    aria-label={`Reset ${r.label} to its default`}
-                    className={`${smallButton} disabled:opacity-40`}
-                  >
-                    Default
-                  </button>
-                </div>
+      <div className="flex flex-col gap-2">
+        {LIMIT_GROUPS.map((group) => {
+          const inGroup = rows.filter((r) => r.group === group);
+          const wrong = inGroup.some((r) => fromDisplay(r.key, values[r.key] ?? "") === null);
+          const unsaved = inGroup.some((r) => values[r.key] !== r.shown);
+          const waiting = inGroup.filter((r) => r.pending).length;
+          return (
+            <FoldedGroup
+              key={group}
+              title={group}
+              detail={inGroup.length === 1 ? "1 limit" : `${inGroup.length} limits`}
+              attention={waiting > 0}
+              marks={[
+                ...(waiting > 0 ? [{ text: `${waiting} pending` }] : []),
+                ...(wrong ? [{ text: "Check a value", bad: true }] : unsaved ? [{ text: "Not saved yet" }] : []),
+              ]}
+            >
+              <div className="flex flex-col gap-3">
+                {inGroup.map((r) => {
+                  const invalid = fromDisplay(r.key, values[r.key] ?? "") === null;
+                  return (
+                    <div key={r.key} className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl bg-background/60 px-4 py-3">
+                      <div className="flex min-w-56 flex-1 flex-col gap-0.5">
+                        <label htmlFor={`limit-${r.key}`} className="text-sm font-medium">{r.label}</label>
+                        <span id={`limit-${r.key}-help`} className="text-xs leading-relaxed text-muted-foreground">
+                          {r.help} Default {r.defaultText}.{r.note && <> {r.note}</>}
+                        </span>
+                        {r.pending && (
+                          <span className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="rounded-full bg-accent px-2.5 py-0.5">Pending: {r.pending.text}</span>
+                            {/* Belongs to its own small form below: forms can't nest. */}
+                            <button type="submit" form={`cancel-${r.pending.id}`} aria-label={`Cancel the pending change to ${r.label}`} className={smallButton}>
+                              Cancel
+                            </button>
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {r.prefix && <span aria-hidden="true" className="text-sm text-muted-foreground">{r.prefix}</span>}
+                        <input
+                          id={`limit-${r.key}`}
+                          name={r.key}
+                          inputMode="decimal"
+                          autoComplete="off"
+                          aria-describedby={`limit-${r.key}-help`}
+                          aria-invalid={invalid || undefined}
+                          value={values[r.key] ?? ""}
+                          onChange={(e) => setValues((v) => ({ ...v, [r.key]: e.target.value }))}
+                          className={field}
+                        />
+                        {r.suffix && <span aria-hidden="true" className="w-14 text-sm text-muted-foreground">{r.suffix}</span>}
+                        <button
+                          type="button"
+                          onClick={() => setValues((v) => ({ ...v, [r.key]: r.defaultShown }))}
+                          disabled={values[r.key] === r.defaultShown}
+                          aria-label={`Reset ${r.label} to its default`}
+                          className={`${smallButton} disabled:opacity-40`}
+                        >
+                          Default
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            );
-          })}
-        </fieldset>
-      ))}
+            </FoldedGroup>
+          );
+        })}
+      </div>
 
       {riskier.length > 0 && (
         <div className="flex flex-col gap-2 rounded-2xl border border-muted-foreground/15 px-4 py-3">
@@ -118,7 +139,7 @@ export function LimitsForm({ rows, pinSet, pinLocked }: { rows: LimitRow[]; pinS
               {pinLocked && <p className="text-sm text-loss">{pinLocked}</p>}
             </div>
           ) : (
-            <p className="text-sm text-loss">Set a PIN below before raising a limit. Lowering one needs no PIN.</p>
+            <p className="text-sm text-loss"><Link className="underline" href={settingsHref("safety", "pin")}>Set a PIN in Safety</Link> before raising a limit. Lowering one needs no PIN.</p>
           )}
         </div>
       )}

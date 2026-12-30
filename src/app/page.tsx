@@ -21,6 +21,7 @@ import { timeLeft } from "@/lib/approvals/expiry";
 import { loadWaiting, type InboxItem } from "@/lib/approvals/inbox";
 import { exitsText, readKillSwitch, SOURCE_TEXT, type KillSwitch } from "@/lib/kill-switch";
 import { cycleGoal, getReserve, reserveStatus, type CycleGoal, type ReserveStatus } from "@/lib/reserve";
+import { settingsHref } from "@/lib/settings-tabs";
 import { heartbeatFileFor, readHeartbeat, WORKER_START, workerState } from "@/lib/worker/heartbeat";
 import { etParts } from "@/lib/worker/schedule";
 import { UnexpectedOrdersAlert } from "./UnexpectedOrdersAlert";
@@ -47,7 +48,7 @@ function StoppedAlert({ stopped, now }: { stopped: KillSwitch; now: Date }) {
         </h2>
         <p className="text-sm text-muted-foreground">
           {stopped.source && SOURCE_TEXT[stopped.source]} No agent run starts and nothing is bought until you turn the kill switch off in{" "}
-          <Link className="underline" href="/settings#kill-switch">Settings</Link>.{" "}
+          <Link className="underline" href={settingsHref("safety", "kill-switch")}>Settings</Link>.{" "}
           {exitsText(stopped, canSendOrders(env))}{" "}
           Prices, your portfolio and backups carry on.
         </p>
