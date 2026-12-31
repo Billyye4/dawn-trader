@@ -295,7 +295,7 @@ Takes a checklist-approved order and submits exactly that.
 - Limit orders, with one exception: the stop that the broker holds is a stop market order, because a stop limit order might not sell at all in a fast fall (your decision, 2026-12-25). Entries use the checked limit price; Dawn's own exits use a marketable limit just through the bid so a falling stock still fills.
 - Every submission carries an idempotency key derived from the suggestion id; the executor refuses a second submit.
 - After submission it polls order status until filled, cancelled, or rejected, writing each transition.
-- Robinhood may want your approval for an order in its app, even with its trade approvals setting off ("certain trades may still require your approval"). Its preview says so. Dawn then doesn't send the order, says why, and asks again later, so nothing is left waiting there. Any warning in the preview counts the same until your account's have been seen (built 2026-12-25, against made-up answers).
+- Robinhood may want your approval for an order in its app, even with its trade approvals setting off ("certain trades may still require your approval"). Its preview says so. Dawn then doesn't send the order, says why, and asks again later, so nothing is left waiting there. Any warning in the preview counts the same until it's known to be harmless. When both come at once, Dawn says both, because turning trade approvals off wouldn't settle the warning (seen on the real account 2026-12-31).
 - It refuses to submit while Dawn's last reading of Robinhood's trade approvals setting is more than a day old, so a broken connection shows before an order is tried.
 - Anything unexpected in an order run turns the kill switch on: the gate denies a call, a result arrives that the gate never claimed, or the broker's preview differs from the approved row.
 
@@ -312,19 +312,26 @@ Takes a checklist-approved order and submits exactly that.
 **The preview command** (`npm run order:preview -- SYMBOL`, `src/lib/broker/order-rehearsal.ts`, built 2026-12-30). You run it by hand, in market hours, to see Robinhood's real answers to a preview, which it calls simulating "a stock order without placing it". It reads the price and account and asks for two previews of one share, a buy and a stop, through the code a real order would use. Then it prints whether Claude made each call, whether Dawn's reading matches the order, any approval or warning, the answer's structure and the tokens used. Every digit in Robinhood's text is masked, and nothing is saved.
 - **It can't place an order.** It stops if Claude can see any tool that can change something, so your deny rules for placing and cancelling stay in place. Its own code passes on only the preview tool, and the gate allows only the one planned call.
 - **It needs one deny rule taken out,** for `review_equity_order`, and reminds you to put it back. `npm run audit:all` fails until you do.
-- **Tested only with made-up answers so far.** It can't show how Robinhood answers a placed, refused, filled or cancelled order.
+- **First real run 2026-12-31:** Claude made every call, and Dawn read both answers correctly. Five runs used 147,000 tokens. The answers showed:
+  - Stock, side, type, shares and price come back as sent. **How long the order lasts and its hours don't.** So a preview can't confirm that a stop stays until cancelled. The order list has to, after the stop is placed.
+  - Robinhood gives its reason for wanting your approval. For your own trade approvals setting, that's `account_setting`. For any other reason, Dawn no longer tells you to change the setting.
+  - Too little money is the warning `EQUITY_NOT_ENOUGH_BP`. It came together with the approval request.
+  - **The stop had no warning, though the account holds none of that stock.** An answer without a warning doesn't mean the order makes sense. Dawn's own check of the shares it holds is what stops such a sale.
+  - Robinhood adds advice for Claude: when an order needs approval and has no warning, place it at once without asking. Dawn never acts on that text, and the gate allows only the planned call. Your deny rules are what stop other Claude sessions from following it.
+- **What it can't show:** how Robinhood answers a placed, refused, filled or cancelled order.
 
 #### Before a real order
 
-Robinhood documents the inputs of its order tools (read 2026-12-25), but not the answers. Dawn's reading of them comes from public reports, so a real one may stop Dawn at first, on purpose. These have to be seen in one small supervised order, or in a rehearsal of a real split:
+Robinhood documents the inputs of its order tools (read 2026-12-25), but not the answers. The preview's was seen on 2026-12-31. Dawn's reading of the others comes from public reports, so a real one may stop Dawn at first, on purpose. These have to be seen in one small supervised order, or in a rehearsal of a real split:
 
-- A stop's real preview, its answer when placed, and how the order list shows it.
+- A stop's answer when placed, and how the order list shows it, including that it lasts until cancelled. (Its preview was seen on 2026-12-31.)
+- A preview with trade approvals off. Both real ones so far had them on.
 - That the `ref_id` in the order list is the one Dawn sent (the list does have that field). If it gave another, a lost order would look like someone else's.
 - What a refusal looks like, and what sending one `ref_id` twice returns. Dawn never does that on purpose.
-- Which warnings your account shows, and which are harmless. Until then each one blocks the order, sales and stops included.
+- Which other warnings your account shows, and which are harmless. `EQUITY_NOT_ENOUGH_BP` (too little money) isn't: the order should wait. Until then each one blocks the order, sales and stops included.
 - What a trading halt looks like in `get_equity_tradability`. The rest of that answer was read on 2026-12-27. Dawn treats any filled `internal_halt_*` field as a halt.
 - Whether a normal split cancels a stop.
-- Whether Claude makes these calls at all. Robinhood's own text tells it to check with you first, and Claude may refuse. That looks like a skip: safe, but no order.
+- Whether Claude makes the calls that place and cancel. It made both previews on 2026-12-31. Robinhood's own text tells it to check with you first in some cases, and Claude may refuse. That looks like a skip: safe, but no order.
 - How often calls are skipped, and how much of your Claude plan orders use. Their usage has to be recorded like that of other runs. Expect about 28,000 tokens per read, roughly 10 runs for a buy and its stop, and about 26 looks a day (an estimate).
 - How only Dawn's order process gets the order tools once your deny rules change.
 - A way to settle an order stuck on an impossible reading.

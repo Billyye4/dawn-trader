@@ -10,7 +10,7 @@ import { describeAnswer, judgePreview, masked, previewOnly, rehearse } from "@/l
 import { LOCKED_TOOLS, ORDER_TOOLS, READ_TOOLS } from "@/lib/broker/tools";
 import type { CliUsage } from "@/lib/claude-usage/read";
 import type { LimitOrder } from "@/lib/execution/broker";
-import { rawPreview, rawQuote, rawTradability, wrap } from "./helpers/robinhood";
+import { BY_SETTING, NOT_ENOUGH, rawPreview, rawQuote, rawTradability, wrap } from "./helpers/robinhood";
 
 const PREVIEW = "review_equity_order";
 /** A Tuesday at 10 AM ET. */
@@ -171,6 +171,25 @@ describe("each answer", () => {
     expect(out).toContain("For this check, leave your trade approvals as they are.");
     expect(out).toContain("order_checks.alertType: NOT_ENOUGH_BUYING_POWER");
     expect(out).toContain("You have $####.## in ########.");
+  });
+  it("the real account's answers from 2026-12-31 are understood, with both reasons to wait", async () => {
+    const { ok, out } = await run({ order: (type, input) => answered({ ...BY_SETTING, ...(type === "limit" ? NOT_ENOUGH : {}) })(type, input) });
+    expect(ok).toBe(true);
+    const at = out.indexOf("Sell 1 share");
+    const [buy, stop] = [out.slice(0, at), out.slice(at)];
+    expect(buy).toContain("It also has a warning about it (EQUITY_NOT_ENOUGH_BP).");
+    expect(buy).toContain("equityNotEnoughBpAlertDetails.depositAmount.amount: ####.####");
+    expect(stop).toContain("Dawn would wait: Robinhood wants your approval");
+    expect(stop).not.toContain("warning about it");
+    expect(stop).toContain("warning: none");
+  });
+  it("says what the answer leaves out, and only that", async () => {
+    const unsaid = "NOTE     The answer doesn't say how long the order lasts or which hours it trades in, so a preview can't confirm that.";
+    expect((await run()).out.split(unsaid)).toHaveLength(3);
+    const { ok, out } = await run({ order: (type, input) => answered({ time_in_force: input.time_in_force })(type, input) });
+    expect(ok).toBe(true);
+    expect(out).toContain("The answer doesn't say which hours it trades in, so");
+    expect((await run({ order: (type, input) => answered({ time_in_force: input.time_in_force, market_hours: input.market_hours })(type, input) })).out).not.toContain("doesn't say");
   });
   it.each<[string, object, RegExp]>([
     ["a warning Dawn can name", { order_checks: { alertType: "EQUITY_SUITABILITY" } }, /a warning about this order \(EQUITY_SUITABILITY\)/],

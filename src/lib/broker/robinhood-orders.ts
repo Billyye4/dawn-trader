@@ -15,9 +15,10 @@ import { agenticAccountNumber, num, parse, parseDailyBars, parseOrderReadings, p
 // a real order first is listed in ARCHITECTURE.md, "Before a real order".
 //
 // The inputs come from the tools' own descriptions (read 2026-12-25). The
-// answers aren't documented: they're pieced together from public reports, so
-// each one has to match what Dawn asked for. Anything else is thrown, which the
-// order code reads as "unknown", never as yes or no.
+// answers aren't documented. A preview's was seen on a real account on
+// 2026-12-31; the others are pieced together from public reports. So each one
+// has to match what Dawn asked for. Anything else is thrown, which the order
+// code reads as "unknown", never as yes or no.
 
 /** Reads are asked again once if a call is missing, and both tries have to fit in a minute. */
 const READ_MS = 25_000;
@@ -53,12 +54,21 @@ function warningName(checks: object): string {
   return typeof name === "string" && /^[A-Z][A-Z_]{1,59}$/.test(name) ? ` (${name})` : "";
 }
 
+/** Robinhood's reason when it wants your approval because of your own trade approvals setting. */
+const BY_SETTING = "account_setting";
+
 /** Why Dawn shouldn't send this order after its preview, or null. Every warning counts until one is known to be harmless. */
 function holdFor(data: Record<string, unknown>): Preview["hold"] {
   const approval = data.customer_approval_required;
-  if (approval === true) return { rule: "tradeApprovals", detail: "Robinhood wants your approval for this order, so Dawn didn't send it. Turn trade approvals off in its app, or place it there yourself." };
-  if (approval !== false) return { rule: "tradeApprovals", detail: "Robinhood didn't say whether this order needs your approval, so Dawn didn't send it." };
   const checks = data.order_checks;
+  if (approval === true) {
+    // It can want your approval and have a warning at once. Turning approvals off wouldn't settle the warning, so both are said.
+    const also = typeof checks === "object" && checks !== null && Object.keys(checks).length > 0 ? ` It also has a warning about it${warningName(checks)}.` : "";
+    const reason = data.customer_approval_required_reason ?? BY_SETTING;
+    const next = reason === BY_SETTING ? "Turn trade approvals off in its app, or place it there yourself." : "The reason isn't your trade approvals setting, so look in its app.";
+    return { rule: "tradeApprovals", detail: `Robinhood wants your approval for this order, so Dawn didn't send it. ${next}${also}` };
+  }
+  if (approval !== false) return { rule: "tradeApprovals", detail: "Robinhood didn't say whether this order needs your approval, so Dawn didn't send it." };
   if (typeof checks !== "object" || checks === null) return { rule: "warning", detail: "Robinhood didn't say whether it has a warning about this order, so Dawn didn't send it." };
   if (Object.keys(checks).length === 0) return null;
   return { rule: "warning", detail: `Robinhood has a warning about this order${warningName(checks)}, so Dawn didn't send it.` };
@@ -69,7 +79,8 @@ export function readPreview(response: unknown, order: OrderToSend): Preview {
   const data = parse("review_equity_order", response, previewData);
   const wanted = orderInput("", order);
   const type = text(data.type) === wanted.type ? order.type : text(data.type);
-  // When it stays open, and when it trades, are part of what kind of order it is.
+  // How long it stays open, and when it trades, are part of what kind of order it is.
+  // Robinhood's previews don't repeat either one (seen 2026-12-31), so the order list is where a stop that ends today is caught.
   const other = (["time_in_force", "market_hours"] as const).find((k) => data[k] !== undefined && data[k] !== null && data[k] !== wanted[k]);
   return {
     symbol: text(data.symbol), side: text(data.side), type: other ? `${type} (${other})` : type, quantity: number(data.quantity),
