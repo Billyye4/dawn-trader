@@ -68,6 +68,12 @@ Dawn already has several of these: a per-order maximum, order-count limits, idem
 
 What still has to be seen on a real order is listed in ARCHITECTURE.md, "Before a real order". Since 2026-12-30 `npm run order:preview` can show part of it, Robinhood's preview, without placing an order.
 
+## Learned from the first real previews, 2026-12-31
+
+- **A preview without a warning isn't a yes.** A stop for a stock the account doesn't hold came back with none.
+- **A preview doesn't say how long an order lasts.** Only the order list can confirm that a stop stays until cancelled.
+- **Robinhood's answers contain instructions for Claude,** including to place an order at once when it needs your approval and has no warning. In Dawn, code decides what is sent, and that text changes nothing. For any other Claude session on this PC, the deny rules for placing and cancelling are what stops it, so they stay in place.
+
 ## Sources
 
 - Robinhood:

@@ -1,6 +1,6 @@
 // Dawn's Robinhood order code: the exact inputs, every kind of answer, and that
 // only the preview command uses it. All answers are made up: Robinhood doesn't document its own,
-// so the shapes come from public reports and the 2026-12-19 probe.
+// so the shapes come from public reports, the 2026-12-19 probe and the 2026-12-31 previews.
 
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -11,7 +11,7 @@ import { isRefusal, orderInput, readPlaced, readPreview, RobinhoodOrders } from 
 import { plainWords } from "@/lib/broker/shape";
 import { freshSchema, lookSchema, orderKey, orderReadingSchema, placedSchema, previewDifference, previewSchema, type LimitOrder, type StopOrder } from "@/lib/execution/broker";
 import { checkPreview } from "@/lib/execution/submit";
-import { ACCOUNT, rawPreview, rawQuote, rawTradability, wrap } from "./helpers/robinhood";
+import { ACCOUNT, BY_SETTING, NOT_ENOUGH, rawPreview, rawQuote, rawTradability, wrap } from "./helpers/robinhood";
 import { UUID } from "./helpers/broker";
 
 const NOW = new Date("2027-01-05T15:00:00Z");
@@ -57,6 +57,8 @@ describe("a preview", () => {
     const { quantity, limit_price, stop_price, ...rest } = input(order);
     const other = wrap({ ...rest, time_in_force: undefined, market_hours: undefined, quantity: Number(quantity), ...(limit_price ? { limit_price: `${limit_price}0000` } : {}), ...(stop_price ? { stop_price: Number(stop_price) } : {}), order_checks: {}, customer_approval_required: false });
     expect(await judged(order, other)).toEqual({ kind: "same" });
+    // Or Robinhood starts repeating how long it lasts and its hours.
+    expect(await judged(order, rawPreview(input(order), { time_in_force: input(order).time_in_force, market_hours: "regular_hours" }))).toEqual({ kind: "same" });
   });
   it.each<[string, object, string]>([
     ["another stock", { symbol: "OTHER" }, "stock"], ["the other side", { side: "buy" }, "side"], ["no side", { side: null }, "side"],
@@ -90,6 +92,31 @@ describe("a preview", () => {
     ["the warnings are odd", { order_checks: "none" }, "warning", /didn't say/], ["the warnings are a list", { order_checks: [{}] }, "warning", /a warning/],
   ])("isn't sent when %s", async (_, over, rule, detail) => {
     for (const order of [buy, sale, stop]) expect(await judged(order, rawPreview(input(order), over))).toEqual({ kind: "hold", rule, detail: expect.stringMatching(detail) });
+  });
+  it("says both when it wants your approval and has a warning, as on 2026-12-31", async () => {
+    const approval = "Robinhood wants your approval for this order, so Dawn didn't send it. Turn trade approvals off in its app, or place it there yourself.";
+    const detail = async (over: object) => ((await judged(buy, rawPreview(input(buy), over))) as { detail: string }).detail;
+    expect(await detail({ ...BY_SETTING, ...NOT_ENOUGH })).toBe(`${approval} It also has a warning about it (EQUITY_NOT_ENOUGH_BP).`);
+    expect(await detail({ ...BY_SETTING, order_checks: { body: "You have $4321.09" } })).toBe(`${approval} It also has a warning about it.`);
+    for (const order_checks of [{}, undefined, null, "odd"]) expect(await detail({ ...BY_SETTING, order_checks })).toBe(approval);
+    // Without a reason, your setting is the likely one.
+    for (const customer_approval_required_reason of [undefined, null]) expect(await detail({ ...BY_SETTING, customer_approval_required_reason })).toBe(approval);
+  });
+  it("too little money alone still holds the order, once approvals are off", async () => {
+    expect(await judged(buy, rawPreview(input(buy), NOT_ENOUGH))).toEqual({ kind: "hold", rule: "warning", detail: "Robinhood has a warning about this order (EQUITY_NOT_ENOUGH_BP), so Dawn didn't send it." });
+  });
+  it("doesn't blame your setting when Robinhood gives another reason, and never repeats it", async () => {
+    for (const reason of ["Made up: call 555-0100 now", "other_reason", "", 5]) {
+      const result = await judged(buy, rawPreview(input(buy), { ...BY_SETTING, customer_approval_required_reason: reason }));
+      expect(result).toEqual({ kind: "hold", rule: "tradeApprovals", detail: "Robinhood wants your approval for this order, so Dawn didn't send it. The reason isn't your trade approvals setting, so look in its app." });
+    }
+  });
+  it("the longest message Dawn can make still fits, so it's never unreadable", async () => {
+    const order_checks = { alertType: "X".repeat(60) };
+    for (const customer_approval_required_reason of ["account_setting", "other"]) expect(await judged(buy, rawPreview(input(buy), { ...BY_SETTING, customer_approval_required_reason, order_checks }))).toMatchObject({ kind: "hold", detail: expect.stringContaining("X".repeat(60)) });
+  });
+  it("a stop that would end today still stops Dawn if the preview says so", async () => {
+    expect(await judged(stop, rawPreview(input(stop), { ...BY_SETTING, time_in_force: "gfd" }))).toEqual({ kind: "different", what: "order type" });
   });
   it("a different order counts for more than a warning", async () => {
     expect(await judged(buy, rawPreview(input(buy), { quantity: "6", customer_approval_required: true }))).toEqual({ kind: "different", what: "number of shares" });

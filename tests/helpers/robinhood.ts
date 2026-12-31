@@ -42,7 +42,20 @@ export const rawQuote = (symbol: string, q: { last: number; bid: number | null; 
 
 /** The preview that repeats an order, with nothing to complain about. */
 export const rawPreview = (input: Record<string, unknown>, over: object = {}) =>
-  wrap({ ...input, account_number: undefined, quote_data: {}, order_checks: {}, market_data_disclosure: "", customer_approval_required: false, ...over });
+  wrap({
+    // Not repeated by the real one: the account, how long the order lasts, and its hours.
+    ...input, account_number: undefined, time_in_force: undefined, market_hours: undefined,
+    order_checks: {},
+    quote_data: {
+      symbol: input.symbol, last_trade_price: "20.000000", venue_last_trade_time: "2027-01-05T15:00:00Z", last_non_reg_trade_price: null, venue_last_non_reg_trade_time: null,
+      adjusted_previous_close: "19.900000", previous_close: "19.900000", previous_close_date: "2027-01-04",
+      bid_price: "19.990000", venue_bid_time: "2027-01-05T15:00:00Z", ask_price: "20.010000", venue_ask_time: "2027-01-05T15:00:00Z", has_traded: true, state: "active",
+    },
+    market_data_disclosure: "Made-up disclosure.", customer_approval_required: false, ...over,
+  });
+/** What the real account's previews added on 2026-12-31, with made-up amounts: the setting's reason, and the warning for too little money. */
+export const BY_SETTING = { customer_approval_required: true, customer_approval_required_reason: "account_setting" };
+export const NOT_ENOUGH = { order_checks: { alertType: "EQUITY_NOT_ENOUGH_BP", equityNotEnoughBpAlertDetails: { brokerageAccountType: "INDIVIDUAL", depositAmount: { amount: "4321.0900", currency: "USD" } } } };
 
 const orderFrom = (i: Record<string, unknown>): OrderToSend => {
   const common = { key: String(i.ref_id ?? "preview"), symbol: String(i.symbol), quantity: Number(i.quantity) };

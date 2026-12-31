@@ -59,6 +59,12 @@ export interface Line {
   text: string;
 }
 
+/** An answer's own fields, or null if it has none. */
+function answerData(value: unknown): Record<string, unknown> | null {
+  return isObject(value) ? (isObject(value.data) ? value.data : value) : null;
+}
+const answerOf = (response: unknown): unknown => parsedOrRaw(responseText(response) ?? response);
+
 /** What one preview showed. `preview` is Dawn's reading of the answer, or the error it ended with. */
 export function judgePreview(order: OrderToSend, call: OrderCall | null, preview: Preview | Error): Line[] {
   if (call === null) return [{ mark: "PROBLEM", text: `It couldn't be asked: ${errorText(preview)}` }];
@@ -76,10 +82,13 @@ export function judgePreview(order: OrderToSend, call: OrderCall | null, preview
   }
   const different = previewDifference(order, read.data);
   const { hold } = read.data;
+  const data = answerData(answerOf(call.response));
+  const unsaid = ([["time_in_force", "how long the order lasts"], ["market_hours", "which hours it trades in"]] as const).filter(([k]) => (data?.[k] ?? null) === null).map(([, words]) => words);
   return [
     different
       ? { mark: "PROBLEM", text: `Dawn reads a different ${different}. With a real order this would turn the kill switch on.` }
       : { mark: "OK", text: "Stock, side, type, shares and price match the order." },
+    ...(unsaid.length > 0 ? [{ mark: "NOTE" as const, text: `The answer doesn't say ${unsaid.join(" or ")}, so a preview can't confirm that.` }] : []),
     hold ? { mark: "NOTE", text: `Dawn would wait: ${hold.detail}${hold.rule === "tradeApprovals" ? " For this check, leave your trade approvals as they are." : ""}` } : { mark: "OK", text: "No approval needed and no warning, so Dawn would go on." },
   ];
 }
@@ -87,9 +96,9 @@ export function judgePreview(order: OrderToSend, call: OrderCall | null, preview
 /** The answer itself, without its numbers: what a test case or a fix needs. */
 export function describeAnswer(call: OrderCall): string[] {
   if (call.kind !== "answer") return [];
-  const value = parsedOrRaw(responseText(call.response) ?? call.response);
-  if (!isObject(value)) return [`text: ${masked(String(value))}`];
-  const data = isObject(value.data) ? value.data : value;
+  const value = answerOf(call.response);
+  const data = answerData(value);
+  if (!data || !isObject(value)) return [`text: ${masked(String(value))}`];
   const checks = data.order_checks;
   const out = [`structure: ${masked(JSON.stringify(shapeOf(data)))}`, `words: ${masked(plainWords(data).join(", "))}`];
   // Said apart from Dawn's reading, which stops at the first reason to wait.
